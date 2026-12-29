@@ -115,11 +115,29 @@ The engine calls `report_status` after each loop that did something, and at leas
 
 A silent device is the case that loses data: the person believes they are protected and they are not. That is why the server watches for it, and not only the client.
 
-## 7. Choosing what to sync
+## 7. Choosing what is on this computer
 
-A device chooses which server folders to sync, and can skip any subfolder of them by unticking it. Skipped subfolders stay on the server and other devices. Unticking one already on this computer removes it from this disk only, after checking that everything in it has been uploaded.
+**On-demand files** (Phase 3, part of the release candidate). Every file is visible as soon as its folder's listing arrives, and downloads when something opens it. Each file is in one of three states, shown in Explorer and Finder:
 
-This lets a laptop with a small disk use part of a large media library. On-demand files in Phase 3 add seeing everything and downloading on use.
+| State | Takes disk space | Works offline |
+|---|---|---|
+| Online only | No | No |
+| On this computer | Yes; may be freed when space is needed | Yes |
+| Always keep | Yes; never freed | Yes |
+
+- **Default.** On demand is offered for each folder at setup. Desktop, Documents and Pictures start as "always keep", because people expect them to work offline.
+- **Freeing space.** Only files that match `base` and that the server has confirmed it holds may become online only. It happens when the user asks, or by itself for files unused for 30 days when the disk is over 90% full.
+- **An online-only file is not a missing file.** The scan reads its state and never its data, so scanning downloads nothing, and freeing space can never look like a deletion or an edit.
+- **When a download fails**, the program opening the file gets an ordinary error, and nothing else is affected. Files being opened go ahead of all other transfers.
+- **Old copies.** If content is lost on the server's disk ([storage.md §5](storage.md#5-old-versions-and-trash)), online-only files cannot help to recover it.
+
+| | Through | To be proved at the start of Phase 3 |
+|---|---|---|
+| Windows | [Cloud Files API](https://learn.microsoft.com/windows/win32/cfapi/build-a-cloud-file-sync-engine) | That the shared service can offer on-demand files to every user of a computer. If not, shared folders on Windows use skipped subfolders |
+| macOS | [File Provider](https://developer.apple.com/documentation/updates/fileprovider.md), which can also take over Desktop and Documents if the user agrees | Where shared folders can live, and signing: Apple requires provisioning for this kind of extension, so the Developer account is probably needed by then |
+| Linux | FUSE, after the candidate | |
+
+**Skipping subfolders** works everywhere from Phase 2. Any subfolder can be unticked. It stays on the server and other devices, and is removed from this disk only after checking that everything in it has been uploaded.
 
 ## 8. Moving from Nextcloud
 
