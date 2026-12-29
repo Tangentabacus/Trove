@@ -8,7 +8,7 @@ Trove should feel the same on a new Mac, a Windows laptop, a phone's browser and
 |---|---|
 | Unraid | Template in Community Applications |
 | Synology, QNAP | Container Manager or Container Station |
-| Any Linux, x86-64 or ARM | One `docker run`, or a static binary with a systemd unit |
+| Any Linux, x86-64 or ARM | One `docker run`, [a compose file](../deploy/compose.yaml), or a static binary with a systemd unit |
 | Old 32-bit PCs | The static binary |
 | Windows, macOS | Docker Desktop, or the same server as a native program |
 
