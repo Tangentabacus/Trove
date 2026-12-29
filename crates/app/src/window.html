@@ -110,7 +110,7 @@ const button = (text, act, cls = '') => {
 const box = make => new Promise(done => {
   const d = h('dialog');
   const close = v => { d.close(); d.remove(); done(v); };
-  d.append(...[make(close)].flat());
+  d.append(...[make(close)].flat(9));
   d.addEventListener('cancel', e => { e.preventDefault(); close(); });
   document.body.append(d);
   d.showModal();
@@ -294,7 +294,7 @@ const tick = async () => {
     if (offered && s.server && s.folders.length) {
       const link = offered;
       offered = null;
-      if (await sure('Connect again?', `This computer is connected to ${s.server.name} already. Use the new link instead?`, 'Use the link')) { await ask('pair', { link }); }
+      if (await sure('Connect again?', `This computer is connected to ${s.server.name} already. Use the new link instead?`, 'Use the link')) { try { await ask('pair', { link }); } catch (e) { await tell('That did not work', e.message); } }
     } else if (!s.server || offered) { if (view !== 'connect' || offered) await connect(s); } else if (view === null || view === 'main') { if (!document.querySelector('dialog')) overview(s); }
   } catch (e) {
     if (view === null || view === 'main') show(null, h('h1', 'Starting Trove…'), h('p.soft', e.message));
