@@ -10,7 +10,7 @@ Each has a working default, already written into the spec. Silence means the def
 |---|---|---|
 | Q1 | Should rolling a key also cut off its devices? See [D11](#d11-rolling-keeps-devices). | No, but one flag does it |
 | Q2 | How long are deleted files and old versions kept? | 30 days, less if space runs low |
-| Q3 | May the container image be public while the code is private? | Yes, so that installing needs no sign-in |
+| Q3 | Which licence should Trove have once it is public? See [D29](#d29-open-source-when-it-is-ready). | Apache 2.0 |
 | Q4 | When to buy an Apple Developer account and a Windows certificate? See [platforms.md §2](platforms.md#2-computers). | Apple: probably for Phase 3, which needs it for on-demand files. Windows: before anyone but the owner installs it |
 
 ## Goals that were dropped
@@ -146,6 +146,18 @@ Docker on those systems hides file events, which ordinary files on the server de
 
 ### D28. Fit the machine, do not ask
 From Travis, 2026-12-29: the same server for a 2004 PC and a 64-core workstation. Trove measures the machine and adapts, so there are no performance settings, and setup asks only about things that are a matter of preference: names, places, how long to keep old files. A 32-bit x86 build is included because the oldest machines need it. It costs a build target and a test run. *Simple, fast.*
+
+### D29. Open source when it is ready
+From Travis, 2026-12-29: Trove will be open source. Until the repository is made public, it is prepared as if it already were.
+
+| What | Where |
+|---|---|
+| Code, specification and issues | The GitHub repository. Private for now |
+| Server image | `ghcr.io/tangentabacus/trove`, public from the first release, so installing needs no sign-in |
+| Programs for each platform, with checksums | GitHub Releases. They can be downloaded without signing in only once the repository is public |
+| Unraid template | Community Applications, once the repository is public. Until then, added by hand |
+
+Nothing personal or secret goes into the code, the history, the image or the logs of a build. Dependencies must have licences that allow use under Apache 2.0, which is suggested because it is permissive, common for Rust projects and includes a patent grant. The history is checked for secrets and personal details before the repository is opened, because that cannot be undone. *Simple, secure.*
 
 ## What v1 does not sync
 
