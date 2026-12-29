@@ -628,8 +628,10 @@ struct Ready {
 /// Opens a content wherever the folder has it.
 fn open(app: &App, folder: &str, hash: &Hash) -> Result<Ready> {
     let disk = app.disk(folder)?;
-    // The worker may move the file between looking and opening.
-    for _ in 0..5 {
+    // The worker may move the file between looking and opening. A new file has left staging/ before the
+    // database says so, and on a busy hard disk flushing in between can take seconds.
+    let (start, mut nap) = (Instant::now(), Duration::from_millis(5));
+    loop {
         let found = app.db.read(|c| {
             let Some(k) = index::content(c, hash)? else { return Ok(None) };
             Ok(locate(&*disk, c, folder, hash)?.map(|p| (p, k)))
@@ -640,7 +642,11 @@ fn open(app: &App, folder: &str, hash: &Hash) -> Result<Ready> {
         {
             return Ok(Ready { file: Arc::new(f), size, blocks: Arc::new(blocks) });
         }
-        std::thread::sleep(Duration::from_millis(20));
+        if start.elapsed() > Duration::from_secs(5) {
+            break;
+        }
+        std::thread::sleep(nap);
+        nap = (nap * 2).min(Duration::from_millis(200));
     }
     // Another program changed it, or the disk damaged it. A comparison will tell.
     if let Some(h) = app.handle(folder) {
