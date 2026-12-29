@@ -27,7 +27,11 @@ function Until($what, $seconds, [scriptblock] $true_) {
     Say $what
 }
 # A program without a console only gives its output to a pipe or a file.
-function Trove { & $engine @args 2>&1 | Out-String }
+function Trove {
+    $out = & $engine @args 2>&1 | Out-String
+    if ($LASTEXITCODE) { throw "trove-engine $($args[0]): $out" }
+    $out
+}
 function Status { try { Trove status | ConvertFrom-Json } catch { $null } }
 function Api($method, $path, $body) {
     $a = @('-ksS', '--fail-with-body', '-X', $method, "$at/api/v1/$path", '-H', 'content-type: application/json')
