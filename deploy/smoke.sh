@@ -3,10 +3,12 @@
 set -eu
 cd "$(dirname "$0")/.."
 program=$(ls "$PWD"/dist/trove-server-*-linux-"$1")
+# Debian and Ubuntu name these differently from release to release.
+emulator() { command -v "qemu-$1-static" || command -v "qemu-$1"; }
 case $1 in
-  i686) run="qemu-i386-static -cpu pentium3,+sse2" ;;
-  x86_64) run="qemu-x86_64-static -cpu qemu64,-sse3,-cx16" ;;
-  aarch64) run="qemu-aarch64-static -cpu cortex-a53" ;;
+  i686) run="$(emulator i386) -cpu pentium3,+sse2" ;;
+  x86_64) run="$(emulator x86_64) -cpu qemu64,-sse3,-cx16" ;;
+  aarch64) run="$(emulator aarch64) -cpu cortex-a53" ;;
 esac
 dir=$(mktemp -d)
 export TROVE_DATA="$dir/data" TROVE_SETUP_CODE=smoke-test-code TROVE_LISTEN=127.0.0.1:18443
