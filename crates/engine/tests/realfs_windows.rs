@@ -38,6 +38,12 @@ fn never_leaves_the_folder() {
     let d = RealFs::open(&t.0).unwrap();
     assert_eq!(d.stat("dir").unwrap().unwrap().kind, FileKind::Other);
     assert_eq!(d.list("").unwrap()[0].meta.as_ref().unwrap().kind, FileKind::Other);
+    // Windows makes such links itself, hidden, and those are left out.
+    let hide =
+        |how: [&str; 2]| Command::new("attrib").args(how).arg(t.0.join("dir")).arg("/L").status().unwrap();
+    assert!(hide(["+h", "+s"]).success());
+    assert!(d.list("").unwrap().is_empty());
+    assert!(hide(["-h", "-s"]).success());
     assert!(d.stat("dir/secret").unwrap().is_none());
     assert!(d.read("dir/secret").is_err());
     assert!(d.list("dir").is_err());

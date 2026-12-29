@@ -11,6 +11,8 @@ $app = "$env:LOCALAPPDATA\Programs\Trove"
 $engine = "$app\trove-engine.exe"
 $at = 'https://localhost:18443'
 
+# Start-Process -Wait would also wait for the Trove that an installer starts.
+function Run($exe, $arguments) { $r = Start-Process $exe -ArgumentList $arguments -PassThru; if (-not $r.WaitForExit(120000)) { throw "$exe does not end" } }
 function Say($what) { Write-Host "== $(Get-Date -Format HH:mm:ss) $what" -ForegroundColor Cyan }
 function Picture($name) {
     $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -81,19 +83,20 @@ public static class Win {
     }
 }
 '@
-Start-Sleep 4
-Picture '1-wizard'
-$page = 2
-for ($n = 0; $n -lt 90 -and -not $p.HasExited; $n++) {
-    if ([Win]::Press('Setup - Trove', 'Next') -or [Win]::Press('Setup - Trove', 'Install')) { Start-Sleep 1; Picture "$page-wizard"; $page++ }
-    elseif ([Win]::Press('Setup - Trove', 'Finish')) { Picture "$page-wizard"; break }
+Start-Sleep 3
+for ($n = 1; $n -lt 60 -and -not $p.HasExited; $n++) {
     Start-Sleep 1
+    Picture "1-wizard-$n"
+    if ([Win]::Press('Setup - Trove', 'Finish')) { break }
+    [Win]::Press('Setup - Trove', 'Next') -or [Win]::Press('Setup - Trove', 'Install') | Out-Null
 }
 Until 'the wizard is done' 60 { $p.HasExited }
 if ($p.ExitCode) { throw "The wizard ended with $($p.ExitCode)" }
 Until 'the background program runs' 30 { Status }
 Start-Sleep 6
 Picture '5-welcome'
+$c = [Drawing.Icon]::ExtractAssociatedIcon("$app\Trove.exe").ToBitmap().GetPixel(16, 4)
+if ($c.Name -ne 'ff0f766e') { throw "The program has the wrong icon: $c" }
 schtasks /Query /TN "Trove\$env:USERNAME" /V /FO LIST | Select-String 'Status|Task To Run|Schedule Type|Power'
 
 Say 'Connecting and syncing'
@@ -140,6 +143,7 @@ Until 'everything is up to date' 120 { $s = Status; $s -and -not ($s.folders | W
 $odd = (Status).folders.issues
 Write-Host ($odd | ConvertTo-Json -Depth 5)
 if (-not ($odd | Where-Object path -like '*aux.txt')) { throw 'A name that Windows cannot store was not reported' }
+if (@($odd).Count -ne 1) { throw 'Something else was reported too' }
 Start-Sleep 4
 Picture '8-in-step'
 
@@ -151,7 +155,7 @@ schtasks /Run /TN "Trove\$env:USERNAME" | Out-Null
 Until 'what was made meanwhile is on the server' 60 { (There 'Files/while away.txt') -match 'offline' }
 
 Say 'Installing over it, as an update does'
-Start-Process $Setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /LOG=update.log' -Wait
+Run $Setup '/VERYSILENT /SUPPRESSMSGBOXES'
 Until 'it runs again' 30 { (Status).connection.state -eq 'online' }
 Set-Content "$files\after.txt" 'after the update' -NoNewline
 Until 'it still syncs' 60 { (There 'Files/after.txt') -match 'after the update' }
@@ -164,9 +168,8 @@ Start-Sleep 5
 Picture '9-link'
 
 Say 'Removing it'
-Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
-Start-Sleep 3
-if (Test-Path $engine) { throw 'The program is still there' }
+Run "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES'
+Until 'the program is gone' 60 { -not (Test-Path $engine) }
 if (Get-Process Trove, trove-engine -ErrorAction SilentlyContinue) { throw 'It still runs' }
 $task = Get-ScheduledTask -TaskPath '\Trove\' -ErrorAction SilentlyContinue
 if ($task) { throw 'The scheduled task is still there' }
