@@ -173,7 +173,7 @@ select.auto { width: auto; }
 ol { margin: 0 0 .8rem; padding-left: 1.3rem; }
 li { margin-bottom: .3rem; }
 
-.sign { width: 1.35rem; height: 1.35rem; flex: none; }
+.sign { display: block; width: 1.35rem; height: 1.35rem; flex: none; }
 .sign.turn { animation: turn 1.6s linear infinite; }
 @keyframes turn { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) { .sign.turn { animation-duration: 8s; } }
