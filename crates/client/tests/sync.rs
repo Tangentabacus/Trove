@@ -238,6 +238,11 @@ async fn setting_up() {
     let s = a.ask(json!({"do": "add_folder", "create": "Documents (Laptop)", "path": docs})).await;
     assert_eq!(s["folders"].as_array().unwrap().len(), 2);
     has(&w.dir.0.join("data/files/Documents (Laptop)/cv.txt"), b"cv", || a.status()).await;
+    // The device may do so by itself, without the key at hand.
+    a.ask(json!({"do": "setup_done"})).await;
+    assert_eq!(a.ask(json!({"do": "places"})).await["can_create"], true);
+    let s = a.ask(json!({"do": "add_folder", "create": "More", "path": a.dir.0.join("More")})).await;
+    assert_eq!(s["folders"].as_array().unwrap().len(), 3);
     let s = a.ask(json!({"do": "remove_folder", "folder_id": id})).await;
     assert_eq!(s["available"][0]["folder_id"], id.as_str());
     assert!(!a.at(".trove").exists());

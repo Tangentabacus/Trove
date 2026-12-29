@@ -313,6 +313,7 @@ impl Engine {
             }
             "add_folder" => self.add_folder(v),
             "remove_folder" => self.remove_folder(&text("folder_id")),
+            "key" => self.use_key(&text("key")),
             "setup_done" => {
                 *lock(&self.key) = None;
                 Ok(json!({}))
@@ -459,13 +460,30 @@ impl Engine {
         json!({"folders": folders, "personal": personal, "root": root, "can_create": self.can_create()})
     }
 
-    fn can_create(&self) -> bool {
-        if lock(&self.key).is_some() {
-            return true;
+    /// Takes the key for the time of the setup, because only it may create folders on some servers.
+    fn use_key(&self, key: &str) -> Reply {
+        let key = key.trim();
+        let server = lock(&self.shared.config)
+            .server
+            .clone()
+            .ok_or(("not_paired", "Connect to the server first".to_string()))?;
+        if !key.starts_with("trv_") {
+            return Err(("invalid", "A Trove key starts with trv_".into()));
         }
+        let me = Net::of(self.rt.clone(), &Server { token: key.into(), ..server })
+            .call("GET", "/api/v1/self", &Value::Null)
+            .map_err(refused)?;
+        if me["key_id"] != lock(&self.shared.me)["key_id"] {
+            return Err(("invalid", "This key belongs to somebody else than this computer".into()));
+        }
+        *lock(&self.key) = Some(key.into());
+        Ok(json!({}))
+    }
+
+    fn can_create(&self) -> bool {
         let me = lock(&self.shared.me);
-        let old = me["version"].as_str().is_none_or(|v| v.starts_with("0.1."));
-        !old && me["can_create_folders"] == true
+        let has = |s: &Value| s == "folders.create" || s == "admin";
+        lock(&self.key).is_some() || me["scopes"].as_array().is_some_and(|s| s.iter().any(has))
     }
 
     /// Whether a folder can live there. `folder` is the one it is for.

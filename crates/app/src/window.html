@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Trove</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --back: #f6f7f7; --card: #fff; --text: #17211f; --soft: #5d6b68; --line: #dfe4e3; --hover: #eef2f1;
+  --accent: #0f766e; --on-accent: #fff; --tint: #e3f1ef; --bad: #b42318; --bad-tint: #fdeceb; --warn: #8a5300; --warn-tint: #fdf3e1; --good: #1a7a43;
+  font: 14.5px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --back: #101514; --card: #181f1e; --text: #e7edeb; --soft: #9aaaa6; --line: #2a3432; --hover: #202928;
+    --accent: #4fc0b4; --on-accent: #06231f; --tint: #17322f; --bad: #ff8f84; --bad-tint: #3a1d1a; --warn: #f0b95b; --warn-tint: #35280f; --good: #6fd198;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--back); color: var(--text); cursor: default; user-select: none; }
+main { max-width: 42rem; margin: 0 auto; padding: 1.3rem 1.3rem 2rem; }
+h1 { font-size: 1.45rem; line-height: 1.25; margin: 0 0 .5rem; font-weight: 650; }
+h2 { font-size: 1.02rem; margin: 1.4rem 0 .5rem; font-weight: 650; }
+p { margin: 0 0 .8rem; }
+button, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+.soft { color: var(--soft); } .small { font-size: .88rem; } .bad { color: var(--bad); } .warn { color: var(--warn); }
+.path { overflow-wrap: anywhere; user-select: text; }
+.row { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.grow { flex: 1; min-width: 0; }
+.button { min-height: 2.3rem; padding: .3rem .95rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); cursor: pointer; }
+.button:hover { background: var(--hover); }
+.button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.button.main:hover { filter: brightness(1.07); }
+.button.plain { border-color: transparent; background: none; padding: .2rem .5rem; min-height: 1.9rem; color: var(--accent); }
+.button.plain:hover { background: var(--hover); }
+.button.danger { color: var(--bad); }
+.button:disabled { opacity: .55; cursor: default; }
+label.field { display: block; margin: 0 0 1rem; }
+label.field > span { display: block; font-weight: 600; margin-bottom: .25rem; }
+label.field > small { display: block; color: var(--soft); margin-top: .25rem; font-size: .88rem; }
+input:not([type=checkbox]) { width: 100%; min-height: 2.4rem; padding: .4rem .7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+input[type=checkbox] { width: 1.15rem; height: 1.15rem; accent-color: var(--accent); flex: none; margin: .15rem 0 0; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: .85rem 1rem; margin-bottom: .7rem; }
+.choice { display: flex; gap: .7rem; align-items: flex-start; }
+.note { border-radius: 10px; padding: .65rem .9rem; margin: 0 0 .8rem; background: var(--tint); overflow-wrap: anywhere; user-select: text; }
+.note.bad { background: var(--bad-tint); color: var(--text); } .note.warn { background: var(--warn-tint); color: var(--text); }
+.note p:last-child { margin: 0; }
+.state { display: flex; gap: .9rem; align-items: center; padding: 1.05rem 1.1rem; }
+.dot { width: 2.5rem; height: 2.5rem; border-radius: 50%; flex: none; display: grid; place-items: center; background: var(--tint); color: var(--accent); font-size: 1.25rem; font-weight: 700; }
+.dot.warn { background: var(--warn-tint); color: var(--warn); } .dot.bad { background: var(--bad-tint); color: var(--bad); }
+.dot.busy::before { content: ""; width: 1.2rem; height: 1.2rem; border: 3px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: turn 1s linear infinite; }
+@keyframes turn { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .dot.busy::before { animation-duration: 4s; } }
+.state b { font-size: 1.12rem; display: block; line-height: 1.3; }
+details summary { cursor: pointer; }
+.issue { padding: .4rem 0; border-top: 1px solid var(--line); }
+.events { padding: .3rem 1rem; }
+.event { display: flex; gap: .8rem; padding: .35rem 0; border-top: 1px solid var(--line); }
+.event:first-child { border: 0; }
+.event .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code { font-family: Consolas, monospace; font-size: .9rem; overflow-wrap: anywhere; user-select: all; }
+dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--card); color: inherit; padding: 1.2rem 1.3rem; width: min(30rem, calc(100vw - 2rem)); }
+dialog::backdrop { background: #0007; }
+dialog h2 { margin-top: 0; font-size: 1.15rem; }
+.actions { display: flex; justify-content: flex-end; gap: .6rem; margin-top: 1.1rem; flex-wrap: wrap; }
+</style>
+<main id="main"></main>
+<script>
+'use strict';
+// ---- Talking to the program around this page
+const waiting = new Map();
+let last = 0;
+const ask = (what, more = {}) => new Promise((ok, no) => {
+  waiting.set(++last, [ok, no]);
+  window.ipc.postMessage(JSON.stringify({ id: last, ask: { do: what, ...more } }));
+});
+window.answer = (id, a) => {
+  const [ok, no] = waiting.get(id) ?? [];
+  waiting.delete(id);
+  if (a.error) no?.(Object.assign(new Error(a.error.message), { code: a.error.code })); else ok?.(a.ok);
+};
+window.pairWith = link => { offered = link; view = null; tick(); };
+
+// ---- Small things
+const h = (tag, ...kids) => {
+  const [name, ...cls] = tag.split('.'), e = document.createElement(name);
+  if (cls.length) e.className = cls.join(' ');
+  for (const k of kids.flat(9)) {
+    if (k === false || k == null || k === '') continue;
+    if (k instanceof Node || typeof k !== 'object') e.append(k);
+    else for (const [n, v] of Object.entries(k)) if (n.startsWith('on')) e.addEventListener(n.slice(2), v); else if (n in e) e[n] = v; else e.setAttribute(n, v);
+  }
+  return e;
+};
+const count = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`;
+const size = n => { let i = 0; while (n >= 1000 && i < 5) { n /= 1000; i++; } return `${n < 10 && i ? n.toFixed(1) : Math.round(n)} ${['bytes', 'KB', 'MB', 'GB', 'TB', 'PB'][i]}`; };
+const clock = t => { const d = new Date(t), today = d.toDateString() === new Date().toDateString(); return d.toLocaleString([], today ? { timeStyle: 'short' } : { dateStyle: 'medium', timeStyle: 'short' }); };
+// A button that shows that it works, and says what went wrong.
+const button = (text, act, cls = '') => {
+  const b = h('button.button' + (cls && '.' + cls), { type: 'button' }, text);
+  b.onclick = async () => {
+    b.disabled = true;
+    try { await act(b); } catch (e) { await tell('That did not work', e.message); }
+    b.disabled = false;
+  };
+  return b;
+};
+const box = make => new Promise(done => {
+  const d = h('dialog');
+  const close = v => { d.close(); d.remove(); done(v); };
+  d.append(...[make(close)].flat());
+  d.addEventListener('cancel', e => { e.preventDefault(); close(); });
+  document.body.append(d);
+  d.showModal();
+});
+const tell = (title, text) => box(close => [h('h2', title), h('p', text), h('div.actions', button('OK', () => close(), 'main'))]);
+const sure = (title, text, yes, cls = 'main') => box(close => [h('h2', title), [text].flat().map(t => h('p', t)), h('div.actions', button('Cancel', () => close(false)), button(yes, () => close(true), cls))]);
+
+// ---- What is shown
+const main = document.getElementById('main');
+let view = null, status = null, offered = null, shown = '';
+const show = (name, ...kids) => { view = name; shown = ''; main.replaceChildren(...kids.flat()); scrollTo(0, 0); };
+
+const connect = async s => {
+  const link = h('input', { type: 'text', placeholder: 'trove://…', spellcheck: false, autocomplete: 'off' }), name = h('input', { type: 'text', value: s.computer, maxLength: 60 }), note = h('div');
+  if (offered) link.value = offered;
+  offered = null;
+  const go = button('Connect', async () => {
+    note.replaceChildren();
+    try {
+      status = await ask('pair', { link: link.value, name: name.value });
+      if (status.folders.length) view = null, await tick(); else await choose(true);
+    } catch (e) { note.replaceChildren(h('div.note.bad', e.message)); }
+  }, 'main');
+  link.onkeydown = e => { if (e.key === 'Enter') go.click(); };
+  show('connect',
+    h('h1', s.server ? `Connect again to ${s.server.name}` : 'Welcome to Trove'),
+    h('p', 'Trove keeps folders on this computer the same as on your server. They stay ordinary files, here and there.'),
+    h('div.card', h('p', h('b', 'Where to find the link')),
+      h('p', 'Open your Trove server in a browser, choose ', h('b', 'Computers'), ', then ', h('b', 'Connect a computer'), ', and copy the link. It works once, for 10 minutes.'),
+      h('p.soft.small', { style: 'margin:0' }, 'The link in the file that you saved when you set up the server works too.')),
+    note,
+    h('label.field', h('span', 'Link'), link),
+    h('label.field', h('span', 'Name of this computer'), name, h('small', 'So that you recognise it in the list on the server.')),
+    h('div.row', go, s.server && button('Back', () => { view = null; tick(); })));
+  link.focus();
+};
+
+// Which folders to sync, and where.
+const choose = async first => {
+  const p = await ask('places'), rows = [], can = { yes: p.can_create };
+  const row = (about, on) => {
+    const tick = h('input', { type: 'checkbox', checked: on, disabled: !!about.problem && about.problem_code !== 'in_use' }), where = h('span.path', about.path), note = h('div');
+    const r = { about, tick, note, path: about.path };
+    rows.push(r);
+    const change = button('Change…', async () => {
+      const to = await ask('choose_folder', { from: r.path, name: about.name });
+      if (to) { r.path = to; where.textContent = to; tick.checked = true; note.replaceChildren(); }
+    }, 'plain');
+    return h('div.card', h('div.choice', tick, h('div.grow', h('label', h('b', about.kind ?? about.name), { onclick: () => tick.click() }),
+      about.role === 'viewer' && h('span.soft.small', ' · read only'),
+      h('div.soft.small', where, !about.kind && change),
+      about.kind && !about.problem && h('div.soft.small', about.folder_id ? `Joins “${about.name}” on the server` : `Becomes “${about.name}” on the server`),
+      about.problem && h('div.warn.small', about.problem), note)));
+  };
+  const folders = p.folders.filter(f => !p.personal.some(m => m.folder_id === f.folder_id));
+  const all = h('div');
+  const key = h('div');
+  if (!can.yes) {
+    const input = h('input', { type: 'password', placeholder: 'trv_…', autocomplete: 'off' });
+    key.append(h('div.note', h('p', 'For new folders from this computer, the server needs to know that you may add them. Paste your Trove key here to allow it once. The key is not saved.'),
+      h('div.row', h('div.grow', input), button('Use key', async () => { await ask('key', { key: input.value }); can.yes = true; key.replaceChildren(); }))));
+  }
+  const more = button('Another folder…', async () => {
+    const path = await ask('choose_folder', { from: 'C:\\', name: 'the folder to add' });
+    if (!path) return;
+    let problem = null;
+    try { await ask('check_place', { path, force: true }); } catch (e) { problem = e; }
+    if (problem) return void await tell('This folder cannot be used', problem.message);
+    const kind = path.split('\\').filter(Boolean).pop();
+    more.before(row({ kind, name: kind, path }, true));
+  });
+  const start = button(first ? 'Start syncing' : 'Add', async () => {
+    let bad = 0;
+    const wanted = rows.filter(r => r.tick.checked && !r.done);
+    if (!wanted.length && !first) return void await tell('Nothing is chosen', 'Tick a folder first.');
+    for (const r of wanted) {
+      const a = r.about, what = { path: r.path, ...(a.folder_id ? { folder_id: a.folder_id } : { create: a.name }) };
+      r.note.replaceChildren(h('div.soft.small', 'Adding…'));
+      try {
+        try { await ask('add_folder', what); } catch (e) {
+          if (e.code !== 'in_use' || !await sure(`Use ${r.path}?`, [e.message + '.', 'Its files are compared with the server’s, and nothing is lost: where both have a different version, both are kept.'], 'Use it')) throw e;
+          await ask('add_folder', { ...what, force: true });
+        }
+        r.done = true; r.tick.disabled = true; r.note.replaceChildren();
+      } catch (e) { bad++; r.note.replaceChildren(h('div.bad.small', e.message)); }
+    }
+    if (!bad) { await ask('setup_done'); view = null; await tick(); }
+  }, 'main');
+  all.append(...[
+    folders.length > 0 && h('h2', 'Folders on the server'), folders.map(f => row(f, first)),
+    h('h2', 'Folders on this computer'),
+    h('p.soft.small', 'These stay where they are. Trove keeps a copy on the server, and on your other computers if you add them there.'),
+    key, p.personal.map(f => row(f, false)), more].flat().filter(Boolean));
+  show('choose', h('h1', first ? 'What should be on this computer?' : 'Add a folder'), h('p', 'You can change this at any time.'), all,
+    h('div.row', { style: 'margin-top:1.1rem' }, start, button(first ? 'Later' : 'Cancel', async () => { await ask('setup_done'); view = 'main'; shown = ''; await tick(); })));
+};
+
+const ISSUES = {
+  name_invalid: 'Its name cannot be used on every kind of computer. Rename it, and it syncs.',
+  name_unsupported: 'Windows cannot store a file with this name. Rename it on the server, and it arrives.',
+  file_busy: 'Another program is using it. Trove tries again by itself.',
+  read_only: 'You may read this folder, but not change it. Your own version was put aside.',
+  disk_full: 'There is not enough room on the disk.',
+  cloud_only: 'The file is only in another cloud service, and not on this computer.',
+};
+const WHAT = { arrived: 'Arrived', updated: 'Updated', moved: 'Moved', removed: 'Removed', sent: 'Sent', deleted: 'Deleted' };
+const work = f => [f.reading && `reading ${count(f.reading, 'large file')}`, f.up && `${count(f.up, 'file')} to send (${size(f.up_bytes)})`, f.down && `${count(f.down, 'file')} to fetch (${size(f.down_bytes)})`].filter(Boolean).join(', ');
+
+const overall = s => {
+  const c = s.connection.state, sum = k => s.folders.reduce((n, f) => n + f[k], 0), all = { reading: sum('reading'), up: sum('up'), up_bytes: sum('up_bytes'), down: sum('down'), down_bytes: sum('down_bytes') };
+  const stopped = s.folders.filter(f => f.state === 'stopped').length, issues = sum('issue_count');
+  if (s.paused) return ['warn', 'II', 'Paused', s.paused_until ? `Until ${clock(s.paused_until)}` : 'Until you resume'];
+  if (c === 'unauthorized') return ['bad', '!', 'This computer has to be connected again', 'The server does not accept it any more. Your files are still here.'];
+  if (c === 'stranger') return ['bad', '!', 'This may not be your server', s.connection.detail];
+  if (c === 'offline') return ['warn', '…', 'The server cannot be reached', 'You can go on working. Trove catches up as soon as it is back.'];
+  if (c !== 'online') return ['busy', '', 'Connecting…', ''];
+  if (!s.folders.length) return ['', '+', 'Connected', 'No folder is synced yet.'];
+  if (s.folders.some(f => f.state === 'syncing' || f.state === 'starting')) return ['busy', '', 'Syncing', work(all) || 'Comparing files'];
+  if (stopped) return ['bad', '!', `${count(stopped, 'folder')} cannot sync`, 'See below.'];
+  if (issues) return ['warn', '!', 'Up to date, except for ' + count(issues, 'file'), 'Everything else is synced.'];
+  return ['', '✓', 'Everything is up to date', ''];
+};
+
+const open = new Set();
+const folder = f => {
+  const [cls, text] = f.state === 'stopped' ? ['bad', f.reason] : f.state === 'syncing' ? ['soft', work(f) || 'Comparing files'] : f.state === 'ok' ? ['soft', `${count(f.files, 'file')}, ${size(f.bytes)}`] : ['soft', { paused: 'Paused', offline: 'Waiting for the server', starting: 'Starting' }[f.state] ?? ''];
+  const issues = f.issue_count > 0 && h('details', { open: open.has(f.folder_id), ontoggle: e => open[e.target.open ? 'add' : 'delete'](f.folder_id) }, h('summary.warn.small', `${count(f.issue_count, 'file')} need${f.issue_count === 1 ? 's' : ''} attention. The rest goes on.`),
+    f.issues.map(i => h('div.issue.small', h('div.path', i.path), h('div.soft', ISSUES[i.issue] ?? i.detail))));
+  return h('div.card', h('div.row', h('div.grow', h('b', f.name), f.role === 'viewer' && h('span.soft.small', ' · read only'), h('div.soft.small.path', f.path), h(`div.small.${cls}`, text)),
+    button('Open', () => ask('open_folder', { folder_id: f.folder_id }), 'plain'),
+    button('Stop syncing', async () => {
+      if (await sure(`Stop syncing ${f.name}?`, 'The files stay on this computer and on the server. They are no longer kept the same.', 'Stop syncing', 'danger')) await ask('remove_folder', { folder_id: f.folder_id });
+      await tick();
+    }, 'plain')), issues);
+};
+
+const overview = s => {
+  const key = JSON.stringify(s);
+  if (view === 'main' && key === shown) return;
+  const [cls, sign, title, more] = overall(s), at = scrollY, busy = document.activeElement?.closest?.('button')?.textContent;
+  main.replaceChildren(
+    h('div.card.state', h('div.dot' + (cls && '.' + cls), sign), h('div.grow', h('b', title), h('div.soft.small', more)),
+      s.connection.state === 'unauthorized' ? button('Connect again', () => connect(s), 'main')
+        : s.paused ? button('Resume', async () => { await ask('resume'); await tick(); }, 'main')
+          : button('Pause', async () => {
+            const m = await box(close => [h('h2', 'Pause syncing'), h('p', 'Trove goes on by itself afterwards.'), h('div.actions', button('Cancel', () => close()), button('For 1 hour', () => close(60)), button('Until tomorrow', () => close(1440)), button('Until I resume', () => close(-1)))]);
+            if (m) { await ask('pause', { minutes: m }); await tick(); }
+          })),
+    ...s.folders.map(folder),
+    h('div.row', button('Add a folder', () => choose(false)), button('Check everything now', async () => { await ask('sync'); await tick(); })),
+    ...(s.news.length ? [h('h2', 'Recently'), h('div.card.events', s.news.slice(0, 15).map(n => h('div.event.small', h('span.soft', WHAT[n.what] ?? n.what), h('span.grow', { title: `${n.folder}/${n.path}` }, n.path), h('span.soft', clock(n.at)))))] : []),
+    h('h2', 'Server'),
+    h('div.card', h('p', h('b', s.server.name), h('span.soft.small', ` · ${s.server.address}`)),
+      h('div.row', button('Open in the browser', () => ask('open_web')), button('Connect another computer', invite),
+        button('Disconnect', async () => {
+          if (!await sure('Disconnect this computer?', 'Trove stops syncing here and forgets the server. All files stay, here and on the server.', 'Disconnect', 'danger')) return;
+          await ask('disconnect'); view = null; await tick();
+        }, 'danger'))),
+    h('p.soft.small', `Trove ${s.version}`));
+  if (view === 'main') { scrollTo(0, at); if (busy) [...main.querySelectorAll('button')].find(b => b.textContent === busy)?.focus(); } else scrollTo(0, 0);
+  view = 'main'; shown = key;
+};
+
+const invite = async () => {
+  const i = await ask('invite');
+  await box(close => [h('h2', 'Connect another computer'), h('p', 'Install Trove on the other computer and paste this link there. It works once, for 10 minutes.'), h('p.code', i.link),
+    h('div.actions', button('Copy', async b => { await ask('copy', { text: i.link }); b.textContent = 'Copied'; }, 'main'), button('Close', () => close()))]);
+};
+
+// ---- Keeping up
+let ticking = false;
+const tick = async () => {
+  if (ticking) return;
+  ticking = true;
+  try {
+    const s = status = await ask('status');
+    if (offered && s.server && s.folders.length) {
+      const link = offered;
+      offered = null;
+      if (await sure('Connect again?', `This computer is connected to ${s.server.name} already. Use the new link instead?`, 'Use the link')) { await ask('pair', { link }); }
+    } else if (!s.server || offered) { if (view !== 'connect' || offered) await connect(s); } else if (view === null || view === 'main') { if (!document.querySelector('dialog')) overview(s); }
+  } catch (e) {
+    if (view === null || view === 'main') show(null, h('h1', 'Starting Trove…'), h('p.soft', e.message));
+  } finally { ticking = false; }
+};
+setInterval(tick, 1000);
+tick();
+</script>
+</html>
