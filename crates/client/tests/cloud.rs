@@ -159,11 +159,19 @@ fn files_come_and_go() {
     // ---- Opening
     let before = see(&real, "Old/letter.txt").stat;
     assert_eq!(copy_elsewhere(&at.dir.join("Old/letter.txt")).unwrap(), small);
+    std::thread::sleep(std::time::Duration::from_millis(500));
     let after = see(&real, "Old/letter.txt");
     assert!(!after.cloud.online && after.cloud.is_settled());
     assert_eq!((after.stat.size, after.stat.mtime_ns), (before.size, before.mtime_ns));
     assert_eq!(real.read("Old/letter.txt").unwrap().hash, h_small);
     assert!(copy_elsewhere(&at.dir.join("film.bin")).unwrap() == big);
+    // Windows notes that it is complete a moment after the reader has everything.
+    for _ in 0..50 {
+        if !see(&real, "film.bin").cloud.online {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     assert!(!see(&real, "film.bin").cloud.online);
 
     // ---- Freeing, and downloading on request
@@ -247,4 +255,29 @@ fn files_come_and_go() {
     println!("left: {:?}", real.stat("New/again.txt").unwrap());
     let a = fs::metadata(at.dir.join("New/paper.txt")).unwrap().file_attributes();
     assert_eq!(a & 0x400, 0, "still a cloud file");
+}
+
+#[test]
+#[ignore]
+fn probe() {
+    let at = place("probe");
+    let d = b"some text from the server".to_vec();
+    let c = Content::of(&d);
+    let (h, n) = (c.hash, d.len() as u64);
+    let shelf = Arc::new(Shelf { all: vec![(c, d.clone())], given: AtomicU64::new(0) });
+    let _root = cloud::attach(&at.dir, &at.id, "Probe", shelf).unwrap();
+    let real = RealFs::open(&at.dir).unwrap();
+    real.set_on_demand(true);
+    for i in 0..4 {
+        let t = format!(".trove/staging/new-{i}");
+        real.make_online(&t, n, 1_700_000_000_000, &h).unwrap();
+        real.rename(&t, &format!("file {i}.txt")).unwrap();
+    }
+    fs::write(at.dir.join("here.txt"), &d).unwrap();
+    let s = real.stat("here.txt").unwrap().unwrap().stat;
+    real.mark("here.txt", &s, Some(&h), false).unwrap();
+    attrib(&["+P"], &at.dir.join("file 1.txt"));
+    real.fill("file 1.txt").unwrap();
+    fs::write(std::env::temp_dir().join("probe.txt"), at.dir.display().to_string()).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(150));
 }
