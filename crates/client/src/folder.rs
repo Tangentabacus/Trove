@@ -790,7 +790,7 @@ impl Worker {
             }
         }
         let still: HashSet<Hash> = o.waiting.values().copied().collect();
-        o.wire.keep_downloads(|h| still.contains(h) || o.wire_done(h));
+        o.wire.keep_downloads(&still);
         let failed: HashSet<&EntryId> = a.failed.iter().map(|f| &f.0).collect();
         o.later.retain(|id, l| l.1 > now || failed.contains(id));
         for (id, i) in a.failed {
@@ -896,9 +896,6 @@ impl Worker {
 }
 
 impl Open {
-    fn wire_done(&self, h: &Hash) -> bool {
-        self.wire.has(h)
-    }
     fn quiet(&self) -> Result<bool> {
         Ok(self.compared
             && !self.pull

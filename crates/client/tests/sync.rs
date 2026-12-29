@@ -275,3 +275,21 @@ async fn a_missing_directory_deletes_nothing() {
     until("it goes on", || a.status()["folders"][0]["state"] == "ok").await;
     assert!(a.at("keep.txt").exists());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_that_only_lacked_its_name() {
+    let w = World::new().await;
+    // The last block is a short one.
+    let film = body(40_000_123, 3);
+    fs::write(w.files().join("film.mov"), &film).unwrap();
+    let mut a = Computer::new(&w, &w.admin.token.clone()).await;
+    a.has("film.mov", &film).await;
+    a.settled().await;
+    a.stop().await;
+    // As if the engine had stopped between the last byte and the renaming.
+    let hash = trove_core::hash::Content::of(&film).hash;
+    fs::write(a.at(&format!(".trove/staging/{hash}.tmp")), &film).unwrap();
+    fs::write(w.files().join("again.mov"), &film).unwrap();
+    a.start();
+    a.has("again.mov", &film).await;
+}
