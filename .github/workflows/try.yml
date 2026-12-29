@@ -14,3 +14,60 @@ jobs:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked -p trove-engine -p trove-client --no-fail-fast -- --nocapture
+  programs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64
+      - run: deploy/build.sh x86_64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: trove-server-linux-x86_64
+          path: dist/
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: deploy\windows\build.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: trove-setup
+          path: dist/
+  install:
+    needs: [programs, installer]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: trove-setup
+          path: got
+      - uses: actions/download-artifact@v8
+        with:
+          name: trove-server-linux-x86_64
+          path: got
+      - run: wsl --install -d Ubuntu --no-launch
+      - run: deploy\windows\test.ps1 -Setup (Get-Item got\Trove-Setup*).FullName -Server (Get-Item got\trove-server*).FullName
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures
+          path: pictures/
+      - name: Show pictures in the log
+        if: always()
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          foreach ($n in 'on-demand', 'failed') {
+            $p = "pictures\$n.png"
+            if (Test-Path $p) {
+              $i = [Drawing.Image]::FromFile((Resolve-Path $p))
+              $i.Save("$env:TEMP\$n.jpg", [Drawing.Imaging.ImageFormat]::Jpeg)
+              $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:TEMP\$n.jpg"))
+              for ($at = 0; $at -lt $b.Length; $at += 4000) { Write-Host "PIC $n $($b.Substring($at, [math]::Min(4000, $b.Length - $at)))" }
+            }
+          }
