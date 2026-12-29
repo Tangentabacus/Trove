@@ -148,6 +148,9 @@ Docker on those systems hides file events, which ordinary files on the server de
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.
 
+### D28. Fit the machine, do not ask
+From Travis, 2026-12-29: the same server for a 2004 PC and a 64-core workstation. Trove measures the machine and adapts, so there are no performance settings, and setup asks only about things that are a matter of preference: names, places, how long to keep old files. A 32-bit x86 build is included because the oldest machines need it. It costs a build target and a test run. *Simple, fast.*
+
 ## How the sync rules were checked
 
 The commit rules (protocol §6), change feed (§5) and planning and apply steps (§7) were run as a throwaway Python model. Two or three simulated devices made random creates, edits, renames, moves and deletes, with lost requests, lost responses, slow transfers, old batches replayed late, and some files and names that could never sync. Each run had to pass two checks:

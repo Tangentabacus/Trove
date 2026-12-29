@@ -9,11 +9,53 @@ Trove should feel the same on a new Mac, a Windows laptop, a phone's browser and
 | Unraid | Template in Community Applications |
 | Synology, QNAP | Container Manager or Container Station |
 | Any Linux, x86-64 or ARM | One `docker run`, or a static binary with a systemd unit |
+| Old 32-bit PCs | The static binary |
 | Windows, macOS | Docker Desktop, or the same server as a native program |
 
 The server is one program with no other services to install. The library engine it contains already has to run on Windows and macOS as part of the client, so native servers there cost little more than a build. On those systems the native program is the better choice, because Docker Desktop does not pass on file events.
 
-**First run**: start it, open `https://<server>:8443`, enter the setup code, name a folder. That is all.
+### Any hardware
+
+The same server runs on a reused office PC from 2004 and on a 64-core workstation or a top-end Mac. It looks at the machine when it starts and fits itself to it. **There are no performance settings**, because a setting would mean Trove had failed to work it out.
+
+| | Smallest supported | Largest tested |
+|---|---|---|
+| Processor | One core, 64-bit x86 with no extensions, 32-bit x86 with SSE2, or ARMv8 | 64 cores or more, Apple M-series |
+| Memory | 512 MB in the machine; the server stays under 200 MB | Uses more only while it speeds up work |
+| Disk | One slow hard disk | Several NVMe disks |
+| Network | 100 Mbit/s | 10 Gbit/s and above |
+
+| Fits itself by | How |
+|---|---|
+| Processor | One hashing worker per core, leaving one free where there are several. Fast instructions such as AVX-512, NEON and AES are detected and used at run time. Without AES hardware, ChaCha20 encryption is preferred |
+| Memory | Buffers and caches take a fixed share of what is available, including a container's limit, and shrink under pressure |
+| Disk | Each disk is measured as it is used. A hard disk gets one or two readers, because more make it slower. A fast SSD gets as many as keep raising throughput |
+| Load | Transfers and browsing come before background work. Scanning and verification slow down when anything else is waiting |
+
+Builds are for `linux/amd64` and `linux/arm64` images, and native programs for Linux (x86-64, ARM64, 32-bit x86), Windows and macOS. All use the lowest common instruction set of their kind and nothing newer without checking. The 32-bit build has no Docker image, and needs an operating system that still supports the machine.
+
+**What to expect.** Every feature works on the smallest machine, more slowly. There, encryption and hashing set the speed, not the network. On a large machine, the network or the disk must be the limit, and never Trove.
+
+**Tests, before each release:** the full suite with one core and 512 MB of memory, on an emulated Pentium 4 without newer instructions, and a throughput test on a many-core machine that fails if speed stops growing with cores before it reaches the disk or network.
+
+### Setup
+
+The first visit to the server opens a wizard that asks only what it cannot decide itself. Everything is filled in with a sensible answer. A person who changes nothing presses Continue a few times and is done.
+
+| Step | Asks | Already filled in |
+|---|---|---|
+| 1. Hello | The setup code | |
+| 2. This server | Its name, and the address other computers will use | The machine's name, and the address in the browser |
+| 3. Where files live | Which disk or directory | The best place found, with free space shown for each. Warns in plain words about a poor choice, such as a database on a network share |
+| 4. First folder | A new folder, or an existing directory to use as it is | A new folder called "Files" |
+| 5. Keeping old files | Days to keep deleted files and old versions, and space to leave free | 30 days; 10 GB, or 5% of a small disk |
+| 6. Your key | Confirm it has been saved | The key, a download button, and a QR code to connect the first computer |
+
+- **A check runs first.** The wizard reports what it found: writable storage, free space, clock, memory, and whether file events work. Each problem comes with what to do about it. Only a problem that would lose data stops setup.
+- **In a container**, Trove cannot reach a directory that was not mounted. The wizard lists what is mounted, and shows the exact setting to add for anything else, worded for Unraid, Synology or plain Docker as detected.
+- **Everything can be changed later** in the same words on the settings page, except where the database lives.
+- **Settings stay few.** A new one is added only if no default can be right for most people. The rest is decided by Trove.
+- Scripts and agents can do the same through `check_setup` and `run_setup`.
 
 **Behind a reverse proxy** or a tunnel that provides TLS, set `TROVE_PLAIN_HTTP=true` so the proxy can reach the server simply. Clients still refuse any address that is not `https`.
 
