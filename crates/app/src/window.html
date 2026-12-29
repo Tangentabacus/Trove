@@ -253,7 +253,7 @@ const overview = s => {
   const key = JSON.stringify(s);
   if (view === 'main' && key === shown) return;
   const [cls, sign, title, more] = overall(s), at = scrollY, busy = document.activeElement?.closest?.('button')?.textContent;
-  main.replaceChildren(
+  main.replaceChildren(...[
     h('div.card.state', h('div.dot' + (cls && '.' + cls), sign), h('div.grow', h('b', title), h('div.soft.small', more)),
       s.connection.state === 'unauthorized' ? button('Connect again', () => connect(s), 'main')
         : s.paused ? button('Resume', async () => { await ask('resume'); await tick(); }, 'main')
@@ -261,6 +261,8 @@ const overview = s => {
             const m = await box(close => [h('h2', 'Pause syncing'), h('p', 'Trove goes on by itself afterwards.'), h('div.actions', button('Cancel', () => close()), button('For 1 hour', () => close(60)), button('Until tomorrow', () => close(1440)), button('Until I resume', () => close(-1)))]);
             if (m) { await ask('pause', { minutes: m }); await tick(); }
           })),
+    s.update?.version && h('div.note', h('div.row', h('div.grow', h('b', `Trove ${s.update.version} is ready`), h('div.small', 'Updating takes a few seconds.')),
+      button('Update', () => ask('update'), 'main'))),
     ...s.folders.map(folder),
     h('div.row', button('Add a folder', () => choose(false)), button('Check everything now', async () => { await ask('sync'); await tick(); })),
     ...(s.news.length ? [h('h2', 'Recently'), h('div.card.events', s.news.slice(0, 15).map(n => h('div.event.small', h('span.soft', WHAT[n.what] ?? n.what), h('span.grow', { title: `${n.folder}/${n.path}` }, n.path), h('span.soft', clock(n.at)))))] : []),
@@ -271,7 +273,9 @@ const overview = s => {
           if (!await sure('Disconnect this computer?', 'Trove stops syncing here and forgets the server. All files stay, here and on the server.', 'Disconnect', 'danger')) return;
           await ask('disconnect'); view = null; await tick();
         }, 'danger'))),
-    h('p.soft.small', `Trove ${s.version}`));
+    h('div.row.soft.small', h('span.grow', `Trove ${s.version}`),
+      s.update && h('label.row', h('input', { type: 'checkbox', checked: s.update.always, onchange: async e => { try { await ask('always_update', { on: e.target.checked }); } catch (x) { await tell('That did not work', x.message); } await tick(); } }), 'Always automatically update Trove')),
+  ].filter(Boolean));
   if (view === 'main') { scrollTo(0, at); if (busy) [...main.querySelectorAll('button')].find(b => b.textContent === busy)?.focus(); } else scrollTo(0, 0);
   view = 'main'; shown = key;
 };

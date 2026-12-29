@@ -115,7 +115,7 @@ It is static HTML and JavaScript inside the server program, plus Trove's own has
 | 2 (Windows: [begun](client.md#10-what-is-there-so-far)) | Windows and macOS apps and the Linux client, together: personal and shared engines, subfolder choice, Desktop and Documents | Sync every computer |
 | 3 | On-demand files on Windows and macOS | See everything and download on use |
 | Candidate | Fault tests, then a week of unattended use on real machines | Replace Nextcloud |
-| 4 | On-demand files on Linux, automatic updates and refinements | |
+| 4 | On-demand files on Linux and refinements. Automatic updates came early on Windows, at the owner's request ([client.md §11](client.md#11-updates)) | |
 
 On-demand files come before the candidate by the owner's decision on 2026-12-29. Phase 2 is usable for syncing on its own while they are built.
 

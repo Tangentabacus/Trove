@@ -51,3 +51,14 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" dist/* --clobber
         env:
           GH_TOKEN: ${{ github.token }}
+      # Comes last, because the Windows app offers a release once this file is there.
+      - name: Sign the installer, which offers the update to everybody who has the app
+        run: |
+          [ -n "$UPDATE_KEY" ] || { echo "::error::The secret UPDATE_KEY is missing, so the app will not offer this release. Add it, then run this job again."; exit 1; }
+          grep -q "KEY: &str = \"$(deploy/windows/sign.sh --public)\"" crates/client/src/update.rs ||
+            { echo "::error::UPDATE_KEY does not belong to the key in crates/client/src/update.rs, so the app would refuse this release."; exit 1; }
+          deploy/windows/sign.sh dist/Trove-Setup-*.exe > windows.update
+          gh release upload "$GITHUB_REF_NAME" windows.update --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}

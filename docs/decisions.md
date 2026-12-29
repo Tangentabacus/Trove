@@ -159,6 +159,15 @@ From the owner, 2026-12-29: Trove will be open source. Until the repository is m
 
 Nothing personal or secret goes into the code, the history, the image or the logs of a build. Dependencies must have licences that allow use under Apache 2.0, which is suggested because it is permissive, common for Rust projects and includes a patent grant. The history is checked for secrets and personal details before the repository is opened, because that cannot be undone. *Simple, secure.*
 
+### D30. The app updates itself, the server does not
+From the owner, 2026-12-29: updating takes one click or none, and never a website. The Windows app looks for releases itself ([client.md §11](client.md#11-updates)).
+
+**The installer does the work.** An update runs the same installer as a first installation, silently. There is no second way to replace programs that could fail differently.
+
+**Signed with our own key.** The brief asks for signed updates, and a Windows certificate costs money. A key of our own is free and stricter: the app accepts this one key, and not whatever else Windows trusts. The key is a secret of the GitHub repository that only the release workflow uses. This stops a file that was changed anywhere between that workflow and the computer. It does not help if somebody takes over the GitHub account itself. If the key is lost, everyone has to install one version by hand.
+
+**The server is left alone.** It runs as a Docker image, and a container cannot replace itself without control over Docker, which would give it the whole machine. What people use to run containers can update them. *Simple, secure.*
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.

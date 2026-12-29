@@ -1,3 +1,4 @@
+use crate::update::Updater;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -47,7 +48,7 @@ enum Do {
     Menu(String),
 }
 
-fn wide(s: &str) -> Vec<u16> {
+pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
@@ -105,12 +106,13 @@ fn engine(home: &Path) -> Result<Remote> {
     Err("The background program does not answer".into())
 }
 
-struct App {
-    home: PathBuf,
+pub struct App {
+    pub home: PathBuf,
     proxy: Mutex<EventLoopProxy<Do>>,
     /// Only one thread at a time starts the engine.
     starting: Mutex<()>,
-    visible: AtomicBool,
+    pub visible: AtomicBool,
+    updater: Updater,
 }
 
 impl App {
@@ -127,6 +129,14 @@ impl App {
             Ok(v) => v,
             Err(e) => json!({"error": {"code": "engine", "message": e.to_string()}}),
         }
+    }
+
+    /// Whether nothing is on its way at the moment.
+    pub fn idle(&self) -> bool {
+        let s = self.engine(&json!({"do": "status"}));
+        s["ok"]["folders"]
+            .as_array()
+            .is_some_and(|all| all.iter().all(|f| f["state"] != "syncing" && f["up"] == 0 && f["down"] == 0))
     }
 
     /// What the page can ask for beyond what the engine does.
@@ -151,6 +161,15 @@ impl App {
                 let web = link.starts_with("https://") || link.starts_with("http://");
                 done(if web { open(link) } else { Err("The server gave no web address".into()) })
             }
+            "status" => {
+                let mut s = self.engine(v);
+                if s["ok"].is_object() {
+                    s["ok"]["update"] = self.updater.json();
+                }
+                s
+            }
+            "update" => done(self.updater.install(self, false)),
+            "always_update" => done(self.updater.always(self, v["on"] == true)),
             "copy" => done(copy(v["text"].as_str().unwrap_or(""))),
             _ => self.engine(v),
         }
@@ -199,10 +218,14 @@ fn wake_event() -> *mut core::ffi::c_void {
     unsafe { CreateEventW(null(), 0, 0, name.as_ptr()) }
 }
 
+pub fn complain(what: &str) {
+    let (text, title) = (wide(what), wide("Trove"));
+    unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONERROR) };
+}
+
 pub fn main() {
     if let Err(e) = run() {
-        let (text, title) = (wide(&format!("Trove cannot start: {e}")), wide("Trove"));
-        unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONERROR) };
+        complain(&format!("Trove cannot start: {e}"));
     }
 }
 
@@ -228,7 +251,11 @@ fn run() -> Result<()> {
         proxy: Mutex::new(events.create_proxy()),
         starting: Mutex::new(()),
         visible: AtomicBool::new(false),
+        updater: Updater::default(),
     });
+    let reopen = app.updater.begin(&app);
+    let a = app.clone();
+    std::thread::spawn(move || a.updater.watch(&a));
 
     let a = app.clone();
     std::thread::spawn(move || {
@@ -278,7 +305,7 @@ fn run() -> Result<()> {
 
     let mut web = WebContext::new(Some(home.join("window")));
     let (mut tray, mut shown, mut is_paused, mut greeted) = (None, None::<Shown>, false, quiet);
-    let mut show = (!quiet).then_some(link);
+    let mut show = (!quiet || reopen).then_some(link);
     events.run(move |event, target, flow| {
         *flow = ControlFlow::Wait;
         let _held = &alone;

@@ -1,7 +1,8 @@
 # Tries the installer on this computer, against a real server that runs in WSL, and takes pictures.
-#   test.ps1 -Setup Trove-Setup-1.2.3.exe -Server trove-server-1.2.3-linux-x86_64 [-Pictures dir]
+#   test.ps1 -Setup Trove-Setup-1.2.3.exe -Server trove-server-1.2.3-linux-x86_64 -Updates dir [-Pictures dir]
+# The updates are laid out as on GitHub, with version 99.0.0 as the latest, and their public key is in the file "key".
 # Only for throwaway machines: it installs Trove, syncs folders of this user, and removes Trove again.
-param([Parameter(Mandatory)] $Setup, [Parameter(Mandatory)] $Server, $Pictures = 'pictures')
+param([Parameter(Mandatory)] $Setup, [Parameter(Mandatory)] $Server, [Parameter(Mandatory)] $Updates, $Pictures = 'pictures')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 New-Item -ItemType Directory -Force $Pictures | Out-Null
@@ -173,6 +174,45 @@ Set-Content "$files\after.txt" 'after the update' -NoNewline
 Until 'it still syncs' 60 { (There 'Files/after.txt') -match 'after the update' }
 $memory = Get-Process Trove, trove-engine | Select-Object Name, @{ n = 'MB'; e = { [int]($_.WorkingSet64 / 1MB) } }, @{ n = 'CPU seconds'; e = { [math]::Round($_.CPU, 1) } }
 $memory | Format-Table | Out-String | Write-Host
+
+Say 'An installer that cannot finish'
+$held = [IO.File]::Open("$app\Trove.exe", 'Open', 'Read', 'Read')
+$p = Start-Process $Setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES' -PassThru
+if (-not $p.WaitForExit(120000)) { throw 'The installer does not give up' }
+$held.Close()
+if ($p.ExitCode -eq 0) { throw 'The installer should have failed' }
+Until 'the old version runs again' 30 { (Status).connection.state -eq 'online' }
+schtasks /Query /TN "Trove\$env:USERNAME" | Out-Null
+if ($LASTEXITCODE) { throw 'The scheduled task is gone' }
+
+Say 'Updating by itself'
+$log = "$env:LOCALAPPDATA\Trove\update.log"
+$old = Trove version
+function Restart-App { Get-Process Trove -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1; Start-Process "$app\Trove.exe" -ArgumentList '--background' }
+$web = Start-Process python -PassThru -WindowStyle Hidden -ArgumentList "-m http.server 18080 --bind 127.0.0.1 --directory `"$((Resolve-Path $Updates).Path)`""
+$env:TROVE_UPDATES = "http://127.0.0.1:18080 $((Get-Content "$Updates\key" -Raw).Trim())"
+Restart-App
+Until 'the update is downloaded' 90 { (Test-Path $log) -and (Get-Content $log -Raw) -match '99\.0\.0 is ready to install' }
+Start-Sleep 3
+Picture '8-update'
+if ((Trove version) -ne $old) { throw 'It updated without asking' }
+Until 'the box can be ticked' 20 { [Win]::Press('Trove', 'Always automatically update Trove') }
+Start-Sleep 1
+Picture '8-update-always'
+if (-not [Win]::Press('Trove', 'Update')) { throw 'There is no button to update' }
+Start-Sleep 2
+Picture '8-updating'
+Until 'the new version is there after one click' 90 { try { (Trove version) -match '99\.0\.0' } catch { $false } }
+Until 'and it runs' 30 { $s = Status; $s.version -eq '99.0.0' -and $s.connection.state -eq 'online' }
+Until 'it knows that it was updated' 30 { (Get-Content $log -Raw) -match 'updated to 99\.0\.0' }
+if (-not (Get-Content "$env:LOCALAPPDATA\Trove\update.json" | ConvertFrom-Json).always) { throw 'The choice was not kept' }
+Run $Setup '/VERYSILENT /SUPPRESSMSGBOXES'
+Until 'the old version is back' 30 { (Status).version -and (Status).version -ne '99.0.0' }
+Until 'the next update needs no click' 180 { try { (Status).version -eq '99.0.0' } catch { $false } }
+Set-Content "$files\updated.txt" 'after two updates' -NoNewline
+Until 'it still syncs' 60 { (There 'Files/updated.txt') -match 'after two updates' }
+Get-Content $log | Write-Host
+Stop-Process -Id $web.Id -ErrorAction SilentlyContinue
 
 Say 'A link opens the window'
 Start-Process $link

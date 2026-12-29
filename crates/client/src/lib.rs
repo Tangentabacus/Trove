@@ -14,6 +14,7 @@ pub mod store;
 pub mod system;
 pub mod transfer;
 pub mod trust;
+pub mod update;
 pub mod watch;
 
 pub use trove_engine::{Error, Result};

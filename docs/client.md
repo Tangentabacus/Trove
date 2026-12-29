@@ -199,3 +199,24 @@ Not there yet, and described above as if it were:
 - macOS and Linux. The engine runs on Linux, where the tests use it, but has no autostart there.
 - Changing one block of a large file fetches the whole file again on the other computers. Sending it transfers only what changed.
 - A signed installer ([platforms.md](platforms.md)).
+
+## 11. Updates
+
+Windows only so far. `Trove.exe` looks for a new release half a minute after it starts and then every 6 hours. It downloads the installer first and asks afterwards, so that updating takes seconds:
+
+> **There's a new version of Trove. Do you want to update?**
+> ☐ Always automatically update Trove
+
+| Choice | Then |
+|---|---|
+| **Update** | The installer shows its progress and asks nothing. Trove goes on syncing, and its window opens again if it was open |
+| **Not now** | The question comes back after a week, or with the next version. The window has an **Update** button meanwhile |
+| **Always** ticked | This and later updates install without a question, while the window is closed and no transfer is running, or after a day at most. The box is also at the bottom of the window, to change it later |
+
+- **Nobody is interrupted** during a presentation, a game or a film on the whole screen. The question waits.
+- **What is offered.** The latest release on GitHub that is not marked as a pre-release, once its `windows.update` file is there. The release workflow adds that file last.
+- **What is trusted.** `windows.update` names the version, the installer and its SHA-256, and is signed with Ed25519. The app holds the public key. It refuses a wrong signature, a file that differs, and a version that is not newer. It checks the file again right before running it.
+- **If it fails**, the installer starts the old version again, and Trove tries again the next day. `%LOCALAPPDATA%\Trove\update.log` has the reasons.
+- **What GitHub learns.** An address that asks for the latest version. Nothing about the computer, the user or the server is sent.
+
+**The key.** The private half is the repository secret `UPDATE_KEY`: an Ed25519 key as PKCS #8 in base64. The public half is `KEY` in `crates/client/src/update.rs`. Without the secret, a release is still published, but its workflow ends with an error and the app does not offer it.

@@ -74,6 +74,7 @@ const
 
 var
   Download: TDownloadWizardPage;
+  Stopped, Installed: Boolean;
 
 function HasWebView: Boolean;
 var
@@ -135,7 +136,27 @@ begin
       SuppressibleMsgBox('Microsoft''s WebView2 could not be installed. Trove will sync, but its window needs WebView2. '
         + 'Run this wizard again when the computer is online.', mbInformation, MB_OK, IDOK);
   end;
+  Stopped := True;
   StopTrove;
+end;
+
+procedure CurStepChanged(Step: TSetupStep);
+begin
+  if Step = ssPostInstall then
+    Installed := True;
+end;
+
+{ An update that did not work leaves the old programs, which have to go on. }
+procedure DeinitializeSetup;
+var
+  Dir: String;
+  Code: Integer;
+begin
+  Dir := ExpandConstant('{localappdata}\Programs\Trove');
+  if Stopped and not Installed and FileExists(Dir + '\trove-engine.exe') then begin
+    Hidden(Dir + '\trove-engine.exe', 'autostart on');
+    Exec(Dir + '\Trove.exe', '--background', '', SW_SHOWNORMAL, ewNoWait, Code);
+  end;
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
