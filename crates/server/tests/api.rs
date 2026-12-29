@@ -395,6 +395,24 @@ async fn files_through_the_api() {
     assert_eq!(e["items"][0]["type"], "file.restored");
 }
 
+/// A new file is moved into place before the database says so. Reading it in between has to work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_on_the_move_can_be_read() {
+    let w = World::new().await;
+    let c = w.computer("laptop").await;
+    let (content, _) = c.upload(&w.folder, b"moving").await;
+    let part = w.files().join(format!(".trove/staging/{}.part", content.hash));
+    let away = part.with_extension("away");
+    fs::rename(&part, &away).unwrap();
+    let back = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(600));
+        fs::rename(&away, &part).unwrap();
+    });
+    let r = c.raw("GET", &w.at(&format!("/contents/{}", content.hash)), &[], "").await;
+    back.join().unwrap();
+    assert_eq!((r.status, &r.body[..]), (200, &b"moving"[..]));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn links_for_browsers() {
     let w = World::new().await;
