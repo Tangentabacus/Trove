@@ -607,11 +607,15 @@ fn slot(path: &str) -> (String, String) {
     (dir.into(), name::key(n))
 }
 
+fn is_dir_at<F: Fs>(fs: &F, path: &str) -> bool {
+    path.is_empty() || matches!(fs.stat(path), Ok(Some(m)) if m.kind == FileKind::Dir)
+}
+
 /// Returns a file to where it was, or beside it if something else is there now. Says where it is.
 pub fn put_back<F: Fs>(fs: &F, spot: &str, to: &str) -> Option<String> {
     let is_dir = matches!(fs.stat(spot), Ok(Some(m)) if m.kind == FileKind::Dir);
     let (dir, n) = split(to);
-    let dir = if dir.is_empty() || matches!(fs.stat(dir), Ok(Some(_))) { dir } else { "" };
+    let dir = if is_dir_at(fs, dir) { dir } else { "" };
     let there: HashSet<String> = fs.names(dir).ok()?.iter().map(|n| name::key(n)).collect();
     let attempt = |n: &str| -> io::Result<bool> {
         if there.contains(&name::key(n)) {
@@ -653,11 +657,9 @@ pub fn recover<F: Fs, S: State>(
         let mut left = Vec::new();
         for (id, path) in asides {
             let home = st.base_path(Some(&id))?;
-            let vacant =
-                |h: &str| matches!(fs.stat(h), Ok(None)) && matches!(fs.stat(split(h).0), Ok(Some(_)));
-            match home {
-                Some(h) if vacant(&h) => drop(put_back(fs, &path, &h)),
-                _ => left.push((id, path)),
+            let vacant = |h: &String| matches!(fs.stat(h), Ok(None)) && is_dir_at(fs, split(h).0);
+            if home.filter(vacant).and_then(|h| put_back(fs, &path, &h)).is_none() {
+                left.push((id, path));
             }
         }
         asides = left;
