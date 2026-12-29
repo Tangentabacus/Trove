@@ -1,5 +1,6 @@
 //! What the engine needs from a file system. Paths are relative to the synced folder, separated by `/`.
 
+use serde::{Deserialize, Serialize};
 use std::io;
 use trove_core::hash::Content;
 
@@ -9,10 +10,12 @@ pub enum FileKind {
     Dir,
     /// Links and special files, which do not sync.
     Other,
+    /// A file whose data another sync program keeps elsewhere. Reading it would download it.
+    Away,
 }
 
 /// What tells whether a file is still the one last seen.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Stat {
     pub size: u64,
     pub mtime_ns: i64,
@@ -72,6 +75,10 @@ pub trait Fs: Sync {
     fn prepare(&self, path: &str, mtime_ms: i64, dir: &str, like: Option<&str>) -> io::Result<()>;
     /// Flushes the directory itself, so that names in it survive a power cut.
     fn sync_dir(&self, dir: &str) -> io::Result<()>;
+    /// Whether this computer can store an item of this name.
+    fn storable(&self, _name: &str) -> bool {
+        true
+    }
     /// How many files are worth reading at once.
     fn readers(&self) -> usize {
         1
@@ -126,6 +133,9 @@ impl<T: Fs + Send> Fs for std::sync::Arc<T> {
     }
     fn sync_dir(&self, dir: &str) -> io::Result<()> {
         (**self).sync_dir(dir)
+    }
+    fn storable(&self, name: &str) -> bool {
+        (**self).storable(name)
     }
     fn readers(&self) -> usize {
         (**self).readers()

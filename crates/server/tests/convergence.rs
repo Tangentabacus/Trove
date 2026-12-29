@@ -17,7 +17,8 @@ use trove_core::{
     proto::{Batch, BatchResponse, ChangePage, Op},
 };
 use trove_engine::{
-    client::{Api, Client},
+    Issue,
+    client::{Api, Client, Saved},
     fs::{Fs, STAGING, join},
     memfs::MemFs,
     scan::{Marks, Options},
@@ -231,6 +232,7 @@ struct Sim {
     db: Db,
     shelf: Shelf<MemFs>,
     clients: Vec<Client<MemFs>>,
+    failed: Vec<Vec<(String, Issue)>>,
     skew: Vec<i64>,
     r: Rng,
     w: World,
@@ -259,13 +261,24 @@ impl Sim {
         .unwrap();
         let mut shelf = Shelf::new(MemFs::new(r.chance(0.7)), folder());
         shelf.grace_ms = 0;
-        let clients: Vec<_> = (0..n).map(|_| Client::new(MemFs::new(r.chance(0.7)))).collect();
+        let clients: Vec<_> =
+            (0..n).map(|_| Client::new(MemFs::new(r.chance(0.7)), Saved::default())).collect();
         if trace {
             shelf.fs.trace("lib");
             clients.iter().enumerate().for_each(|(i, c)| c.fs.trace(&format!("d{i}")));
         }
         let skew = (0..n + 1).map(|_| r.below(100_000) as i64 - 50_000).collect();
-        Sim { db, shelf, clients, skew, r, w: World { trace, ..World::default() }, t: T0, touched: vec![] }
+        Sim {
+            db,
+            shelf,
+            failed: vec![vec![]; clients.len()],
+            clients,
+            skew,
+            r,
+            w: World { trace, ..World::default() },
+            t: T0,
+            touched: vec![],
+        }
     }
 
     fn say(&self, s: &str) {
@@ -346,14 +359,17 @@ impl Sim {
         let run = (|| -> trove_engine::Result<()> {
             if step == 0 || step == 9 {
                 let pages = if lossy { 1 + net.rng.below(3) } else { 1000 };
-                c.pull(&mut net, pages);
+                c.pull(&mut net, pages)?;
             }
             if step == 1 || step == 9 {
                 let cell = RefCell::new(&mut net);
                 let hold: RefCell<HashSet<String>> = RefCell::default();
+                let opt = Options { settle_ms: 0, ..Options::new(now) };
                 c.prepare(
-                    now,
-                    |op| {
+                    &Marks::everything(),
+                    &opt,
+                    1000,
+                    |op, _| {
                         let mut n = cell.borrow_mut();
                         let stuck = n.lossy && n.rng.chance(0.05);
                         if stuck {
@@ -372,7 +388,7 @@ impl Sim {
                 )?;
             }
             if step == 2 || step == 9 {
-                if let (true, Some(b)) = (net.w.trace, c.outgoing()) {
+                if let (true, Some(b)) = (net.w.trace, c.outgoing()?) {
                     println!("  d{i} batch {}", show_ops(&b.ops));
                 }
                 c.push(&mut net)?;
@@ -380,37 +396,44 @@ impl Sim {
             if net.w.trace {
                 println!("    d{i} step {step} {}", show(&c.fs.tree()));
                 for id in c.saved.st.ids() {
-                    let b = c.saved.st.base(id)?.unwrap();
+                    let b = c.saved.base(id)?.unwrap();
                     println!(
                         "        base d{i} {id} {} in {:?} {:?}",
                         b.name,
                         b.parent,
-                        c.saved.st.remote(id)?.map(|r| (r.parent, r.name, r.deleted))
+                        c.saved.remote(id)?.map(|r| (r.parent, r.name, r.deleted))
                     );
                 }
             }
             if step == 3 || step == 9 {
-                c.pull(&mut net, 1000);
+                c.pull(&mut net, 1000)?;
                 let db = net.db;
                 let (rng, w) = (&mut *net.rng, &*net.w);
-                c.apply(|fs, hash, to| {
-                    if lossy && rng.chance(0.2) {
-                        return false;
-                    }
-                    if matches!(fs.stat(to), Ok(Some(_))) {
-                        return true;
-                    }
-                    // Served from wherever the server has it now, as `get_content` does.
-                    let Some(place) =
-                        db.read(|c| trove_server::shelf::locate(shelf_fs, c, FOLDER, hash)).unwrap()
-                    else {
-                        return false;
-                    };
-                    match shelf_fs.data(&place.path) {
-                        Ok(d) if Content::of(&d).hash == *hash => fs.write(to, &w.contents[hash], 0).is_ok(),
-                        _ => false,
-                    }
-                })?;
+                let applied = c.apply(
+                    now,
+                    |_| false,
+                    |fs, hash, to| {
+                        if lossy && rng.chance(0.2) {
+                            return false;
+                        }
+                        if matches!(fs.stat(to), Ok(Some(_))) {
+                            return true;
+                        }
+                        // Served from wherever the server has it now, as `get_content` does.
+                        let Some(place) =
+                            db.read(|c| trove_server::shelf::locate(shelf_fs, c, FOLDER, hash)).unwrap()
+                        else {
+                            return false;
+                        };
+                        match shelf_fs.data(&place.path) {
+                            Ok(d) if Content::of(&d).hash == *hash => {
+                                fs.write(to, &w.contents[hash], 0).is_ok()
+                            }
+                            _ => false,
+                        }
+                    },
+                )?;
+                self.failed[i] = applied.failed;
             }
             Ok(())
         })();
@@ -437,7 +460,7 @@ impl Sim {
             if before == after
                 && self.shelf.idle()
                 && self.touched.is_empty()
-                && self.clients.iter().all(|c| c.idle() && c.saved.cursor == after)
+                && self.clients.iter().all(|c| c.idle().unwrap() && c.saved.position.cursor == after)
             {
                 quiet += 1;
                 if quiet == 3 {
@@ -583,7 +606,7 @@ fn run(seed: u64, trace: bool) -> Result<(), Failure> {
                 compare(&index, tree),
                 s.clients
                     .iter()
-                    .map(|c| (&c.issues, &c.saved.pending, c.outgoing().is_some()))
+                    .map(|c| (&c.saved.pending, c.outgoing().unwrap().is_some()))
                     .collect::<Vec<_>>()
             ));
         }
@@ -612,7 +635,7 @@ fn run(seed: u64, trace: bool) -> Result<(), Failure> {
     for (i, c) in s.clients.iter().enumerate() {
         let t = c.fs.tree();
         if t != index {
-            return Err(format!("d{i} differs{}\n issues {:?}", compare(&index, &t), c.issues));
+            return Err(format!("d{i} differs{}\n issues {:?}", compare(&index, &t), s.failed[i]));
         }
     }
     let t = s.shelf.fs.tree();
