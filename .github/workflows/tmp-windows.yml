@@ -10,4 +10,24 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked -p trove-core -p trove-engine
+      - run: cargo test --locked -p trove-core -p trove-engine -p trove-client --no-fail-fast
+  probe:
+    runs-on: windows-latest
+    steps:
+      - run: |
+          $ErrorActionPreference='Continue'
+          Get-ComputerInfo OsName,OsVersion
+          wsl --version; wsl -l -v; wsl -l -o
+          Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ea 0).pv
+          Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          whoami; query session
+          exit 0
+        shell: powershell
+      - run: |
+          wsl --install -d Ubuntu --no-launch
+          wsl -d Ubuntu -u root -- uname -a
+          exit 0
+        shell: powershell
+        timeout-minutes: 6
+        continue-on-error: true

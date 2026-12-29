@@ -171,6 +171,8 @@ pub struct Applied {
     /// Contents that are not here yet.
     pub wanted: Vec<(EntryId, Hash)>,
     pub failed: Vec<(EntryId, Issue)>,
+    /// What happened to which files, for people to read.
+    pub news: Vec<(&'static str, String)>,
 }
 
 pub struct Client<F: Fs, S: Store = Saved> {
@@ -351,6 +353,7 @@ impl<F: Fs, S: Store> Client<F, S> {
             look: sel.look,
             wanted: sel.wanted,
             failed: vec![],
+            news: vec![],
         };
         for (id, path) in sel.unstorable {
             let why = "This computer cannot store a file with this name";
@@ -365,6 +368,16 @@ impl<F: Fs, S: Store> Client<F, S> {
                         None => st.del_base(&action.id)?,
                     }
                     out.done += 1;
+                    if action.kind == Kind::File {
+                        let what = match (&action.from, &action.to) {
+                            (None, Some(t)) => Some(("arrived", &t.path)),
+                            (Some(_), Some(t)) if action.source.is_some() => Some(("updated", &t.path)),
+                            (Some(_), Some(t)) => Some(("moved", &t.path)),
+                            (Some(f), None) => Some(("removed", &f.path)),
+                            (None, None) => None,
+                        };
+                        out.news.extend(what.map(|(w, p)| (w, p.clone())));
+                    }
                 }
                 Err(i) => {
                     if let Some(f) = &action.from {

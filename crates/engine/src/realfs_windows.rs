@@ -166,6 +166,11 @@ fn info(f: &impl AsRawHandle) -> io::Result<Info> {
     }
 }
 
+/// Having no attributes at all is one too, because zero means to leave them alone.
+fn some(attributes: u32) -> u32 {
+    if attributes == 0 { win::FILE_ATTRIBUTE_NORMAL } else { attributes }
+}
+
 fn set_basic(f: &File, created: i64, written: i64, attributes: u32) -> io::Result<()> {
     // Zero leaves a field as it is.
     let b = win::FILE_BASIC_INFO {
@@ -317,12 +322,7 @@ impl RealFs {
             // Older systems, and file systems other than NTFS.
             let i = info(&f)?;
             if i.attributes & win::FILE_ATTRIBUTE_READONLY != 0 {
-                set_basic(
-                    &f,
-                    0,
-                    0,
-                    (i.attributes & !win::FILE_ATTRIBUTE_READONLY).max(win::FILE_ATTRIBUTE_NORMAL),
-                )?;
+                set_basic(&f, 0, 0, some(i.attributes & !win::FILE_ATTRIBUTE_READONLY))?;
             }
             let gone = win::FILE_DISPOSITION_INFO { DeleteFile: true };
             ok(win::SetFileInformationByHandle(
@@ -478,7 +478,7 @@ impl Fs for RealFs {
         if let Some(old) = like.and_then(|l| self.item(l, win::READ_CONTROL).ok()) {
             copy_access(&old, &f);
             if let Ok(i) = info(&old) {
-                (created, attributes) = (i.created, (i.attributes & KEPT).max(win::FILE_ATTRIBUTE_NORMAL));
+                (created, attributes) = (i.created, some(i.attributes & KEPT));
             }
         }
         let written = mtime_ms.saturating_mul(10_000).saturating_add(116_444_736_000_000_000);
