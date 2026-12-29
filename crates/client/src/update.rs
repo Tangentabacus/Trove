@@ -203,7 +203,6 @@ impl Source {
         if let Ok(p) = ready(u, home) {
             return Ok(p);
         }
-        tidy(home);
         let to = place(u, home);
         fs::create_dir_all(home.join("update"))?;
         let part = to.with_extension("part");
@@ -220,6 +219,10 @@ impl Source {
             return Err("the update arrived damaged".into());
         }
         fs::rename(&part, &to)?;
+        // Only now, because an earlier one stays on offer until this one is here.
+        for f in fs::read_dir(home.join("update"))?.flatten().filter(|f| f.path() != to) {
+            let _ = fs::remove_file(f.path());
+        }
         Ok(to)
     }
 }

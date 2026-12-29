@@ -81,7 +81,10 @@ impl Updater {
     }
     fn run(&self, app: &App, quiet: bool) -> Result<()> {
         let u = lock(&self.found).clone().ok_or("There is no update")?;
-        let installer = update::ready(&u, &app.home)?;
+        let installer = update::ready(&u, &app.home).inspect_err(|_| {
+            // It is offered again once it was downloaded again.
+            *lock(&self.found) = None;
+        })?;
         log(app, &format!("updating from {VERSION} to {}", u.version));
         self.change(app, |s| {
             s.trying = Some(u.version.clone());

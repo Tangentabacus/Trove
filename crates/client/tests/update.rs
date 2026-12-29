@@ -87,8 +87,16 @@ fn a_newer_version_is_found_and_fetched() {
     // It is not downloaded twice.
     w.files.lock().unwrap().clear();
     assert_eq!(w.source.fetch(&u, &w.home).unwrap(), p);
+    // It stays until a newer one has arrived whole.
+    let v = w.release("99.0.1", b"newer");
+    w.put("/download/v99.0.1/Trove-Setup-99.0.1.exe", b"other");
+    assert!(w.source.fetch(&v, &w.home).is_err());
+    assert_eq!(ready(&u, &w.home).unwrap(), p);
+    w.release("99.0.1", b"newer");
+    w.source.fetch(&v, &w.home).unwrap();
+    assert!(ready(&v, &w.home).is_ok() && !p.exists());
     tidy(&w.home);
-    assert!(ready(&u, &w.home).is_err());
+    assert!(ready(&v, &w.home).is_err());
 }
 
 #[test]
