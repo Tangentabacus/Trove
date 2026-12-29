@@ -21,7 +21,7 @@ function Picture($name) {
 function Until($what, $seconds, [scriptblock] $true_) {
     $end = (Get-Date).AddSeconds($seconds)
     while (-not (& $true_)) {
-        if ((Get-Date) -gt $end) { Picture 'failed'; Trove status | Write-Host; throw "Waited $seconds seconds until $what" }
+        if ((Get-Date) -gt $end) { Picture 'failed'; Status | ConvertTo-Json -Depth 9 | Write-Host; throw "Waited $seconds seconds until $what" }
         Start-Sleep -Milliseconds 300
     }
     Say $what
@@ -52,7 +52,6 @@ $p = Start-Process $Setup -PassThru
 $root = [Windows.Automation.AutomationElement]::RootElement
 function Press($pattern) {
     $button = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
-    $title = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty, 'Setup - Trove')
     foreach ($w in $root.FindAll('Children', [Windows.Automation.Condition]::TrueCondition)) {
         if ($w.Current.Name -notlike 'Setup*Trove*') { continue }
         foreach ($b in $w.FindAll('Descendants', $button)) {
@@ -66,6 +65,7 @@ function Press($pattern) {
 Start-Sleep 4
 Picture '1-wizard'
 $page = 2
+Write-Host "Windows: $(($root.FindAll('Children', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join ' | ')"
 for ($n = 0; $n -lt 90 -and -not $p.HasExited; $n++) {
     if (Press '^(Next|Install)') { Start-Sleep 1; Picture "$page-wizard"; $page++ }
     elseif (Press '^Finish') { break }
