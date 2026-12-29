@@ -8,9 +8,10 @@ There are no accounts. A key is both the identity and the permission.
 |---|---|---|
 | `trv_` | Key secret | Until rolled or revoked |
 | `trd_` | Device token | Until revoked; browser tokens expire after 12 idle hours |
-| `trh_` | Browser handoff code | One use, 60 seconds |
+| `trh_` | Handoff code, to add a browser or a computer | One use; 60 seconds for a browser, 10 minutes for a computer |
+| `trl_` | Content link code, for one file or directory | 1 hour |
 
-All three have the same form: the prefix, 32 characters of secret, and 4 of checksum.
+All have the same form: the prefix, 32 characters of secret, and 4 of checksum.
 
 - **Secret**: 20 bytes from the operating system's random source (160 bits), encoded big-endian with the alphabet `0123456789abcdefghjkmnpqrstvwxyz`.
 - **Checksum**: the first 20 bits of `BLAKE3(prefix ‖ secret characters)`, in the same alphabet. It catches typing errors before anything is sent.
@@ -90,6 +91,7 @@ At most two secrets are valid at once. Rolling again during a grace period ends 
 | `sync` | The client | None | On revocation |
 | `browser` | The dashboard | The key's | After 12 idle hours, on sign-out or on revocation |
 | `direct` | API calls made with the key secret | The key's | With the key |
+| `library` | The server's own disk | None | Never; one, built in |
 
 A device always has exactly its key's folder roles. A `sync` token never expires, so a computer stays connected until someone decides otherwise. The client forgets the key secret after registering and keeps only the token ([client.md §4](client.md#4-staying-connected)).
 
@@ -97,11 +99,13 @@ A `sync` device may be marked `shared`, meaning that several people on that comp
 
 `revoke_device` ends the token and closes its stream. A `direct` device cannot be revoked alone; roll the key. Files already on a revoked device stay there, because the server cannot reach into it.
 
+**Adding a computer from a computer.** `create_handoff` with `kind: sync` lets any `sync` or `browser` device add another device to the same key, without the key secret. The new one never has more access than the key's folder roles. The risk is that a stolen, unlocked computer could add another, so each addition is logged, and `revoke_device` on a device also ends every device added through it unless told otherwise.
+
 ## 5. The dashboard
 
 The user pastes a key, and the page registers a `browser` device and drops the key. The token lives in `sessionStorage`, so closing the tab ends the session. There are no cookies, so cross-site request forgery does not apply. Pages are served with a strict content security policy: scripts from the server itself only, and nothing inline.
 
-**Opening the log from the tray.** The tray calls `create_browser_link` and opens the returned URL. The code is in the URL fragment, which browsers do not send. The page exchanges it through `register_device`. A device made this way has no scopes.
+**Opening the log from the tray.** The tray calls `create_handoff` with `kind: browser` and opens the returned URL. The code is in the URL fragment, which browsers do not send. The page exchanges it through `register_device`. A device made this way has no scopes.
 
 ## 6. First run
 
@@ -116,7 +120,9 @@ Five wrong codes generate a new one, which is printed to the log.
 
 ## 7. TLS and trust
 
-The server accepts TLS 1.3 only. On first start it creates an ECDSA P-256 key and a self-signed certificate covering `localhost`, its hostname and every name in `tls_names`. It is valid for 397 days and is renewed automatically with the **same key**. To use your own certificate, replace the files in `tls/` and restart.
+Traffic is always encrypted with TLS 1.3. The one exception is a server behind a proxy that provides TLS: `TROVE_PLAIN_HTTP=true` makes it speak plain HTTP to that proxy, and must not be used without one. Clients refuse addresses that are not `https`.
+
+Otherwise the server provides TLS itself. On first start it creates an ECDSA P-256 key and a self-signed certificate covering `localhost`, its hostname and every name in `tls_names`. It is valid for 397 days and is renewed automatically with the **same key**. To use your own certificate, replace the files in `tls/` and restart.
 
 **How a client decides to trust the server**, chosen at pairing and then fixed:
 

@@ -1,72 +1,107 @@
 # Storage
 
+**Your files are ordinary files.** Each synced folder is a normal directory on the server. Plex, a Samba share, a backup tool or a terminal can read it, change it and add to it, and Trove picks up the changes. If Trove disappeared tomorrow, the files would still be there under their own names.
+
 Tables are defined in [schema.sql](schema.sql). This document covers everything around them.
 
-## 1. Data directory
+## 1. Layout
 
 ```
-/data
-├── trove.db              live database (WAL mode: also trove.db-wal, trove.db-shm)
-├── chunks/ab/cd/<hash>   one file per chunk, by the first two byte pairs of its hash
-├── tmp/                  uploads in progress, as <random>.part; emptied at start
-├── quarantine/<hash>     chunks that failed verification
-├── backup/trove.db       latest consistent snapshot
-└── tls/                  cert.pem and key.pem
+/data                         Trove's own state; best on an SSD
+├── trove.db                  live database (also trove.db-wal, trove.db-shm)
+├── backup/trove.db           latest consistent snapshot
+├── tls/                      cert.pem and key.pem
+└── files/                    the library
+    ├── Family/               a synced folder: plain files
+    │   ├── Taxes/2026.pdf
+    │   └── .trove/           hidden, on the same disk as the files it serves
+    │       ├── root          names the folder
+    │       ├── staging/      uploads in progress
+    │       └── versions/     replaced and deleted files, whole, by version ID
+    └── Media/                can be a mount of an existing share
 ```
 
-Everything the server owns is here, and all of it must be on one filesystem so that renames are atomic. The directory contains the TLS private key and all file data, so a backup of it is as sensitive as the server.
+One volume is enough. To keep large files elsewhere, mount any directory at `files/<name>`:
 
-## 2. SQLite settings
+```
+docker run -d --name trove -p 8443:8443 \
+  -v /mnt/cache/appdata/trove:/data \
+  -v /mnt/user/media:/data/files/Media \
+  ghcr.io/tangentabacus/trove
+```
 
-`journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`. All writes go through one writer task; reads use a pool. The server refuses to start if `meta.schema_version` is newer than it knows, and migrates forward in one transaction if it is older, after taking a snapshot.
+`/data` must be on a local disk that supports file locking properly. On Unraid that means a pool path such as `/mnt/cache`, not `/mnt/user`. The files can be on anything.
 
-## 3. Writing a chunk
+## 2. The library is a device
 
-1. Stream the bytes to `tmp/<random>.part` while hashing.
-2. If the hash does not match, delete the part and fail with `chunk_mismatch`.
-3. Flush the file, rename it into `chunks/`, flush the directory.
-4. Insert the `chunk` row and a `chunk_lease` for the uploading key.
-5. Respond.
+The server holds two things: the **index** in SQLite, which orders all changes, and the **library** on disk. The library is kept in step with the index by the same engine that runs on a laptop ([protocol.md §7](protocol.md#7-the-client)), running inside the server as a built-in device called "Server disk".
 
-Flushes are combined across all chunks in one request. A chunk exists only if it has a row, so a crash at any step leaves at most an orphan file, which the scrub removes. If the chunk already exists, only the lease is written.
+- A change committed by a device is applied to the library, with the same checks that prevent overwriting an edit made there at the same moment.
+- A change made directly on disk is scanned, committed under the same conflict rules, and sent to every device.
 
-**Performance gate.** Many small files on a hard disk are the hard case, because each chunk is its own file. Phase 1 must measure 100,000 files of 20 KiB on a hard disk. If that takes more than 10 minutes, pack small chunks into larger files. The protocol does not expose chunk layout, so clients would not notice.
+There is one set of sync rules and one implementation. Nothing about the server's disk is special except that it needs no network.
 
-## 4. References and leases
+**Noticing direct changes.** The server uses the operating system's file events, and also compares sizes and times across each folder every hour. Some setups deliver no events: network mounts, Docker Desktop on Windows and Mac, and writes to an Unraid disk path that bypass the share. The server tests for events at start, and where there are none it compares every 10 minutes.
 
-- `chunk_ref` counts, per folder, how many versions use a chunk. It answers both "may this key read this chunk?" and "is this chunk in use?".
-- `chunk_lease` protects chunks that are uploaded and not yet committed. A lease lasts 7 days and is renewed whenever the key asks about or uploads the chunk. A first sync that takes weeks therefore never loses progress.
+**Adopting an existing directory.** An administrator can turn any directory under `files/` into a synced folder. Nothing is copied or moved. Files are indexed in place and become available as they are hashed.
 
-## 5. Retention
+**A missing disk is not a deletion.** If `.trove/root` is absent, because the array is stopped or a mount failed, that folder stops and logs `folder.missing`. It resumes by itself.
 
-`retention_days` (default 30) governs both old versions and deleted entries.
+**Permissions.** New files and directories take the group and mode of the directory they are created in. The container runs as whatever user Docker is told to use; the Unraid template uses Unraid's standard user. Anyone who can reach the files through the server's own shares bypasses Trove's roles.
 
-- A version that has not been current for that long is purged: its row goes and its chunk references are released.
-- A deleted entry loses its last version on the same schedule. Its `entry` row stays forever as a tombstone, so that a device returning after a year deletes its copy instead of bringing the file back.
-- A deleted folder can be restored for that long, then its entries, versions and roles are purged. Its events and changes stay.
+## 3. Receiving a file
 
-## 6. Garbage collection
+1. Blocks arrive in any order and are checked against their hashes, then written at their place in `staging/<content_hash>.part`. The `upload` table records which are done.
+2. Blocks the folder already has are copied from there and not requested. The copy is instant on file systems that support it, such as Btrfs, XFS and recent ZFS.
+3. When all blocks are present, the file is flushed to disk, and then the `staging/` directory, and any directory above it that was just created. Only then may a batch refer to it, so an acknowledged change is always durable.
+4. The batch commits in SQLite.
+5. The engine moves the staged file into place by renaming it. Until that happens, the content is served from staging.
 
-Runs daily. A chunk is collected when it has no references, no live lease, and has been unreferenced for at least 48 hours. The row is deleted first and the file second, while holding an in-process lock on that hash so a simultaneous upload cannot be unlinked.
+A crash at any step is resolved by the ordinary apply step. A server disk with many small files behaves like any other disk with many small files.
 
-The 48-hour delay is what makes live backups safe (§8).
+Changing one block of a file rewrites the whole file on the server, because the old version is kept intact. That needs room for both. Unfinished uploads are removed 7 days after their last block.
 
-## 7. Scrub
+## 4. Finding content
 
-Every `scrub_interval_days` (default 30) the server reads every chunk and checks its hash. It also removes files in `chunks/` that have no row.
+Contents are requested by hash. The server looks, within that folder, for a file in the library, in staging or in `versions/` that has it, checks that the file's size and time are as recorded, and verifies each block's hash before sending. If the file has just been changed by another program, the content is unavailable, a scan is triggered, and the device soon receives the newer state.
 
-A bad or missing chunk is moved to `quarantine/`, marked `corrupt`, and logged as `server.chunk_corrupt`. From then on `find_missing_chunks` reports it as missing, and `list_wanted_chunks` asks devices for it. Any device that still has the file uploads the chunk again, which clears the mark and logs `server.chunk_healed`. The same path runs when an ordinary read finds a bad chunk.
+## 5. Old versions and trash
+
+When a device replaces or deletes a file, the server moves the old one into `versions/`. It stays for `retention_days` (default 30), and can be restored through the browser or the API.
+
+When something else on the server overwrites or deletes a file directly, the old content is gone from the server before Trove sees it. The index records the change as `lost_at`, and any device holding a copy from before it moves that copy to its own `.trove/kept/` for the same period, instead of discarding it ([protocol.md §7.4](protocol.md#74-apply)). A snapshot feature of the server's file system is the full answer for people who edit heavily there.
+
+**Space comes first.** If free space falls below `min_free_bytes` (default 10 GiB), the oldest versions are purged early, which logs `file.purged` with cause `space`. If that is not enough, the server logs `server.disk_low` and refuses new uploads to that disk with `disk_full`. Everything else keeps working.
+
+The `entry` row of a deleted file stays forever as a tombstone, so a device returning after a year deletes its copy instead of bringing the file back.
+
+## 6. Verification
+
+Every `scrub_interval_days` (default 30) the server reads each library file and checks it. If the hash is wrong and everything else, including the file system's change time, is as recorded, the disk has damaged the file. The ordinary scan applies the same test ([protocol.md §7.3](protocol.md#73-push)), so damage is never mistaken for an edit and sent to devices, whichever finds it first. The server logs `server.file_damaged`, stops serving that content, and asks devices for a good copy through `list_wanted_contents`. When one arrives it replaces the damaged file and logs `server.file_healed`.
+
+## 7. Database
+
+`journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`. All writes go through one writer task; reads use a pool. The server refuses to start if `meta.schema_version` is newer than it knows. If it is older, it takes a snapshot and migrates in one transaction.
 
 ## 8. Backup and restore
 
-A snapshot is written with `VACUUM INTO` a temporary file that then replaces `backup/trove.db`. It runs nightly, before schema migrations, and on `create_snapshot`.
+A snapshot of the database is written nightly, before migrations, and on `create_snapshot`. It uses `VACUUM INTO` a temporary file, which then replaces `backup/trove.db`.
 
-**To back up**, copy the data directory. The server can stay running. `trove.db` in the copy may be unusable, but `backup/trove.db` is always sound, and every chunk it refers to is in the copy provided the copy finishes within 24 hours of starting. Calling `create_snapshot` first makes the copy current instead of up to a day old.
+**To back up**, copy `/data` and any directories mounted into it, with any tool, while the server runs. The live `trove.db` may be unusable in the copy, and `backup/trove.db` is always sound.
 
-**To restore**, put the directory in place and run `trove-server restore`, which replaces `trove.db` with the snapshot. If the server was stopped cleanly before the copy, this step is unnecessary.
+**To restore**, put everything in place and run `trove-server restore`, which replaces `trove.db` with the snapshot. The engine then compares the library with the older index and commits what differs. Devices notice that their cursors no longer match and reconcile ([protocol.md §8](protocol.md#8-reconcile)). Events since the snapshot are lost.
 
-After a restore the server knows less than its devices. Their cursors no longer match, which triggers the reconcile in [protocol §8](protocol.md#8-reconcile). Files added since the snapshot are uploaded again by any device that has them. Files edited since then may leave a conflict copy of their older content, and files deleted since then may come back. Events since the snapshot are lost.
+**If the database is lost entirely**, the files are not. Start fresh, adopt the directories, and pair devices again. Their files merge with what is there.
 
-## 9. Full disk
+The directory contains the TLS private key, so protect the backup like the server.
 
-When free space falls below `min_free_bytes` (default 1 GiB) the server logs `server.disk_low` and refuses chunk uploads with `disk_full`. Deletes, permission changes and reads keep working, because they are how the situation gets fixed.
+## 9. Performance targets
+
+Measured in Phase 1, on the kind of disk people have:
+
+| Case | Target |
+|---|---|
+| One large file over a gigabit network | At least 100 MB/s |
+| 100,000 files of 20 KiB to a hard disk | Under 10 minutes |
+| Opening a directory of 10,000 files in the browser | Under 1 second |
+| Hourly comparison of a library of one million files | Under 5 minutes, without slowing transfers |

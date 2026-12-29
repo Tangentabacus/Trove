@@ -9,7 +9,8 @@ These come from failures of existing products and are as binding as the invarian
 1. **One bad file never holds up the rest.** A computer left alone for days with a thousand videos and three broken files ends up with everything but the three, and says which three.
 2. **A shared computer just works.** Several people who sign in to one computer use one copy of a team folder, with no manual setup of public folders or permissions.
 3. **It stays connected.** Pairing happens once. No password change, update, reboot, address change or long absence requires signing in again.
-4. **It never fails quietly.** If a device stops syncing, both the person and the administrator can see it.
+4. **A full disk is never the user's problem.** Files turn online only and come back by themselves as space and use require, working with Storage Sense on Windows.
+5. **It never fails quietly.** If a device stops syncing, both the person and the administrator can see it.
 
 ## 2. Parts
 
@@ -75,10 +76,12 @@ Another disk can be chosen, which suits large media libraries.
 | No network, server down, any unexpected error | Retries after 1 second, doubling to 5 minutes, with jitter. Retries at once when the network changes or the computer wakes. `Retry-After` wins if present |
 | `unauthorized` | Tells the user, and keeps trying every 15 minutes, then hourly after a day |
 | Server identity changed | Tells the user, sends nothing, and checks every 15 minutes |
-| Role removed or folder deleted | Tells the user; resumes by itself if it is given back |
+| Role removed or folder removed | Tells the user; resumes by itself if it is given back |
 | Server address changed | Tries every address it has used, and looks on the local network for the server with the same pinned key |
 
 It never deletes its token, state or local files because of an error.
+
+**Adding another computer** needs no key and no administrator. "Add a computer" in the tray app shows a link and QR code that works once, for 10 minutes, and gives the new computer the same access.
 
 **Pairing again** is needed only after a revocation, or if the server lost the device in a restore. It takes a pairing link, keeps the folders and their state, and transfers nothing again.
 
@@ -90,12 +93,13 @@ It never deletes its token, state or local files because of an error.
 
 ## 5. Desktop, Documents and other personal folders
 
-The tray app offers Desktop, Documents and Pictures as checkboxes. Each becomes its own server folder, named like `Desktop (sam-laptop)`, which the user owns. The key needs the `folders.create` scope for this.
+The tray app offers Desktop, Documents and Pictures as checkboxes. **By default they are the same on all of a person's computers**: the first computer creates server folders such as `Documents (Sam)`, and later computers using that key join them. Sit down at another of your computers and your files are there. "Keep separate for this computer" makes a folder of its own instead, named like `Desktop (sam-laptop)`, for anyone who only wants a backup. The key needs the `folders.create` scope.
 
 - **In place.** Folders stay where the operating system put them. Trove never redirects or moves them, so pausing or uninstalling it leaves every file where it was.
 - **Joining never deletes.** Connecting a folder with files to a server folder with files merges them. Files that differ are both kept.
 - **Open files.** Files are opened in a way that does not block other programs. One that is locked is retried and reported (§1).
-- **Other sync programs.** Two programs syncing one folder damage each other's work. The client refuses a folder managed by OneDrive or similar, and explains how to turn that off first.
+- **Other sync programs.** Two programs syncing one folder damage each other's work. The client refuses a folder managed by OneDrive, iCloud or similar, and explains how to turn that off first.
+- **What is not kept.** Finder tags, custom icons and permissions stay on the computer where they were set.
 
 ## 6. Making trouble visible
 
@@ -112,16 +116,66 @@ The engine calls `report_status` after each loop that did something, and at leas
 
 A silent device is the case that loses data: the person believes they are protected and they are not. That is why the server watches for it, and not only the client.
 
-## 7. Choosing folders
+## 7. Choosing what is on this computer
 
-A device chooses which server folders to sync, not subfolders of them ([D19](decisions.md#d19-selective-sync-is-per-folder)). For a library larger than a computer's disk, divide it into several folders until on-demand files arrive in Phase 3.
+**On-demand files** (Phase 3, part of the release candidate). Every file is visible as soon as its folder's listing arrives, and downloads when something opens it. Each file is in one of three states, shown in Explorer and Finder:
 
-## 8. Tests for Phase 2
+| State | Takes disk space | Works offline |
+|---|---|---|
+| Online only | No | No |
+| On this computer | Yes; may be freed when space is needed | Yes |
+| Always keep | Yes; never freed | Yes |
+
+- **Default.** On demand is offered for each folder at setup. Everything starts as "on this computer" once opened or created there, Desktop and Documents included, so it can be freed when space is short. "Always keep" is the user's choice, for a file or a whole directory.
+- **Freeing space.** Only files that match `base` and that the server has confirmed it holds may become online only. The user can ask for it at any time, and the next section covers when it is automatic.
+- **An online-only file is not a missing file.** The scan reads its state and never its data, so scanning downloads nothing, and freeing space can never look like a deletion or an edit.
+- **When a download fails**, the program opening the file gets an ordinary error, and nothing else is affected. Files being opened go ahead of all other transfers.
+- **Opening brings it back at once.** Reading starts as the first blocks arrive, so a long video plays while it downloads.
+- **Old copies.** If content is lost on the server's disk ([storage.md §5](storage.md#5-old-versions-and-trash)), online-only files cannot help to recover it.
+
+| | Through | To be proved at the start of Phase 3 |
+|---|---|---|
+| Windows | [Cloud Files API](https://learn.microsoft.com/windows/win32/cfapi/build-a-cloud-file-sync-engine) | That Storage Sense lists Trove and frees its files. That the shared service can offer on-demand files to every user of a computer. If not, shared folders on Windows use skipped subfolders |
+| macOS | [File Provider](https://developer.apple.com/documentation/updates/fileprovider.md), which can also take over Desktop and Documents if the user agrees | Where shared folders can live, and signing: Apple requires provisioning for this kind of extension, so the Developer account is probably needed by then |
+| Linux | FUSE, after the candidate | |
+
+**Storage Sense and automatic freeing.** Two mechanisms work together, because Storage Sense is off by default for most providers and works in days, while a disk can fill in an hour.
+
+| | Storage Sense (Windows) | The engine (Windows and macOS) |
+|---|---|---|
+| Frees | Files not opened for the number of days set in Windows | The files unused for longest |
+| When | On Windows' own schedule | As soon as free space drops below 10% of the disk or 20 GB, whichever is smaller, until free space is 1.5 times that limit |
+| Leaves alone | "Always keep" files, and any file not marked in sync | The same |
+
+- Trove registers each on-demand folder as a Windows cloud provider and sets [`AUTO_DEHYDRATION_ALLOWED`](https://learn.microsoft.com/windows/win32/api/cfapi/ns-cfapi-cf_sync_policies), which lets Windows itself free files. Trove should then have its own entry in the Storage Sense settings, next to OneDrive.
+- With that permission Windows may free any file marked **in sync** without asking. The engine therefore sets that mark only after the server has the content safely on disk, and never on a file with an issue or an edit still waiting. This mark is the safety rule for the whole feature.
+- Setup offers to open the Storage Sense settings page. Trove does not change Windows settings itself.
+- On macOS the system frees File Provider files by its own rules, and the engine asks it to when space is short.
+- A download that would leave too little space first frees older files. If nothing can be freed, it becomes a `disk_full` issue and everything else continues.
+
+**Skipping subfolders** works everywhere from Phase 2. Any subfolder can be unticked. It stays on the server and other devices, and is removed from this disk only after checking that everything in it has been uploaded.
+
+## 8. Moving from Nextcloud
+
+Nextcloud normally keeps each user's files as ordinary files in `<data directory>/<user>/files`, so nothing has to be exported.
+
+1. **Server.** Back up. Stop Nextcloud. Mount that `files` directory at `/data/files/<name>` and adopt it. It is indexed in place.
+2. **Computers.** Quit the Nextcloud client and stop it from starting. In Trove, connect the same local folder to the new server folder. Files that match are recognised and not transferred again; files that differ are both kept, which also rescues anything Nextcloud never uploaded.
+3. **Check.** Each computer shows what it found: matched, only here, only on the server, and different.
+
+This does not work if Nextcloud's server-side encryption was turned on, or if it stores files in object storage. Those must be downloaded through Nextcloud first. The person moving should not need to know which they have: before adopting a directory, Trove samples its files, and if they look encrypted by Nextcloud it stops and says so in plain words. Nextcloud's old versions, trash, shares, calendars and contacts do not move. Keep the Nextcloud backup until the week of unattended use has passed.
+
+## 9. Tests for Phases 2 and 3
 
 | Test | Passes when |
 |---|---|
+| The same folder on a Mac, a Windows laptop and a Linux server, with accented, upper and lower case names | All hold the same files; names one of them cannot store are listed as issues |
+| A copy of a real Nextcloud library and a computer that was synced to it | Joins with no file lost and no matching file transferred again |
+| Second computer added from the first | It has the same Desktop and Documents, with no key typed |
 | 200 GB of video with one locked, one unreadable and one endlessly changing file, left alone | All the others arrive, and exactly three issues are listed |
 | Three Windows users take turns on one computer with a team folder, creating and moving in files | Each can open every file, and the server sees one device |
 | Windows password reset by an administrator; reboot; server address change; 60 days offline | Syncing resumes with no action beyond signing in to Windows |
 | Engine killed repeatedly | It returns by itself each time |
+| A Windows disk filled to the threshold by other programs | Space is freed without anyone acting, no file waiting to upload is touched, and freed files open normally |
+| Storage Sense run by hand with a short limit | Unopened Trove files become online only; "always keep" files do not |
 | Engine disabled | `device.silent` appears on time |
