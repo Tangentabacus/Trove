@@ -1166,7 +1166,9 @@ name = "trove-engine"
 version = "0.1.0"
 dependencies = [
  "rustix",
+ "serde",
  "trove-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
