@@ -1,0 +1,34 @@
+//! The Trove server. See docs/README.md.
+
+pub mod app;
+pub mod auth;
+pub mod config;
+pub mod db;
+pub mod error;
+pub mod event;
+pub mod events;
+pub mod files;
+pub mod folders;
+pub mod guide;
+pub mod http;
+pub mod index;
+pub mod keys;
+pub mod library;
+pub mod libstate;
+pub mod logger;
+pub mod machine;
+pub mod mcp;
+pub mod mdns;
+pub mod net;
+pub mod ops;
+pub mod server;
+pub mod setup;
+pub mod shelf;
+pub mod status;
+pub mod stream;
+pub mod sync;
+pub mod tls;
+pub mod transfer;
+pub mod upload;
+pub mod web;
+pub mod zip;

@@ -1,0 +1,8 @@
+.git
+.github
+target
+node_modules
+.data
+docs/*
+!docs/schema.sql
+!docs/ai-guide.md
