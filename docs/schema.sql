@@ -7,7 +7,7 @@ CREATE TABLE config (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID; 
 -- Identity (keys.md) -------------------------------------------------------------
 
 CREATE TABLE key (
-  key_id     TEXT PRIMARY KEY,
+  key_id     TEXT PRIMARY KEY,                    -- 'key_server' is built in and has no secret
   label      TEXT NOT NULL,
   scopes     TEXT NOT NULL DEFAULT '[]',          -- JSON array
   created_at INTEGER NOT NULL,
@@ -25,9 +25,9 @@ CREATE UNIQUE INDEX key_secret_current ON key_secret (key_id) WHERE expires_at I
 CREATE TABLE device (
   device_id    TEXT PRIMARY KEY,
   key_id       TEXT NOT NULL REFERENCES key,
-  kind         TEXT NOT NULL CHECK (kind IN ('sync','browser','direct')),
+  kind         TEXT NOT NULL CHECK (kind IN ('sync','browser','direct','library')),
   name         TEXT NOT NULL,
-  token_hash   BLOB UNIQUE,                       -- NULL for kind 'direct'
+  token_hash   BLOB UNIQUE,                       -- NULL for 'direct' and 'library'
   shared       INTEGER NOT NULL DEFAULT 0,        -- used by several people on one computer
   platform     TEXT,
   app_version  TEXT,
@@ -44,9 +44,12 @@ CREATE UNIQUE INDEX device_direct ON device (key_id) WHERE kind = 'direct';
 CREATE TABLE folder (
   folder_id  TEXT PRIMARY KEY,
   name       TEXT NOT NULL,
+  directory  TEXT NOT NULL,                       -- under /data/files; does not change when renamed
   created_at INTEGER NOT NULL,
-  deleted_at INTEGER
+  removed_at INTEGER                              -- no longer synced; its files stay on disk
 ) WITHOUT ROWID;
+
+CREATE UNIQUE INDEX folder_directory ON folder (directory) WHERE removed_at IS NULL;
 
 CREATE TABLE access (
   folder_id TEXT NOT NULL REFERENCES folder,
@@ -56,49 +59,42 @@ CREATE TABLE access (
 ) WITHOUT ROWID;
 CREATE INDEX access_key ON access (key_id);
 
--- Files (protocol.md) ------------------------------------------------------------
+-- Files (protocol.md, storage.md) ------------------------------------------------
 
-CREATE TABLE chunk (
-  hash       BLOB PRIMARY KEY,
-  size       INTEGER NOT NULL CHECK (size BETWEEN 1 AND 4194304),
-  state      TEXT NOT NULL DEFAULT 'ok' CHECK (state IN ('ok','corrupt')),
-  unref_at   INTEGER                              -- when it last became unreferenced
-) WITHOUT ROWID;
-CREATE INDEX chunk_unref ON chunk (unref_at) WHERE unref_at IS NOT NULL;
-CREATE INDEX chunk_corrupt ON chunk (hash) WHERE state = 'corrupt';
-
-CREATE TABLE chunk_ref (                          -- versions in this folder that use this chunk
-  hash      BLOB NOT NULL REFERENCES chunk,
-  folder_id TEXT NOT NULL REFERENCES folder,
-  count     INTEGER NOT NULL CHECK (count > 0),
-  PRIMARY KEY (hash, folder_id)
-) WITHOUT ROWID;
-
-CREATE TABLE chunk_lease (
-  hash       BLOB NOT NULL REFERENCES chunk,
-  key_id     TEXT NOT NULL REFERENCES key,
-  expires_at INTEGER NOT NULL,
-  PRIMARY KEY (hash, key_id)
-) WITHOUT ROWID;
-CREATE INDEX chunk_lease_expiry ON chunk_lease (expires_at);
-
-CREATE TABLE content (                            -- removed with its last version
+CREATE TABLE content (                            -- a file's bytes, described; removed when nothing refers to it
   content_hash BLOB PRIMARY KEY,
   size         INTEGER NOT NULL,
-  chunks       BLOB NOT NULL                      -- 32-byte hashes, concatenated in order
+  blocks       BLOB NOT NULL                      -- 32-byte block hashes, concatenated in order
 );
 
-CREATE TABLE entry (                              -- rows are never deleted while the folder exists
+CREATE TABLE upload (                             -- contents being received, or received and not yet placed
+  folder_id    TEXT NOT NULL REFERENCES folder,
+  content_hash BLOB NOT NULL REFERENCES content,
+  done         BLOB NOT NULL,                     -- one bit per block
+  complete     INTEGER NOT NULL DEFAULT 0,        -- all blocks present and flushed to disk
+  touched_at   INTEGER NOT NULL,
+  PRIMARY KEY (folder_id, content_hash)
+) WITHOUT ROWID;
+
+CREATE TABLE block (                              -- where a folder already has a block, to avoid uploading it again
+  folder_id    TEXT NOT NULL REFERENCES folder,
+  hash         BLOB NOT NULL,
+  content_hash BLOB NOT NULL REFERENCES content,
+  position     INTEGER NOT NULL,
+  PRIMARY KEY (folder_id, hash)
+) WITHOUT ROWID;
+
+CREATE TABLE entry (                              -- the index; rows stay as tombstones while the folder exists
   entry_id     TEXT PRIMARY KEY,
   folder_id    TEXT NOT NULL REFERENCES folder,
   parent_id    TEXT REFERENCES entry,             -- NULL = top level
   name         TEXT NOT NULL,
   name_key     TEXT NOT NULL,                     -- protocol.md §9
   type         TEXT NOT NULL CHECK (type IN ('file','dir')),
-  version_id   TEXT REFERENCES version DEFERRABLE INITIALLY DEFERRED,  -- NULL for directories and purged files
-  content_hash BLOB,                              -- kept on tombstones after purge
+  content_hash BLOB,                              -- kept on tombstones, when its content row is gone
   size         INTEGER,
   mtime        INTEGER,
+  lost_content BLOB,                              -- content overwritten or deleted directly on the server's disk
   rev          INTEGER NOT NULL UNIQUE,           -- seq of the last change
   deleted_at   INTEGER,
   CHECK ((type = 'file') = (content_hash IS NOT NULL))
@@ -106,21 +102,35 @@ CREATE TABLE entry (                              -- rows are never deleted whil
 CREATE UNIQUE INDEX entry_name ON entry (folder_id, ifnull(parent_id, ''), name_key) WHERE deleted_at IS NULL;
 CREATE INDEX entry_feed ON entry (folder_id, rev);
 CREATE INDEX entry_parent ON entry (parent_id);
+CREATE INDEX entry_content ON entry (content_hash);
 
-CREATE TABLE version (
-  version_id     TEXT PRIMARY KEY,
-  entry_id       TEXT NOT NULL REFERENCES entry,
-  content_hash   BLOB NOT NULL REFERENCES content,
-  mtime          INTEGER NOT NULL,
-  seq            INTEGER NOT NULL,                -- change that made it current
-  created_at     INTEGER NOT NULL,
-  key_id         TEXT NOT NULL,
-  device_id      TEXT NOT NULL,
-  superseded_at  INTEGER                          -- NULL while current; set on replace or delete
+CREATE TABLE library (                            -- the engine's `base` for the server's own disk (protocol.md §7.1)
+  entry_id     TEXT PRIMARY KEY REFERENCES entry,
+  parent_id    TEXT,
+  name         TEXT NOT NULL,
+  content_hash BLOB,
+  size         INTEGER,
+  mtime_ns     INTEGER,
+  file_id      BLOB,
+  verified_at  INTEGER,                           -- last scrub
+  damaged      INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE INDEX library_content ON library (content_hash);
+CREATE INDEX library_verified ON library (verified_at);
+
+CREATE TABLE version (                            -- replaced or deleted files kept in .trove/versions/<version_id>
+  version_id    TEXT PRIMARY KEY,
+  entry_id      TEXT NOT NULL REFERENCES entry,
+  content_hash  BLOB NOT NULL REFERENCES content,
+  mtime         INTEGER NOT NULL,
+  seq           INTEGER NOT NULL,                 -- change that had made it current
+  key_id        TEXT NOT NULL,                    -- who had made it current
+  device_id     TEXT NOT NULL,
+  superseded_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX version_entry ON version (entry_id, seq);
 CREATE INDEX version_content ON version (content_hash);
-CREATE INDEX version_expiry ON version (superseded_at) WHERE superseded_at IS NOT NULL;
+CREATE INDEX version_expiry ON version (superseded_at);
 
 CREATE TABLE change (                             -- append-only
   seq          INTEGER PRIMARY KEY AUTOINCREMENT,

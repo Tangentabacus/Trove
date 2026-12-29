@@ -75,7 +75,7 @@ Another disk can be chosen, which suits large media libraries.
 | No network, server down, any unexpected error | Retries after 1 second, doubling to 5 minutes, with jitter. Retries at once when the network changes or the computer wakes. `Retry-After` wins if present |
 | `unauthorized` | Tells the user, and keeps trying every 15 minutes, then hourly after a day |
 | Server identity changed | Tells the user, sends nothing, and checks every 15 minutes |
-| Role removed or folder deleted | Tells the user; resumes by itself if it is given back |
+| Role removed or folder removed | Tells the user; resumes by itself if it is given back |
 | Server address changed | Tries every address it has used, and looks on the local network for the server with the same pinned key |
 
 It never deletes its token, state or local files because of an error.
@@ -95,7 +95,8 @@ The tray app offers Desktop, Documents and Pictures as checkboxes. Each becomes 
 - **In place.** Folders stay where the operating system put them. Trove never redirects or moves them, so pausing or uninstalling it leaves every file where it was.
 - **Joining never deletes.** Connecting a folder with files to a server folder with files merges them. Files that differ are both kept.
 - **Open files.** Files are opened in a way that does not block other programs. One that is locked is retried and reported (§1).
-- **Other sync programs.** Two programs syncing one folder damage each other's work. The client refuses a folder managed by OneDrive or similar, and explains how to turn that off first.
+- **Other sync programs.** Two programs syncing one folder damage each other's work. The client refuses a folder managed by OneDrive, iCloud or similar, and explains how to turn that off first.
+- **What is not kept.** Finder tags, custom icons and permissions stay on the computer where they were set.
 
 ## 6. Making trouble visible
 
@@ -112,14 +113,17 @@ The engine calls `report_status` after each loop that did something, and at leas
 
 A silent device is the case that loses data: the person believes they are protected and they are not. That is why the server watches for it, and not only the client.
 
-## 7. Choosing folders
+## 7. Choosing what to sync
 
-A device chooses which server folders to sync, not subfolders of them ([D19](decisions.md#d19-selective-sync-is-per-folder)). For a library larger than a computer's disk, divide it into several folders until on-demand files arrive in Phase 3.
+A device chooses which server folders to sync, and can skip any subfolder of them by unticking it. Skipped subfolders stay on the server and other devices. Unticking one already on this computer removes it from this disk only, after checking that everything in it has been uploaded.
+
+This lets a laptop with a small disk use part of a large media library. On-demand files in Phase 3 add seeing everything and downloading on use.
 
 ## 8. Tests for Phase 2
 
 | Test | Passes when |
 |---|---|
+| The same folder on a Mac, a Windows laptop and a Linux server, with accented, upper and lower case names | All hold the same files; names one of them cannot store are listed as issues |
 | 200 GB of video with one locked, one unreadable and one endlessly changing file, left alone | All the others arrive, and exactly three issues are listed |
 | Three Windows users take turns on one computer with a team folder, creating and moving in files | Each can open every file, and the server sees one device |
 | Windows password reset by an administrator; reboot; server address change; 60 days offline | Syncing resumes with no action beyond signing in to Windows |

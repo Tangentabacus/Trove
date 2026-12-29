@@ -6,15 +6,17 @@ Operations are named here and defined in [api.md](api.md).
 
 ```
         device                                            server
-  watch local folder ── find_missing_chunks ──────▶  which do I lack?
-                     ── upload_chunks ────────────▶  store, verify
+  watch local folder ── begin_uploads ────────────▶  which blocks do I lack?
+                     ── upload_blocks ────────────▶  check, write to staging
                      ── submit_ops (batch) ───────▶  commit in order, resolve conflicts
   apply to disk     ◀── stream_heads ─────────────  "folder X has news"
                     ◀── list_changes (cursor) ────  current state of what changed
-                    ◀── fetch_chunks ─────────────  data
+                    ◀── get_content ──────────────  data
 ```
 
-The server holds the truth and orders everything. A device repeats one loop: pull, push, pull, apply. An item that fails is set aside and the loop goes on without it.
+The server's index holds the truth and orders everything. A device repeats one loop: pull, push, pull, apply. An item that fails is set aside and the loop goes on without it.
+
+The server's own disk is a device too. It follows the same loop, without the network ([storage.md §2](storage.md#2-the-library-is-a-device)).
 
 ## 2. Connection
 
@@ -25,7 +27,7 @@ HTTP/2 over TLS 1.3 with the device token as a bearer credential. TLS pinning is
 | Event | Data | The device then |
 |---|---|---|
 | `head` | `{"folder_id"}` | pulls that folder |
-| `wanted` | `{"folder_id"}` | calls `list_wanted_chunks` |
+| `wanted` | `{"folder_id"}` | calls `list_wanted_contents` |
 | `access` | `{}` | calls `get_self`, because its folders or roles changed |
 | `bye` | `{"reason"}` | for `shutdown`, reconnects; for `revoked`, follows [client.md §4](client.md#4-staying-connected) |
 
@@ -33,35 +35,45 @@ On connecting, the server sends one `head` per readable folder. A comment line e
 
 ## 3. Content
 
-A file is cut into chunks of exactly 4 MiB (4,194,304 bytes); only the last may be shorter. An empty file has no chunks.
+A file is described as blocks of exactly 4 MiB (4,194,304 bytes); only the last may be shorter. An empty file has no blocks. Blocks exist for transfer and checking only. On every disk, the server's included, a file is one ordinary file.
 
-- **Chunk hash**: `BLAKE3(chunk bytes)`
-- **Content hash**: `BLAKE3(size as u64 little-endian ‖ chunk hashes as raw bytes, in order)`
+- **Block hash**: `BLAKE3(block bytes)`
+- **Content hash**: `BLAKE3(size as u64 little-endian ‖ block hashes as raw bytes, in order)`
 
-The content hash identifies the whole file, and the server can check it without reading any data. Test vectors:
+The content hash identifies the whole file. Test vectors:
 
-| Input | Chunk hashes | Content hash |
+| Input | Block hashes | Content hash |
 |---|---|---|
 | empty | none | `71e0a99173564931c0b8acc52d2685a8e39c64dc52e3d02390fdac2a12b155cb` |
 | `hello\n` (6 bytes) | `8e4c7c1b99dbfd50e7a95185fead5ee1448fa904a2fdd778eaf5f2dbfd629a99` | `d99226fe01b10345f8f813927166fdfb0616e220b18af1277ed52fec4f7dcb14` |
 | 4 MiB of zero bytes | `04e52cd2da6a0e1f338b0078369130d96585c1de65057da5dd1283b12fb853e1` | `ac5b22c7c6e5557eb2a0cac37888fe53c899714f0b37c67e829e79337e0e3180` |
 | 4 MiB + 1 zero bytes | the previous hash, then `2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213` | `1b38a1127902d752bc52be0f04629584ab2381482fcdd5b6c4335097049694ab` |
 
-## 4. Moving chunks
+## 4. Moving data
 
-**Framing.** `upload_chunks` requests and `fetch_chunks` responses are a sequence of frames, with nothing before, between or after:
+Everything here is within one folder. What exists in other folders is never revealed or used.
+
+**Upload.** `begin_uploads` takes up to 1,000 contents, each with its hash, size and block hashes. For each, the server answers with the ranges of block positions it still needs:
+
+```json
+{ "uploads": [ { "content_hash": "1b38…", "needed": [[0, 1]] },
+               { "content_hash": "d992…", "needed": [] } ] }
+```
+
+An empty list means the content is ready to use in a batch. The server fills in blocks it already has in the folder. The device sends the rest with `upload_blocks`, in any order and in parallel. After an interruption of any length up to 7 days, calling `begin_uploads` again returns what is left. That is the whole resume mechanism, on every client including the browser.
+
+**Download.** `get_content` returns a file's bytes and accepts `Range`. `fetch_contents` returns many small files in one response. The device writes to `.trove/staging/<content_hash>.part`, verifies each block, records it as done, and after an interruption asks only for the rest. Blocks it already has, in any file it has synced, should be copied locally.
+
+**Framing.** `upload_blocks` requests and `fetch_contents` responses are a sequence of frames, with nothing before, between or after:
 
 ```
-32 bytes   chunk hash
+32 bytes   content hash
+ 4 bytes   block position, u32 little-endian
  4 bytes   length, u32 little-endian
  n bytes   data
 ```
 
-In a response, length `0xFFFFFFFF` with no data means the chunk is unavailable. In an upload, a length of 0 or above 4 MiB fails the request with `invalid_request`. This parser is the first fuzz target.
-
-**Upload.** The device sends its hashes to `find_missing_chunks` and uploads those returned. A hash is reported missing unless the chunk is healthy and either is used in a folder this key can read, or is leased by this key ([D8](decisions.md#d8-presence-checks-never-reveal-other-peoples-data)). An interrupted upload resumes by asking again. The server commits an upload request as a whole; slow connections should send one chunk per request so that a break costs at most 4 MiB.
-
-**Download.** The device writes to `.trove/staging/<entry_id>.part`, verifies each chunk's hash, and records it as done. After an interruption it requests only the rest. `get_chunk` accepts `Range` for the remainder of a partial chunk. Chunks already on the device, in any file it has synced, should be copied locally and not fetched.
+In a response, length `0xFFFFFFFF` with no data means that content is unavailable. An empty file is one frame with position 0 and length 0. In an upload, a length of 0 or above 4 MiB fails the request with `invalid_request`. This parser is the first fuzz target.
 
 **No compression.** Large files are mostly compressed already, and a LAN outruns the compressor.
 
@@ -74,7 +86,7 @@ In a response, length `0xFFFFFFFF` with no data means the chunk is unavailable. 
   "changes": [
     { "entry_id": "ent_01J…", "rev": 5121, "type": "file", "parent_id": "ent_01H…",
       "name": "budget.xlsx", "deleted": false, "size": 48211, "mtime": "2026-12-29T08:00:00.000Z",
-      "content_hash": "d992…", "chunks": ["8e4c…"] }
+      "content_hash": "d992…", "blocks": ["8e4c…"] }
   ],
   "cursor": "5121-9f3a21bc",
   "has_more": false
@@ -83,7 +95,8 @@ In a response, length `0xFFFFFFFF` with no data means the chunk is unavailable. 
 
 - Cursor `"0"` starts from the beginning. That is the first sync.
 - An entry changed ten times appears once. One changed while the device is paging moves to a later page.
-- Deleted entries appear as tombstones, with `deleted: true` and no `chunks`.
+- Deleted entries appear as tombstones, with `deleted: true` and no `blocks`.
+- `lost_content` appears when the server's disk was changed directly and it no longer has the earlier content with that hash (§7.4).
 - A page ends at 1,000 entries or 8 MiB, and always holds at least one entry.
 - A child can arrive before its parent. Devices therefore collect pages and apply only after `has_more` is false.
 
@@ -98,9 +111,9 @@ The cursor is `<seq>-<tag>`, where the tag is stored with that change. If the se
   "ops": [
     { "op": "create", "entry_id": "ent_01J…", "type": "dir", "parent_id": null, "name": "Taxes" },
     { "op": "create", "entry_id": "ent_01K…", "type": "file", "parent_id": "ent_01J…", "name": "2026.pdf",
-      "size": 6, "mtime": "…", "content_hash": "d992…", "chunks": ["8e4c…"] },
+      "size": 6, "mtime": "…", "content_hash": "d992…", "blocks": ["8e4c…"] },
     { "op": "modify", "entry_id": "ent_01A…", "base_content": "71e0…",
-      "size": 6, "mtime": "…", "content_hash": "d992…", "chunks": ["8e4c…"] },
+      "size": 6, "mtime": "…", "content_hash": "d992…", "blocks": ["8e4c…"] },
     { "op": "move",   "entry_id": "ent_01B…", "parent_id": null, "name": "notes.txt" },
     { "op": "delete", "entry_id": "ent_01C…", "base_content": "d992…" }
   ] }
@@ -136,7 +149,7 @@ The response has one result per operation, plus the folder's cursor after the co
 | `conflict_won` | Your content is current; the other content was kept as `copy_id` |
 | `conflict_lost` | The other content is current; yours was kept as `copy_id` |
 | `superseded` | Not done, because something newer takes precedence; `reason` is `content_changed`, `not_empty`, `deleted` or `would_cycle` |
-| `rejected` | Not possible; `reason` is `missing_chunks`, `invalid_name`, `invalid_content`, `unknown_entry`, `unknown_parent` or `too_deep` |
+| `rejected` | Not possible; `reason` is `missing_content`, `invalid_name`, `invalid_content`, `unknown_entry`, `unknown_parent` or `too_deep` |
 
 ### 6.3 Commit rules
 
@@ -193,7 +206,7 @@ A device deletes a directory by deleting its contents first, deepest first.
 
 Every change to an entry gets the next `seq`, writes a `change` row and an event, and sets the entry's `rev`. The `change.kind` is derived: a move within the same parent is `rename`, and a tombstone brought back is `restore`.
 
-Content is accepted only if every chunk is present and readable or leased by this key, every chunk but the last is 4 MiB, the sizes add up, and the content hash matches.
+Content is accepted only if it is already in the folder or its upload is complete. `begin_uploads` has checked that the hash, size and blocks agree.
 
 ### 6.4 Conflict names
 
@@ -214,7 +227,7 @@ A SQLite file in the platform's application data directory holds, per folder:
 | **cursor** | How far `remote` has been read |
 | **outbox** | The batch awaiting an answer, if any |
 
-Inside the synced folder, `.trove/` holds `staging/` and a `root` file naming the folder. **If `.trove/root` is missing or names another folder, that folder stops syncing.** This stops an unmounted disk from looking like a mass deletion.
+Inside the synced folder, `.trove/` holds `staging/`, `kept/` and a `root` file naming the folder. **If `.trove/root` is missing or names another folder, that folder stops syncing.** This stops an unmounted disk from looking like a mass deletion.
 
 ### 7.2 The loop
 
@@ -232,7 +245,7 @@ The condition in step 4 matters. Applying before then would briefly undo the dev
 
 **One item never holds up another.** An item that cannot proceed is set aside, and everything else carries on:
 
-- An operation with content is *ready* once all its chunks are on the server. Until then it is left out of the batch.
+- An operation with content is *ready* once its upload is complete. Until then it is left out of the batch.
 - An item with a problem (§9) is left out, reported, and retried after 1 minute, doubling to 1 hour, and at once when the file changes. The user never has to dismiss anything for syncing to continue.
 - Only true dependents wait with it: the contents of a new directory that cannot be created.
 - At least half of the transfer slots (8 by default) are kept for files under 64 MiB while any are waiting, so large files cannot crowd out small ones.
@@ -244,7 +257,7 @@ Only these stop a whole folder: the user paused it, the device lost access, the 
 
 **Scan.** The watcher marks paths, and a path is examined after 2 quiet seconds, or 30 seconds if it never goes quiet. An unchanged size, mtime and file ID means unchanged. Otherwise the file is hashed. A full rescan runs at start, when the watcher reports an overflow, and daily; a weekly one hashes every file.
 
-**Match.** A local file is the same entry if its file ID matches `base`, even at a new path. That is how renames are found. A new file ID at a path where an entry was, as editors create when saving, is that entry with new content. A file that vanished from one path while another with the same content appeared elsewhere in the same scan is a move. Missing a rename is safe: it costs a delete and a create, and the chunks are already on the server.
+**Match.** A local file is the same entry if its file ID matches `base`, even at a new path. That is how renames are found. A new file ID at a path where an entry was, as editors create when saving, is that entry with new content. A file that vanished from one path while another with the same content appeared elsewhere in the same scan is a move. Missing a rename is safe: it costs a delete and a create, and the server already has the blocks.
 
 **Upload.** Changed files are queued for upload. If a file changes while being read, it starts again.
 
@@ -261,20 +274,20 @@ A long list is split into several batches.
 - If the server answered with a different `entry_id`, the local file takes that ID.
 - If that ID already belongs to another local item, the two are one entry. For identical files, remove the newer duplicate. For directories, put the already-known directory where the new one is, unless that is inside itself, and move the new one's children into it, using conflict names where they clash. If that directory's own move was `superseded` in the same batch, ignore that result.
 
-For `missing_chunks`, upload them and try again in a new batch. Other rejections become issues.
+For `missing_content`, upload it and try again in a new batch. Other rejections become issues.
 
 ### 7.4 Apply
 
 An entry is **clean** when its place and content on disk equal `base`. Only clean entries, and entries new to this device, are changed. A dirty entry waits until it has been pushed.
 
-1. Take every clean entry where `remote` differs from `base`. Queue downloads for contents this device lacks.
+1. Take every clean entry where `remote` differs from `base`. An entry inside a skipped subfolder (§7.6) counts as deleted here. Queue downloads for contents this device lacks.
 2. Drop those that cannot be done yet: the content is still downloading, the target name is held by an item not in this set, the parent is not on this device, a directory to delete still has other children, or a directory would end up inside itself. Repeat until nothing more drops. A later loop handles them.
 3. Move aside everything that moves or is deleted, then place everything, parents first.
 4. Update `base` for each entry as it is finished.
 
 If one entry fails to apply, such as a file open in another program, it becomes an issue and the others continue.
 
-**Never overwrite blindly.** Before replacing or deleting a file, check that its size, mtime and file ID still match. Then rename the old file into `staging/`, put the new one in place without replacing anything that has appeared there, and check the old one again. If it changed at the last moment, put it back under a conflict name, and the next scan uploads it. Only then discard it. New files are flushed to disk before `base` is updated.
+**Never overwrite blindly.** Before replacing or deleting a file, check that its size, mtime and file ID still match. Then rename the old file into `staging/`, put the new one in place without replacing anything that has appeared there, and check the old one again. If it changed at the last moment, put it back under a conflict name, and the next scan uploads it. Only then discard it, with two exceptions: the server keeps it as an old version, and any device moves it to `.trove/kept/` for 30 days if its content is the entry's `lost_content`, because the server has no copy. New files are flushed to disk before `base` is updated.
 
 After a crash, items left in `staging/` are compared with `base` and either finished or put back. `base` is never ahead of the disk, so the worst case is repeated work.
 
@@ -282,7 +295,17 @@ After a crash, items left in `staging/` are compared with `base` and either fini
 
 A device whose role is `viewer` never pushes. If a synced file was edited locally, the edit is kept beside it under a conflict name and the server's version is put back. Files the user added are left alone. Both are reported as `read_only` issues.
 
-### 7.6 Around the loop
+### 7.6 Skipped subfolders
+
+A device can skip any directory of a folder, chosen by `entry_id`, so a rename does not bring it back.
+
+- `remote` still tracks everything. Skipped directories and all below them are treated as absent when applying, so they are removed from this device's disk by the normal apply step, with its checks.
+- An entry removed that way also leaves `base`. The device therefore never mistakes the absence for a deletion by the user.
+- Something moved into a skipped directory leaves this device. Something moved out arrives.
+- A new local item whose name belongs to a skipped entry is not pushed. It becomes a `name_skipped` issue.
+- Stopping the skip makes the entries differ from `base` again, and they download.
+
+### 7.7 Around the loop
 
 How the client starts, stays connected, retries, pauses and reports is in [client.md](client.md).
 
@@ -299,7 +322,7 @@ On `cursor_invalid`, the server has older knowledge than the device. The device 
 
 Where only the name or parent differs, the server's is used, unless it was changed locally and not yet pushed.
 
-Keeping both can leave a conflict copy of the old content for each file edited after the snapshot. That is deliberate: the server's content may equally be another device's new work, and a later `mtime` cannot tell the two apart.
+The server's library usually survives with the newer files, so its content is normally the same as the device's. Where it is older, a conflict copy of the old content appears. That is deliberate: the server's content may equally be another device's new work, and a later `mtime` cannot tell the two apart.
 
 The last row of the table is why tombstones are kept forever. They separate "deleted" from "lost in the restore".
 
@@ -318,6 +341,7 @@ A device that lost its own state simply registers again and starts at cursor `"0
 | `name_unsupported` | This platform cannot store the name, such as `a:b` on Windows |
 | `name_clash` | Two local names share a `name_key`; the first in byte order syncs |
 | `name_invalid` | The local name breaks the rules above |
+| `name_skipped` | The name belongs to a subfolder this device skips (§7.6) |
 | `link_skipped` | A symbolic link or special file |
 | `file_busy` | The file is locked, or kept changing for 10 minutes |
 | `cloud_only` | Another sync program keeps this file online only, so there is no data to read |
@@ -335,25 +359,27 @@ A device that lost its own state simply registers again and starts at cursor `"0
 |---|---|
 | Operations per batch | 1,000 |
 | `submit_ops` body | 40 MiB |
-| File size | 2 TiB, or 524,288 chunks |
-| Hashes per `find_missing_chunks` | 10,000 |
-| `upload_chunks` body | 17 MiB, which fits four full chunks |
-| Hashes per `fetch_chunks` | 1,000 |
+| File size | 2 TiB, or 524,288 blocks |
+| Contents per `begin_uploads` | 1,000, within 40 MiB |
+| `upload_blocks` body | 17 MiB, which fits four full blocks |
+| Contents per `fetch_contents` | 1,000, each of one block at most |
 
 ## 11. When things fail
 
 | Event | Recovery |
 |---|---|
-| Device killed while uploading | Asks which chunks are missing and continues |
+| Device killed while uploading | Asks which blocks are still needed and continues |
 | Device killed after sending a batch | Resends it and gets the stored response |
 | Device killed while downloading | Continues the `.part` file |
 | Device killed while applying | §7.4 |
-| Server killed while receiving a chunk | The part file is discarded and the device retries |
+| Server killed while receiving a block | The block is not marked done, and the device sends it again |
+| Server killed after a commit, before the file is in place | The file is served from staging, and apply finishes the move |
+| A file is changed on the server's disk while a device changes it too | The conflict rules keep both |
 | Server killed during a commit | SQLite rolls back; the resent batch commits once |
 | Server disk full | `disk_full`; uploads wait and retry, while downloads, moves and deletes continue |
 | One file cannot be read, stored or sent | It becomes an issue; everything else continues (§7.2) |
-| Chunk corrupted on the server | [storage.md §7](storage.md#7-scrub) |
-| Chunk corrupted in transit | The hash check fails and it is sent again |
+| File damaged on the server's disk | [storage.md §6](storage.md#6-verification) |
+| Block damaged in transit | The hash check fails and it is sent again |
 | Old request replayed | §6.1 |
 | Server restored from backup | §8 |
 
