@@ -255,8 +255,8 @@ mod windows_side {
         Ok(Root { key, desk })
     }
 
-    /// Explorer remembers which folders have a Status column. Without this, a new one gets it only after
-    /// Explorer was started again.
+    /// Explorer remembers which folders have a Status column. Without this, a new one can lack
+    /// it until Explorer is started again. With it, only the very first view of the folder can lack it.
     fn tell_explorer(dir: &Path) {
         let p = wide(dir);
         for what in [SHCNE_UPDATEDIR, SHCNE_UPDATEITEM] {

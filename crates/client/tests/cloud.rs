@@ -256,36 +256,3 @@ fn files_come_and_go() {
     let a = fs::metadata(at.dir.join("New/paper.txt")).unwrap().file_attributes();
     assert_eq!(a & 0x400, 0, "still a cloud file");
 }
-
-#[test]
-#[ignore]
-fn probe() {
-    let at = place("probe");
-    let d = b"some text from the server".to_vec();
-    let c = Content::of(&d);
-    let (h, n) = (c.hash, d.len() as u64);
-    let shelf = Arc::new(Shelf { all: vec![(c, d.clone())], given: AtomicU64::new(0) });
-    let _root = cloud::attach(&at.dir, &at.id, "Probe", shelf).unwrap();
-    let real = RealFs::open(&at.dir).unwrap();
-    real.set_on_demand(true);
-    for i in 0..4 {
-        let t = format!(".trove/staging/new-{i}");
-        real.make_online(&t, n, 1_700_000_000_000, &h).unwrap();
-        real.rename(&t, &format!("file {i}.txt")).unwrap();
-    }
-    fs::write(at.dir.join("here.txt"), &d).unwrap();
-    let s = real.stat("here.txt").unwrap().unwrap().stat;
-    real.mark("here.txt", &s, Some(&h), false).unwrap();
-    attrib(&["+P"], &at.dir.join("file 1.txt"));
-    real.fill("file 1.txt").unwrap();
-    let two = place("second");
-    let c = Content::of(&d);
-    let shelf = Arc::new(Shelf { all: vec![(c, d.clone())], given: AtomicU64::new(0) });
-    let _root2 = cloud::attach(&two.dir, &two.id, "Second", shelf).unwrap();
-    let r2 = RealFs::open(&two.dir).unwrap();
-    r2.make_online(".trove/staging/new-0", n, 1_700_000_000_000, &h).unwrap();
-    r2.rename(".trove/staging/new-0", "file.txt").unwrap();
-    fs::write(std::env::temp_dir().join("probe2.txt"), two.dir.display().to_string()).unwrap();
-    fs::write(std::env::temp_dir().join("probe.txt"), at.dir.display().to_string()).unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(100));
-}
