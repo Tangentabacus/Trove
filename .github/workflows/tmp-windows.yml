@@ -6,14 +6,30 @@ permissions:
   contents: read
   actions: read
 jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: deploy\windows\build.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: trove-setup
+          path: dist/
   install:
+    needs: build
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          path: got
+          name: trove-setup
+          path: got/installer
+      - uses: actions/download-artifact@v8
+        with:
+          name: server
+          path: got/server
           run-id: 52559667102
           github-token: ${{ github.token }}
       - run: wsl --install -d Ubuntu --no-launch
