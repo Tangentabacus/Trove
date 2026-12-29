@@ -197,7 +197,7 @@ async fn large_files_and_bad_files() {
     // One file nobody can read does not hold up the others.
     use std::os::unix::fs::PermissionsExt;
     fs::write(a.at("locked.txt"), "x").unwrap();
-    fs::set_permissions(a.at("locked.txt"), fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(a.at("locked.txt"), fs::Permissions::from_mode(0o000)).unwrap();
     for i in 0..300 {
         fs::write(a.at(&format!("n{i}.txt")), format!("{i}")).unwrap();
     }
