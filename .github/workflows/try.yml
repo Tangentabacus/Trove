@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        how: ["view", "wait notify view", "view notify view", "wait wait wait view", "wait assoc view", "wait notify wait view", "view wait wait wait view", "wait open notify pic"]
+        how: ["other wait view", "view second", "view secondside", "open f5 pic", "open away back pic", "side", "wait side side", "start view"]
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -33,6 +33,8 @@ jobs:
             [DllImport("shell32", CharSet=CharSet.Unicode)] public static extern void SHChangeNotify(int e, uint f, string a, string b);
           }
           '@
+          $dir2 = Get-Content "$env:TEMP\probe2.txt"
+          function Clsid($name) { (Get-ChildItem 'HKCU:\Software\Classes\CLSID' | Where-Object { $_.GetValue('') -eq $name }).PSChildName }
           function Pic($n) {
             $i = New-Object Drawing.Bitmap 800, 420
             [Drawing.Graphics]::FromImage($i).CopyFromScreen(([Drawing.Point]::new(120, 60)), [Drawing.Point]::Empty, ([Drawing.Size]::new(800, 420)))
@@ -44,6 +46,14 @@ jobs:
           foreach ($step in '${{ matrix.how }}'.Split(' ')) {
             $n++
             switch ($step) {
+              other { Start-Process explorer.exe C:\Windows; Start-Sleep 6; $sh.Windows() | ForEach-Object { $_.Quit() } }
+              second { Start-Process explorer.exe "`"$dir2`""; Start-Sleep 6; Pic "$n"; $sh.Windows() | ForEach-Object { $_.Quit() }; Start-Sleep 1 }
+              secondside { Start-Process explorer.exe "shell:::$(Clsid 'Trove - Second')"; Start-Sleep 6; Pic "$n"; $sh.Windows() | ForEach-Object { $_.Quit() }; Start-Sleep 1 }
+              side { Start-Process explorer.exe "shell:::$(Clsid 'Trove - Probe')"; Start-Sleep 6; Pic "$n"; $sh.Windows() | ForEach-Object { $_.Quit() }; Start-Sleep 1 }
+              f5 { [Windows.Forms.SendKeys]::SendWait('{F5}'); Start-Sleep 2 }
+              away { @($sh.Windows())[0].Navigate2('C:\Windows'); Start-Sleep 3 }
+              back { @($sh.Windows())[0].Navigate2($dir); Start-Sleep 3 }
+              start { Stop-Process -Name explorer -Force; Start-Sleep 5 }
               wait { Start-Sleep 15 }
               notify { [N]::SHChangeNotify(0x1000, 0x1005, $dir, $null); [N]::SHChangeNotify(0x2000, 0x1005, $dir, $null); Start-Sleep 1 }
               assoc { [N]::SHChangeNotify(0x8000000, 0x1000, $null, $null); Start-Sleep 2 }

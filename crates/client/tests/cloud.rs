@@ -278,6 +278,14 @@ fn probe() {
     real.mark("here.txt", &s, Some(&h), false).unwrap();
     attrib(&["+P"], &at.dir.join("file 1.txt"));
     real.fill("file 1.txt").unwrap();
+    let two = place("second");
+    let c = Content::of(&d);
+    let shelf = Arc::new(Shelf { all: vec![(c, d.clone())], given: AtomicU64::new(0) });
+    let _root2 = cloud::attach(&two.dir, &two.id, "Second", shelf).unwrap();
+    let r2 = RealFs::open(&two.dir).unwrap();
+    r2.make_online(".trove/staging/new-0", n, 1_700_000_000_000, &h).unwrap();
+    r2.rename(".trove/staging/new-0", "file.txt").unwrap();
+    fs::write(std::env::temp_dir().join("probe2.txt"), two.dir.display().to_string()).unwrap();
     fs::write(std::env::temp_dir().join("probe.txt"), at.dir.display().to_string()).unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(150));
+    std::thread::sleep(std::time::Duration::from_secs(100));
 }
