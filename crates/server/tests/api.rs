@@ -200,9 +200,20 @@ async fn keys_and_devices() {
         "forbidden"
     );
     let one_id = first["device_id"].as_str().unwrap();
+    let unused = one.post("/api/v1/handoff", json!({"kind": "sync"})).await["code"].clone();
+    let by_key = vera_c.post("/api/v1/handoff", json!({"kind": "sync"})).await["code"].clone();
     let gone = w.admin.delete(&format!("/api/v1/devices/{one_id}")).await;
     assert_eq!(gone["revoked"].as_array().unwrap().len(), 2);
     assert_eq!(two.call("GET", "/api/v1/self", Value::Null).await.code(), "unauthorized");
+
+    // Codes that nobody used yet end with the device or the secret that made them.
+    let late = async |code: &Value| {
+        let c = w.admin.with(code.as_str().unwrap());
+        c.call("POST", "/api/v1/devices", json!({"kind": "sync", "name": "late"})).await.code()
+    };
+    assert_eq!(late(&unused).await, "unauthorized");
+    w.admin.post(&format!("/api/v1/keys/{vera}/roll"), json!({})).await;
+    assert_eq!(late(&by_key).await, "unauthorized");
 
     // Somebody has to be able to run the place.
     w.admin.delete(&format!("/api/v1/keys/{boss_id}")).await;

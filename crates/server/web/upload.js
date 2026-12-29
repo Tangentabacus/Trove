@@ -83,6 +83,15 @@ function another(path, taken) {
   }
 }
 
+// The server takes the batches of one device in order, whichever upload or tab they come from.
+let line = Promise.resolve(), last = 0;
+function submit(folder, ops) {
+  const send = () => api('POST', `folders/${folder}/ops`, { batch: last = Math.max(last + 1, Date.now()), ops }, { tries: 8 });
+  const mine = line.then(() => navigator.locks ? navigator.locks.request('trove-ops', send) : send());
+  line = mine.catch(() => {});
+  return mine;
+}
+
 const jobs = new Set();
 addEventListener('beforeunload', e => { if (jobs.size) e.preventDefault(); });
 
@@ -121,9 +130,9 @@ export async function upload(folder, parent, items, done) {
   const total = items.reduce((n, i) => n + (i.file?.size ?? 0), 0) * 2 || 1;
   let moved = 0, finished = 0, stop = false;
   const control = new AbortController();
-  const bar = h('progress', { max: 1, value: 0 }), line = h('div.small.soft', 'Reading files…');
+  const bar = h('progress', { max: 1, value: 0 }), progress = h('div.small.soft', 'Reading files…');
   const box = h('div.toast', h('div.row', h('b.grow.cut', `Uploading ${items.length === 1 ? items[0].path : count(items.length, 'item')}`),
-    button('Stop', () => { stop = true; control.abort(); }, 'plain')), bar, line);
+    button('Stop', () => { stop = true; control.abort(); }, 'plain')), bar, progress);
   document.getElementById('toasts').append(box);
   const job = {};
   jobs.add(job);
@@ -149,12 +158,12 @@ export async function upload(folder, parent, items, done) {
     return id;
   };
 
-  let committing = Promise.resolve(), batch = Date.now();
+  let committing = Promise.resolve();
   const commit = () => {
     const some = ops.splice(0, 1000);
     if (!some.length) return committing;
     committing = committing.then(async () => {
-      const v = await api('POST', `${base}/ops`, { batch: ++batch, ops: some }, { tries: 8 });
+      const v = await submit(folder, some);
       v.results.forEach((r, i) => {
         const op = some[i];
         if (r.status === 'rejected') problems.push(`${op.name ?? 'A file'}: ${{ invalid_name: 'the name cannot be used', too_deep: 'it is too deep' }[r.reason] ?? r.reason}`);
@@ -203,7 +212,7 @@ export async function upload(folder, parent, items, done) {
       else ops.push({ op: 'create', entry_id: ulid('ent_'), type: 'file', parent_id: dir(item.path.slice(0, Math.max(0, cut))), name: item.path.slice(cut + 1), mtime, ...data });
       finished++;
     }
-    line.textContent = items.length === 1 ? size(items[0].file.size) : `${finished.toLocaleString()} of ${count(items.length, 'item')}`;
+    progress.textContent = items.length === 1 ? size(items[0].file.size) : `${finished.toLocaleString()} of ${count(items.length, 'item')}`;
     await commit();
   };
 

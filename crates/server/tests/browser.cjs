@@ -114,6 +114,27 @@ let failed = 0;
       await p.click('dialog button:text-is("Keep both")');
       await p.waitForSelector('.item:has-text("note (2).txt")');
     });
+    const names = () => p.locator('.item:not(.titles) .name').allTextContents();
+    await step('sort', async () => {
+      await p.click('button[aria-label="Sort by Size"]');
+      const big = await names();
+      if (big[0] !== 'Trip' || big[1] !== 'film.bin') throw Error(big.join());
+      await p.click('button[aria-label="Sort by Name"]');
+      const down = await names();
+      await p.click('button[aria-label="Sort by Name"]');
+      const up = await names();
+      if (down[1] !== 'film.bin' || up[1] !== 'zero.dat') throw Error(`${down} / ${up}`);
+      await p.click('button[aria-label="Sort by Name"]');
+    });
+    await step('two uploads at once', async () => {
+      fs.writeFileSync(`${W}/src/large.bin`, require('crypto').randomBytes(150e6));
+      fs.writeFileSync(`${W}/src/quick.txt`, 'quick');
+      await up(`${W}/src/large.bin`);
+      await up(`${W}/src/quick.txt`);
+      await p.waitForSelector('.item:has-text("quick.txt")');
+      await p.waitForSelector('.item:has-text("large.bin")', { timeout: 30000 });
+      if (await p.locator('.toast.bad').count()) throw Error(await p.textContent('.toast.bad'));
+    });
     await shot(p, 'files');
     const act = async (n, a) => {
       await p.click(`button[aria-label="Actions for ${n}"]`);

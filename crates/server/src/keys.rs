@@ -268,6 +268,8 @@ pub fn roll_key(call: &Call, tx: &mut Tx) -> Result<Value> {
         params![k.id, until],
     )?;
     let s = new_secret(tx.c, &k.id, tx.now)?;
+    // Codes made with the old secret end with it.
+    lock(&call.app.handoffs).retain(|_, h| h.key_id != k.id || h.device_id.is_some());
     let gone = if revoke {
         revoke_devices(tx, "WHERE key_id=?1 AND kind IN ('sync','browser')", [&k.id], "key_rolled")?
     } else {
@@ -463,6 +465,12 @@ pub fn register_device(call: &Call, tx: &mut Tx) -> Result<Value> {
     if let Some((by, made_for, _)) = &w.handoff {
         if *made_for != kind {
             return Err(ApiError::invalid(format!("This code is for a {made_for} device")));
+        }
+        // A stolen computer must not leave a way back in behind it.
+        if let Some(by) = by
+            && !crate::auth::alive(tx.c, by, tx.now)?
+        {
+            return Err(ApiError::of(Code::Unauthorized));
         }
         added_by.clone_from(by);
     }

@@ -147,8 +147,9 @@ export async function filesView(main, folder, id, { trash = false, live }) {
   ];
 
   const shown = () => {
-    const v = [...items].sort((a, b) => (trash || (b.type === 'dir') - (a.type === 'dir')) && !trash ? (b.type === 'dir') - (a.type === 'dir') || sorts[sort](a, b) * (back ? -1 : 1) : 0);
-    return v;
+    // The server lists deleted things by when they were deleted.
+    if (trash) return items;
+    return [...items].sort((a, b) => (b.type === 'dir') - (a.type === 'dir') || sorts[sort](a, b) * (back ? -1 : 1));
   };
   const drawBar = () => {
     const some = items.filter(e => picked.has(e.entry_id));
