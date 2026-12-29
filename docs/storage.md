@@ -65,7 +65,7 @@ A snapshot is written with `VACUUM INTO` a temporary file that then replaces `ba
 
 **To restore**, put the directory in place and run `trove-server restore`, which replaces `trove.db` with the snapshot. If the server was stopped cleanly before the copy, this step is unnecessary.
 
-After a restore the server knows less than its devices. Their cursors no longer match, which triggers the reconcile in [protocol §8](protocol.md#8-reconcile). Files added since the snapshot are uploaded again by any device that has them. Files deleted since then may come back. Events since the snapshot are lost.
+After a restore the server knows less than its devices. Their cursors no longer match, which triggers the reconcile in [protocol §8](protocol.md#8-reconcile). Files added since the snapshot are uploaded again by any device that has them. Files edited since then may leave a conflict copy of their older content, and files deleted since then may come back. Events since the snapshot are lost.
 
 ## 9. Full disk
 

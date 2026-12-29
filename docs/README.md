@@ -57,7 +57,7 @@ These hold at all times. Each maps to a test in Phase 1 or 2.
 3. **Convergence.** Once devices stop editing and can reach the server, all of them hold the same tree, except for entries reported as issues ([protocol.md §9](protocol.md#9-names)).
 4. **Logged or it did not happen.** A mutation and its event commit in the same SQLite transaction.
 5. **Acknowledged means durable.** A success response is sent only after the data would survive a power cut.
-6. **Replay is harmless.** Sending any request twice, or late, has the effect of sending it once.
+6. **Replay is harmless.** Sending a sync batch, or any request with an `Idempotency-Key`, twice or late has the effect of sending it once.
 7. **No hostages.** An item that cannot sync delays only itself and anything that cannot exist without it, and is reported.
 8. **Nothing hidden.** Every action in the dashboard is an operation in `api.md`.
 

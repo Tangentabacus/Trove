@@ -10,6 +10,7 @@ Everything Trove can do is listed here. The dashboard, the client and AI agents 
 - Folders and entries the caller may not see answer `not_found`, not `forbidden`, so their existence is not revealed.
 - Lists return `{"items": […], "next": "<token or null>"}`; pass `next` back as `?page=`. `list_events` and `list_changes` use their own positions.
 - `PATCH` changes only the fields given.
+- To make a retry safe, send `Idempotency-Key` (below).
 
 **Errors**
 
@@ -19,6 +20,18 @@ Everything Trove can do is listed here. The dashboard, the client and AI agents 
 ```
 
 `code` is stable and meant for programs. `message` and `hint` are for people and language models.
+
+**Safe retries**
+
+If the response to a change is lost, sending it again could undo what someone did in between. Any operation that is not `read` therefore accepts an `Idempotency-Key` header holding a new ULID for each intended action:
+
+- The first request runs, and its outcome is stored for 7 days in the same transaction as the change. An error response other than `internal` is stored too.
+- A repeat by the same key returns the stored outcome and changes nothing. That holds for recursive deletes as a whole.
+- The same ULID with a different method, path, query or body gets `request_reused`.
+- A ULID whose built-in time is more than 7 days old gets `request_expired`, so even a very late repeat cannot run.
+- Secrets are never stored. A repeated `create_key`, `roll_key`, `register_device` or `create_browser_link` returns the result without its secret; if the first response was lost, roll the key or register again.
+
+The dashboard, the client and official tools must always send it. Scripts may leave it out, and must then check the current state before retrying. `submit_ops` has its own protection ([protocol.md §6.1](protocol.md#61-batches)), and repeating `upload_chunks` or `report_status` is harmless, so these three ignore the header.
 
 ## 2. Reading the tables
 
@@ -187,6 +200,8 @@ Changes apply at once. Three things are needed before the API is up, so they are
 | `name_taken` | 409 | |
 | `not_empty` | 409 | The directory has contents; use `recursive=true` |
 | `cursor_invalid` | 409 | Reconcile ([protocol.md §8](protocol.md#8-reconcile)) |
+| `request_reused` | 409 | This `Idempotency-Key` was used for a different request |
+| `request_expired` | 409 | This `Idempotency-Key` is more than 7 days old |
 | `batch_stale` | 409 | A later batch was already processed |
 | `batch_reused` | 409 | Same batch number, different contents |
 | `gone` | 410 | The content is past its retention period |

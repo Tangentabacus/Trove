@@ -293,11 +293,15 @@ On `cursor_invalid`, the server has older knowledge than the device. The device 
 | `base` has the entry, and the server | Device does |
 |---|---|
 | Has the same content | Nothing |
-| Has different content | If the local `mtime` is newer, submits `modify` with the server's content as `base_content`. Otherwise submits it with the device's own, so that both are kept |
+| Has different content | Submits `modify` with the device's own `base_content`, whichever is newer. The conflict rules then keep both |
 | Has a tombstone | Deletes locally if clean, as usual |
 | Has never heard of it | Submits `create` with the same `entry_id` |
 
-The last row is why tombstones are kept forever. They separate "deleted" from "lost in the restore".
+Where only the name or parent differs, the server's is used, unless it was changed locally and not yet pushed.
+
+Keeping both can leave a conflict copy of the old content for each file edited after the snapshot. That is deliberate: the server's content may equally be another device's new work, and a later `mtime` cannot tell the two apart.
+
+The last row of the table is why tombstones are kept forever. They separate "deleted" from "lost in the restore".
 
 A device that lost its own state simply registers again and starts at cursor `"0"`. Its files are submitted as creates, which merge with what the server has.
 

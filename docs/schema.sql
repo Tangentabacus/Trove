@@ -148,6 +148,17 @@ CREATE TABLE device_folder (                      -- sync state of one device in
   PRIMARY KEY (device_id, folder_id)
 ) WITHOUT ROWID;
 
+CREATE TABLE request_done (                       -- api.md §1, safe retries; pruned after 7 days
+  key_id       TEXT NOT NULL REFERENCES key,
+  request_ulid TEXT NOT NULL,
+  request_hash BLOB NOT NULL,                     -- BLAKE3 of method, path, query and body
+  status       INTEGER NOT NULL,
+  response     BLOB NOT NULL,                     -- secrets removed
+  at           INTEGER NOT NULL,
+  PRIMARY KEY (key_id, request_ulid)
+) WITHOUT ROWID;
+CREATE INDEX request_done_at ON request_done (at);
+
 -- Audit (events.md) --------------------------------------------------------------
 
 CREATE TABLE event (                              -- never updated
