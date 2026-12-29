@@ -1,0 +1,127 @@
+# Client
+
+The client has one job: once set up, it keeps syncing without anyone thinking about it. The sync algorithm is in [protocol.md §7](protocol.md#7-the-client). This document covers what surrounds it.
+
+## 1. Requirements
+
+These come from failures of existing products and are as binding as the invariants.
+
+1. **One bad file never holds up the rest.** A computer left alone for days with a thousand videos and three broken files ends up with everything but the three, and says which three.
+2. **A shared computer just works.** Several people who sign in to one computer use one copy of a team folder, with no manual setup of public folders or permissions.
+3. **It stays connected.** Pairing happens once. No password change, update, reboot, address change or long absence requires signing in again.
+4. **It never fails quietly.** If a device stops syncing, both the person and the administrator can see it.
+
+## 2. Parts
+
+| Part | Runs as | Does |
+|---|---|---|
+| **Engine** | A headless binary that needs only libc | All syncing |
+| **Tray app** | The signed-in user | Setup, status, pause, recent events. Holds no sync logic |
+
+Closing the tray app does not stop syncing. They talk over a local socket or named pipe, which the operating system restricts to users of this computer.
+
+The same engine runs in two ways, and one computer can use both:
+
+| | **Personal** | **Shared** |
+|---|---|---|
+| For | One person's files, such as Desktop and Documents | Team folders on a computer several people use |
+| Runs as | That user, from sign-in, and on while the screen is locked | A system service, from boot, with nobody signed in |
+| Files live in | The user's own folders | One place all users can reach (§3) |
+| Sees | Only that user's files | Only the shared location |
+| Installing needs | Nothing special | A computer administrator, once |
+
+Each engine is its own device on the server, with its own token and state. A team folder is stored and transferred once per computer, however many people use it.
+
+They are separate so that no process has access to everyone's personal files ([D22](decisions.md#d22-two-ways-to-run-one-engine)). The cost is that personal folders do not sync between a reboot and the next sign-in.
+
+## 3. Shared computers
+
+**Setup.** In the tray app, "Everyone on this computer" installs the service, after the usual administrator prompt. The engine creates the location and sets its permissions:
+
+| | Default location |
+|---|---|
+| Windows | `C:\Trove\<folder>` |
+| macOS | `/Users/Shared/Trove/<folder>` |
+| Linux | `/srv/trove/<folder>` |
+
+Another disk can be chosen, which suits large media libraries.
+
+**Who can use it.** Every local user by default, or one local group. Their rights follow the key's role: `editor` gives read and write, and `viewer` gives read only.
+
+**Permissions stay right.** Files moved in from a private folder can keep their private permissions, and then nobody else can open them. The engine applies the location's permissions to every file it sees there.
+
+**Two engines never share a location.** `.trove/root` records which device owns it, and an engine refuses a location that belongs to another, or that is inside or around another. If someone picks a team folder that this computer already shares, the tray app points to the existing copy.
+
+**All users see status.** Any local user can see progress and issues for the shared location. Only a computer administrator can change it.
+
+**Attribution.** The log shows the shared computer and its key, not which person changed a file, because the service cannot reliably tell. Give each shared computer its own key, labelled with its name. Naming the person needs profiles (v2).
+
+**Security.** The service writes in a place ordinary users control, which is a classic way to trick a privileged program. It runs under its own account with only the rights it needs, opens everything relative to the location's own handle, and never follows links. The Phase 2 tests must include planted links and junctions.
+
+**Several people editing at once.** Different files never interfere. If two people change the same file before syncing, both versions are kept. Trove does not lock files.
+
+## 4. Staying connected
+
+**The token does not expire.** A `sync` device has no session, refresh or sign-in. It ends only when someone revokes it ([keys.md §4](keys.md#4-lifecycle-of-a-device)).
+
+**The token is a file**, readable only by the account that runs the engine, in its application data. Operating system credential stores are avoided on purpose: they can lock, prompt or lose their contents after a password reset. Whoever can read this file can already read the synced files.
+
+**The operating system keeps the engine running.** It starts the engine at sign-in or boot, and restarts it if it stops: Task Scheduler and the service manager on Windows, launchd on macOS, systemd on Linux. The engine also exits, and so restarts, if its loop makes no progress for 10 minutes while work is ready.
+
+**No refusal is final.**
+
+| Problem | The engine |
+|---|---|
+| No network, server down, any unexpected error | Retries after 1 second, doubling to 5 minutes, with jitter. Retries at once when the network changes or the computer wakes. `Retry-After` wins if present |
+| `unauthorized` | Tells the user, and keeps trying every 15 minutes, then hourly after a day |
+| Server identity changed | Tells the user, sends nothing, and checks every 15 minutes |
+| Role removed or folder deleted | Tells the user; resumes by itself if it is given back |
+| Server address changed | Tries every address it has used, and looks on the local network for the server with the same pinned key |
+
+It never deletes its token, state or local files because of an error.
+
+**Pairing again** is needed only after a revocation, or if the server lost the device in a restore. It takes a pairing link, keeps the folders and their state, and transfers nothing again.
+
+**Sleep.** While transfers are waiting and the computer is on mains power, the engine asks it not to sleep. The screen can still turn off and lock. This can be switched off.
+
+**Pause** offers 1 hour, until tomorrow, or until resumed, with 1 hour as the default. Changes made meanwhile are found on resume.
+
+**Bandwidth caps** are a local setting for each direction.
+
+## 5. Desktop, Documents and other personal folders
+
+The tray app offers Desktop, Documents and Pictures as checkboxes. Each becomes its own server folder, named like `Desktop (sam-laptop)`, which the user owns. The key needs the `folders.create` scope for this.
+
+- **In place.** Folders stay where the operating system put them. Trove never redirects or moves them, so pausing or uninstalling it leaves every file where it was.
+- **Joining never deletes.** Connecting a folder with files to a server folder with files merges them. Files that differ are both kept.
+- **Open files.** Files are opened in a way that does not block other programs. One that is locked is retried and reported (§1).
+- **Other sync programs.** Two programs syncing one folder damage each other's work. The client refuses a folder managed by OneDrive or similar, and explains how to turn that off first.
+
+## 6. Making trouble visible
+
+| Where | Shows |
+|---|---|
+| Tray icon | Up to date, syncing, has issues, or stopped. "Has issues" still means syncing |
+| Tray window | Time of the last full sync, items waiting, and each issue in plain words with what to do |
+| `list_devices`, `get_folder` | The same, for every device |
+| `device.issue` event | Each new issue |
+| `device.silent` event | A device not heard from for `silent_after_days` |
+| `get_status` | Silent devices and open issues |
+
+The engine calls `report_status` after each loop that did something, and at least hourly. "Up to date" appears only when nothing is waiting and there are no issues.
+
+A silent device is the case that loses data: the person believes they are protected and they are not. That is why the server watches for it, and not only the client.
+
+## 7. Choosing folders
+
+A device chooses which server folders to sync, not subfolders of them ([D19](decisions.md#d19-selective-sync-is-per-folder)). For a library larger than a computer's disk, divide it into several folders until on-demand files arrive in Phase 3.
+
+## 8. Tests for Phase 2
+
+| Test | Passes when |
+|---|---|
+| 200 GB of video with one locked, one unreadable and one endlessly changing file, left alone | All the others arrive, and exactly three issues are listed |
+| Three Windows users take turns on one computer with a team folder, creating and moving in files | Each can open every file, and the server sees one device |
+| Windows password reset by an administrator; reboot; server address change; 60 days offline | Syncing resumes with no action beyond signing in to Windows |
+| Engine killed repeatedly | It returns by itself each time |
+| Engine disabled | `device.silent` appears on time |
