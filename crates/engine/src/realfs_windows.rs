@@ -382,6 +382,13 @@ impl Fs for RealFs {
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         let mut out = Vec::new();
         self.walk(dir, |e, name| {
+            // Windows itself keeps hidden links such as "My Music" in Documents, for old programs. They are
+            // everywhere and nobody made them, so they are not worth a word.
+            let own =
+                win::FILE_ATTRIBUTE_REPARSE_POINT | win::FILE_ATTRIBUTE_HIDDEN | win::FILE_ATTRIBUTE_SYSTEM;
+            if e.FileAttributes & own == own && e.EaSize & NAME_SURROGATE != 0 {
+                return;
+            }
             // For links, this field holds what kind of link it is.
             let m = meta(
                 e.FileAttributes,
