@@ -9,7 +9,8 @@ These come from failures of existing products and are as binding as the invarian
 1. **One bad file never holds up the rest.** A computer left alone for days with a thousand videos and three broken files ends up with everything but the three, and says which three.
 2. **A shared computer just works.** Several people who sign in to one computer use one copy of a team folder, with no manual setup of public folders or permissions.
 3. **It stays connected.** Pairing happens once. No password change, update, reboot, address change or long absence requires signing in again.
-4. **It never fails quietly.** If a device stops syncing, both the person and the administrator can see it.
+4. **A full disk is never the user's problem.** Files turn online only and come back by themselves as space and use require, working with Storage Sense on Windows.
+5. **It never fails quietly.** If a device stops syncing, both the person and the administrator can see it.
 
 ## 2. Parts
 
@@ -125,17 +126,32 @@ A silent device is the case that loses data: the person believes they are protec
 | On this computer | Yes; may be freed when space is needed | Yes |
 | Always keep | Yes; never freed | Yes |
 
-- **Default.** On demand is offered for each folder at setup. Desktop, Documents and Pictures start as "always keep", because people expect them to work offline.
-- **Freeing space.** Only files that match `base` and that the server has confirmed it holds may become online only. It happens when the user asks, or by itself for files unused for 30 days when the disk is over 90% full.
+- **Default.** On demand is offered for each folder at setup. Everything starts as "on this computer" once opened or created there, Desktop and Documents included, so it can be freed when space is short. "Always keep" is the user's choice, for a file or a whole directory.
+- **Freeing space.** Only files that match `base` and that the server has confirmed it holds may become online only. The user can ask for it at any time, and the next section covers when it is automatic.
 - **An online-only file is not a missing file.** The scan reads its state and never its data, so scanning downloads nothing, and freeing space can never look like a deletion or an edit.
 - **When a download fails**, the program opening the file gets an ordinary error, and nothing else is affected. Files being opened go ahead of all other transfers.
+- **Opening brings it back at once.** Reading starts as the first blocks arrive, so a long video plays while it downloads.
 - **Old copies.** If content is lost on the server's disk ([storage.md §5](storage.md#5-old-versions-and-trash)), online-only files cannot help to recover it.
 
 | | Through | To be proved at the start of Phase 3 |
 |---|---|---|
-| Windows | [Cloud Files API](https://learn.microsoft.com/windows/win32/cfapi/build-a-cloud-file-sync-engine) | That the shared service can offer on-demand files to every user of a computer. If not, shared folders on Windows use skipped subfolders |
+| Windows | [Cloud Files API](https://learn.microsoft.com/windows/win32/cfapi/build-a-cloud-file-sync-engine) | That Storage Sense lists Trove and frees its files. That the shared service can offer on-demand files to every user of a computer. If not, shared folders on Windows use skipped subfolders |
 | macOS | [File Provider](https://developer.apple.com/documentation/updates/fileprovider.md), which can also take over Desktop and Documents if the user agrees | Where shared folders can live, and signing: Apple requires provisioning for this kind of extension, so the Developer account is probably needed by then |
 | Linux | FUSE, after the candidate | |
+
+**Storage Sense and automatic freeing.** Two mechanisms work together, because Storage Sense is off by default for most providers and works in days, while a disk can fill in an hour.
+
+| | Storage Sense (Windows) | The engine (Windows and macOS) |
+|---|---|---|
+| Frees | Files not opened for the number of days set in Windows | The files unused for longest |
+| When | On Windows' own schedule | As soon as free space drops below 10% of the disk or 20 GB, whichever is smaller, until free space is 1.5 times that limit |
+| Leaves alone | "Always keep" files, and any file not marked in sync | The same |
+
+- Trove registers each on-demand folder as a Windows cloud provider and sets [`AUTO_DEHYDRATION_ALLOWED`](https://learn.microsoft.com/windows/win32/api/cfapi/ns-cfapi-cf_sync_policies), which lets Windows itself free files. Trove should then have its own entry in the Storage Sense settings, next to OneDrive.
+- With that permission Windows may free any file marked **in sync** without asking. The engine therefore sets that mark only after the server has the content safely on disk, and never on a file with an issue or an edit still waiting. This mark is the safety rule for the whole feature.
+- Setup offers to open the Storage Sense settings page. Trove does not change Windows settings itself.
+- On macOS the system frees File Provider files by its own rules, and the engine asks it to when space is short.
+- A download that would leave too little space first frees older files. If nothing can be freed, it becomes a `disk_full` issue and everything else continues.
 
 **Skipping subfolders** works everywhere from Phase 2. Any subfolder can be unticked. It stays on the server and other devices, and is removed from this disk only after checking that everything in it has been uploaded.
 
@@ -147,9 +163,9 @@ Nextcloud normally keeps each user's files as ordinary files in `<data directory
 2. **Computers.** Quit the Nextcloud client and stop it from starting. In Trove, connect the same local folder to the new server folder. Files that match are recognised and not transferred again; files that differ are both kept, which also rescues anything Nextcloud never uploaded.
 3. **Check.** Each computer shows what it found: matched, only here, only on the server, and different.
 
-This does not work if Nextcloud's server-side encryption was turned on, or if it stores files in object storage. Those must be downloaded through Nextcloud first. Nextcloud's old versions, trash, shares, calendars and contacts do not move. Keep the Nextcloud backup until the week of unattended use has passed.
+This does not work if Nextcloud's server-side encryption was turned on, or if it stores files in object storage. Those must be downloaded through Nextcloud first. The person moving should not need to know which they have: before adopting a directory, Trove samples its files, and if they look encrypted by Nextcloud it stops and says so in plain words. Nextcloud's old versions, trash, shares, calendars and contacts do not move. Keep the Nextcloud backup until the week of unattended use has passed.
 
-## 9. Tests for Phase 2
+## 9. Tests for Phases 2 and 3
 
 | Test | Passes when |
 |---|---|
@@ -160,4 +176,6 @@ This does not work if Nextcloud's server-side encryption was turned on, or if it
 | Three Windows users take turns on one computer with a team folder, creating and moving in files | Each can open every file, and the server sees one device |
 | Windows password reset by an administrator; reboot; server address change; 60 days offline | Syncing resumes with no action beyond signing in to Windows |
 | Engine killed repeatedly | It returns by itself each time |
+| A Windows disk filled to the threshold by other programs | Space is freed without anyone acting, no file waiting to upload is touched, and freed files open normally |
+| Storage Sense run by hand with a short limit | Unopened Trove files become online only; "always keep" files do not |
 | Engine disabled | `device.silent` appears on time |

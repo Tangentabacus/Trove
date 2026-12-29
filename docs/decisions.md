@@ -35,7 +35,7 @@ Trove replaces a Nextcloud installation that needs constant attention.
 
 | Product | What works | In Trove |
 |---|---|---|
-| OneDrive | [Files On-Demand](https://support.microsoft.com/en-us/onedrive/save-disk-space-with-onedrive-files-on-demand-for-windows): everything is visible at once and downloads on use | The same on Windows and macOS, before the release candidate ([client.md §7](client.md#7-choosing-what-is-on-this-computer)) |
+| OneDrive | [Files On-Demand](https://support.microsoft.com/en-us/onedrive/save-disk-space-with-onedrive-files-on-demand-for-windows): everything is visible at once and downloads on use | The same on Windows and macOS, before the release candidate, with Storage Sense support as a requirement ([client.md §7](client.md#7-choosing-what-is-on-this-computer)) |
 | OneDrive | Desktop, Documents and Pictures [follow the person](https://learn.microsoft.com/sharepoint/redirect-known-folders) | The same on all of a person's computers by default, without moving the folders |
 | OneDrive | [Silent sign-in](https://learn.microsoft.com/sharepoint/ideal-state-configuration) from the Windows account. It fails when that account does | Pair once, no account behind it, and add a computer from another |
 | Synology Drive | Team folders are ordinary directories on the server | The same, and [unlike Synology](https://www.synology.com/dsm/7.4/software_spec/synology_drive) a mounted directory works too |
