@@ -113,12 +113,32 @@ The tray app offers Desktop, Documents and Pictures as checkboxes. **By default 
 
 | Where | Shows |
 |---|---|
-| Tray icon | Up to date, syncing, has issues, or stopped. "Has issues" still means syncing |
-| Tray window | Time of the last full sync, items waiting, and each issue in plain words with what to do |
+| Tray icon | A sign in the corner: a green check when everything is connected and in step, blue arrows while something moves, a yellow exclamation point when somebody is needed, and grey bars while paused. The button in the taskbar carries the same sign |
+| Window | The same sign with a sentence, the files that are moving and how far they are, and each problem with buttons that settle it |
+| Notification | A problem that needs somebody, once, with a button that opens the window at it |
+| Server's web page | The same signs at the bottom of the menu, and problems of all computers in the overview |
 | `list_devices`, `get_folder` | The same, for every device |
 | `device.issue` event | Each new issue |
 | `device.silent` event | A device not heard from for `silent_after_days` |
 | `get_status` | Silent devices and open issues |
+
+**One place decides.** The engine works out the state, the words and the buttons ([health.rs](../crates/client/src/health.rs)), and the icon, the window and the notifications only show them. So they cannot disagree. `trove-engine health` prints the same.
+
+**Yellow means that somebody is needed.** What passes by itself is not shown as a problem: a connection that is gone for less than 20 seconds, or a file that has been in use for less than 10 minutes. A problem never holds up other files.
+
+| Problem | Buttons |
+|---|---|
+| The server cannot be reached | Try again; Its address has changed, which accepts only the server with the same key |
+| This computer has no network | Open network settings; Try again |
+| The server does not accept this computer, or another one answers | Connect again |
+| A file was changed in two places | Keep this one, for either version; Keep both. The version that goes is in Deleted files on the server. Trove refuses while one of the two is still changing |
+| A name that cannot be used everywhere | Rename to the nearest name that can; Other name |
+| The folder is not where it was | Find it; Download it again; Stop syncing it |
+| No access any more | Stop syncing it |
+| A disk is full, here or on the server | Free up space, or Open the server |
+| In use for long, not readable, read only, links | Try again, Show in folder or Ignore, whichever can help |
+
+"Ignore" keeps quiet about one file's problem until the user asks to see it again. Conflicts are found by their name (`conflict copy`) beside the original, so they show on every computer, survive a restart, and are gone everywhere once settled anywhere.
 
 The engine calls `report_status` after each loop that did something, and at least hourly. "Up to date" appears only when nothing is waiting and there are no issues.
 

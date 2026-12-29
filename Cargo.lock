@@ -3175,6 +3175,7 @@ dependencies = [
  "tao",
  "tray-icon",
  "trove-client",
+ "windows",
  "windows-sys 0.61.2",
  "winresource",
  "wry",

@@ -16,6 +16,8 @@ pub struct Config {
     pub folders: Vec<Folder>,
     /// Pause until then, in ms since 1970. The largest number means until somebody resumes.
     pub paused_until: i64,
+    /// Files whose problem the user does not want to hear about, as [`crate::health::ignored`] names them.
+    pub ignored: std::collections::BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

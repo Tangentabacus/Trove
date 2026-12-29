@@ -71,20 +71,7 @@ fn ok(result: i32) -> io::Result<()> {
 
 /// Whether Windows programs can work with an item of this name. The file system itself would take more.
 pub fn storable(name: &str) -> bool {
-    if name.ends_with(['.', ' '])
-        || name.chars().any(|c| c < ' ' || r#"<>:"/\|?*"#.contains(c))
-        || name.encode_utf16().count() > 255
-    {
-        return false;
-    }
-    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-    let numbered = |p: &str| {
-        stem.strip_prefix(p)
-            .is_some_and(|n| matches!(n, "¹" | "²" | "³") || matches!(n.as_bytes(), [b'1'..=b'9']))
-    };
-    !(matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || numbered("COM")
-        || numbered("LPT"))
+    trove_core::name::windows_ok(name)
 }
 
 /// A path as the kernel takes it. A colon would open a stream inside another file.

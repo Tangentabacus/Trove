@@ -8,6 +8,7 @@ pub mod control;
 pub mod disk;
 pub mod engine;
 pub mod folder;
+pub mod health;
 pub mod net;
 pub mod pairing;
 pub mod store;

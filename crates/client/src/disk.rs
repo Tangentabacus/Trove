@@ -69,6 +69,10 @@ impl Disk {
         let q = lock(&self.queue);
         q.paths.len() + usize::from(q.now.is_some())
     }
+    /// The large file that is being read.
+    pub fn reading(&self) -> Option<String> {
+        lock(&self.queue).now.clone()
+    }
     pub fn stop(&self) {
         lock(&self.queue).stop = true;
         self.news.notify_all();

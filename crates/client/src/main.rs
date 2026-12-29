@@ -8,6 +8,8 @@ const HELP: &str = "trove-engine keeps folders of this computer in sync with a T
 
   run                        run in the background, which is what the system does at sign-in
   status                     show how it goes, as JSON
+  health                     the same in short: what is wrong, and what settles it
+  ask JSON                   do what a button of the window does, as `health` describes it
   pair LINK                  connect this computer to a server
   places                     what could be synced, and where
   add FOLDER_ID PATH         sync a folder of the server with a directory here
@@ -41,7 +43,14 @@ fn main() {
     system::console();
     let full = |p: &str| std::path::absolute(p).unwrap_or_else(|_| p.into());
     let ask = match a[..] {
-        ["status" | "resume" | "sync" | "disconnect" | "quit" | "places"] => json!({"do": a[0]}),
+        ["ask", what] => match serde_json::from_str(what) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("error: that is not JSON: {e}");
+                std::process::exit(1);
+            }
+        },
+        ["status" | "health" | "resume" | "sync" | "disconnect" | "quit" | "places"] => json!({"do": a[0]}),
         ["pair", link] => json!({"do": "pair", "link": link}),
         ["add", id, path] => json!({"do": "add_folder", "folder_id": id, "path": full(path)}),
         ["create", name, path] => json!({"do": "add_folder", "create": name, "path": full(path)}),

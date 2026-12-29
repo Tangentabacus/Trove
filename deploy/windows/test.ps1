@@ -159,6 +159,44 @@ if (@($odd).Count -ne 1) { throw 'Something else was reported too' }
 Start-Sleep 4
 Picture '8-in-step'
 
+Say 'Problems, and the buttons that settle them'
+function Health { try { Trove health | ConvertFrom-Json } catch { $null } }
+function Press($what) { Trove ask ($what | ConvertTo-Json -Depth 5 -Compress) | Out-Null }
+# How many notifications of Trove there are. Only the older PowerShell can ask Windows for that.
+function Notes {
+    [int](powershell.exe -NoProfile -Command "[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]; @([Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('Trove.App')).Count")
+}
+$h = Health
+if ($h.state -ne 'attention' -or $h.problem_count -ne 1) { throw "The name is not shown as a problem: $($h | ConvertTo-Json -Depth 9)" }
+Until 'there is a notification about it' 20 { (Notes) -eq 1 }
+Press $h.problems[0].actions[0].ask
+Until 'the file arrived under its new name' 60 { Test-Path "$files\aux_.txt" }
+Until 'nothing is wrong any more' 60 { (Health).state -eq 'ok' }
+Until 'the notification is gone' 20 { (Notes) -eq 0 }
+Picture '8-all-good'
+Set-Content "$files\plan.txt" 'first' -NoNewline
+Until 'a plan is on the server' 60 { (There 'Files/plan.txt') -match 'first' }
+Until 'it is in step' 60 { (Health).state -eq 'ok' }
+Trove pause | Out-Null
+wsl -u root -- sh -c "echo from the server > /root/trove/files/Files/plan.txt"
+Start-Sleep 2
+Set-Content "$files\plan.txt" 'from the laptop' -NoNewline
+Trove resume | Out-Null
+Until 'the conflict is shown' 60 { (Health).problems.versions }
+Until 'and Windows says so' 20 { (Notes) -eq 1 }
+Start-Sleep 3
+Picture '8-conflict'
+Press ((Health).problems[0].versions | Where-Object path -like '*conflict copy*').keep
+Until 'the conflict is settled' 60 { (Health).state -eq 'ok' }
+Until 'on the server too' 60 { (wsl -u root -- sh -c 'ls /root/trove/files/Files | grep -c plan').Trim() -eq '1' }
+Rename-Item $files 'Elsewhere'
+Trove sync | Out-Null
+Until 'the missing folder is noticed' 60 { (Health).problems.actions.view -contains 'locate' }
+$id = (Status).folders | Where-Object path -eq $files | ForEach-Object folder_id
+Press @{ do = 'locate'; folder_id = $id; path = "$env:USERPROFILE\Trove\Elsewhere" }
+$files = "$env:USERPROFILE\Trove\Elsewhere"
+Until 'it goes on where it is now' 60 { (Health).state -eq 'ok' }
+
 Say 'It comes back by itself'
 taskkill /F /IM Trove.exe | Out-Null
 taskkill /F /IM trove-engine.exe | Out-Null

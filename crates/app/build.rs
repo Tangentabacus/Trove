@@ -6,8 +6,11 @@ fn main() {
     let mut r = winresource::WindowsResource::new();
     r.set("ProductName", "Trove").set("FileDescription", "Trove");
     r.set_icon_with_id("icons/trove.ico", "1");
-    r.set_icon_with_id("icons/paused.ico", "2");
-    r.set_icon_with_id("icons/trouble.ico", "3");
+    // In the order of `SIGNS` in windows.rs.
+    for (i, name) in ["ok", "syncing", "attention", "paused"].iter().enumerate() {
+        r.set_icon_with_id(&format!("icons/{name}.ico"), &(2 + i).to_string());
+        r.set_icon_with_id(&format!("icons/{name}-sign.ico"), &(6 + i).to_string());
+    }
     r.set_manifest(
         r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
 <dependency><dependentAssembly><assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/></dependentAssembly></dependency>

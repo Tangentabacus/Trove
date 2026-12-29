@@ -51,6 +51,7 @@ Name: desktop; Description: "Put an icon on the desktop"; Flags: unchecked
 [Files]
 Source: "{#Programs}\Trove.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Programs}\trove-engine.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\icon.png"; DestDir: "{app}"; DestName: "trove.png"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Trove"; Filename: "{app}\Trove.exe"
@@ -62,6 +63,9 @@ Root: HKCU; Subkey: "Software\Classes\trove"; ValueType: string; ValueData: "Tro
 Root: HKCU; Subkey: "Software\Classes\trove"; ValueName: "URL Protocol"; ValueType: string; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\trove\shell\open\command"; ValueType: string; ValueData: """{app}\Trove.exe"" ""%1"""
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "Trove"; ValueType: string; ValueData: """{app}\Trove.exe"" --background"; Flags: uninsdeletevalue
+; The name and picture on Trove's notifications.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Trove.App"; ValueName: "DisplayName"; ValueType: string; ValueData: "Trove"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Trove.App"; ValueName: "IconUri"; ValueType: string; ValueData: "{app}\trove.png"
 
 [Run]
 Filename: "{app}\trove-engine.exe"; Parameters: "autostart on"; Flags: runhidden; StatusMsg: "Setting Trove up to start by itself..."
