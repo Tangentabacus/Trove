@@ -388,26 +388,31 @@ impl Engine {
         let _one = lock(&self.changing);
         let l = pairing::parse(link).map_err(|e| ("link", e))?;
         let judge = Judge::new(l.trust.clone());
-        let net = Net::new(self.rt.clone(), judge.clone(), vec![l.address.clone()], &l.secret);
         let old = lock(&self.shared.config).clone();
-        // Checks who answers before anything changes here.
+        let connect = |token: &str| Net::new(self.rt.clone(), judge.clone(), vec![l.address.clone()], token);
+        let name =
+            name.map(str::trim).filter(|n| !n.is_empty()).map_or_else(system::computer_name, String::from);
+        let body =
+            json!({"kind": "sync", "name": name, "platform": system::platform(), "app_version": VERSION});
+        // This is all that a one-time link is good for, so everything else is asked afterwards.
+        let d = connect(&l.secret).call("POST", "/api/v1/devices", &body).map_err(refused)?;
+        let (Some(id), Some(token)) = (d["device_id"].as_str(), d["token"].as_str()) else {
+            return Err((
+                "failed",
+                "The server's answer was lost on the way. Try again with a new link".into(),
+            ));
+        };
+        let net = connect(token);
         let me = net.call("GET", "/api/v1/self", &Value::Null).map_err(refused)?;
         let access = me["access"].as_array().cloned().unwrap_or_default();
         let known = |f: &Folder| access.iter().any(|a| a["folder_id"] == f.folder_id.as_str());
         let same = old.server.as_ref().is_some_and(|s| s.trust == judge.trust() && s.trust != Trust::Public)
             || old.folders.iter().any(known);
         if !same && !old.folders.is_empty() {
+            let _ = net.call("DELETE", &format!("/api/v1/devices/{id}"), &Value::Null);
             let why = "This link is for another server. Disconnect this computer from the old one first";
             return Err(("other_server", why.into()));
         }
-        let name =
-            name.map(str::trim).filter(|n| !n.is_empty()).map_or_else(system::computer_name, String::from);
-        let body =
-            json!({"kind": "sync", "name": name, "platform": system::platform(), "app_version": VERSION});
-        let d = net.call("POST", "/api/v1/devices", &body).map_err(refused)?;
-        let (Some(id), Some(token)) = (d["device_id"].as_str(), d["token"].as_str()) else {
-            return Err(("failed", "The server's answer was lost on the way. Try again".into()));
-        };
         let mut addresses = vec![l.address];
         if let (true, Some(s)) = (same, old.server) {
             addresses.extend(s.addresses.into_iter().filter(|a| *a != addresses[0]).collect::<Vec<_>>());

@@ -34,7 +34,9 @@ impl Computer {
     /// A computer that syncs the first folder with a directory.
     async fn new(w: &World, secret: &str) -> Computer {
         let c = Computer::bare(w);
-        let link = w.app().pairing_link(secret);
+        // A one-time link, as people copy it from the browser.
+        let v = w.admin.with(secret).post("/api/v1/handoff", json!({"kind": "sync"})).await;
+        let link = v["link"].as_str().unwrap();
         let link = link.replace("nas.test", "127.0.0.1").replace(":9443", &format!(":{}", w.addr.port()));
         c.ask(json!({"do": "pair", "link": link, "name": "Laptop"})).await;
         c.ask(json!({"do": "add_folder", "folder_id": w.folder, "path": c.at("")})).await;
@@ -231,6 +233,13 @@ async fn setting_up() {
     assert_eq!(place(json!({"do": "add_folder", "create": "X", "path": sub})).await, "place");
     assert_eq!(place(json!({"do": "add_folder", "create": "X", "path": "/"})).await, "place");
     assert_eq!(place(json!({"do": "pair", "link": "hello"})).await, "link");
+    // A link to another server does not take over the folders of this one, and leaves nothing there.
+    let other = World::new().await;
+    let link = other.app().pairing_link(&other.admin.token).replace("nas.test", "127.0.0.1");
+    assert_eq!(place(json!({"do": "pair", "link": link})).await, "other_server");
+    let left = other.admin.get("/api/v1/devices").await;
+    let sync = |d: &&Value| d["kind"] == "sync" && d["revoked_at"].is_null();
+    assert_eq!(left["items"].as_array().unwrap().iter().filter(sync).count(), 0, "{left}");
     // A new folder on the server, made from here.
     let docs = a.dir.0.join("Documents");
     fs::create_dir_all(&docs).unwrap();
