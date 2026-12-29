@@ -112,7 +112,7 @@ It is static HTML and JavaScript inside the server program, plus Trove's own has
 | Phase | Delivers | You can |
 |---|---|---|
 | 1 | The engine and the server: plain-file library, API, browser app, MCP, Docker image, Unraid template | Put it on a server, adopt an existing share, and use it from any browser |
-| 2 | Windows and macOS apps and the Linux client, together: personal and shared engines, subfolder choice, Desktop and Documents | Sync every computer |
+| 2 (Windows: [begun](client.md#10-what-is-there-so-far)) | Windows and macOS apps and the Linux client, together: personal and shared engines, subfolder choice, Desktop and Documents | Sync every computer |
 | 3 | On-demand files on Windows and macOS | See everything and download on use |
 | Candidate | Fault tests, then a week of unattended use on real machines | Replace Nextcloud |
 | 4 | On-demand files on Linux, automatic updates and refinements | |

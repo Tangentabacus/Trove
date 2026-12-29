@@ -1,0 +1,26 @@
+//! Everything on a computer that syncs, except the window (docs/client.md).
+//!
+//! `trove-engine` is this library with a command line. The window and other programs talk to it through
+//! [`control`].
+
+pub mod config;
+pub mod control;
+pub mod disk;
+pub mod engine;
+pub mod folder;
+pub mod net;
+pub mod pairing;
+pub mod store;
+pub mod system;
+pub mod transfer;
+pub mod trust;
+pub mod watch;
+
+pub use trove_engine::{Error, Result};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Locks, also after a panic elsewhere: everything behind these locks is valid at any time.
+pub fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}

@@ -1,0 +1,166 @@
+//! The real disk behind the engine on Windows: junctions, names, open files, times and attributes.
+#![cfg(windows)]
+
+use std::{
+    fs,
+    io::ErrorKind,
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    path::PathBuf,
+    process::Command,
+};
+use trove_core::hash::Content;
+use trove_engine::{
+    fs::{FileKind, Fs},
+    realfs::RealFs,
+};
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new(name: &str) -> Temp {
+        let p = std::env::temp_dir().join(format!("trove-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        Temp(p)
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn never_leaves_the_folder() {
+    let (t, out) = (Temp::new("links"), Temp::new("outside"));
+    fs::write(out.0.join("secret"), "x").unwrap();
+    let made = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(t.0.join("dir")).arg(&out.0).output();
+    assert!(made.unwrap().status.success());
+    let d = RealFs::open(&t.0).unwrap();
+    assert_eq!(d.stat("dir").unwrap().unwrap().kind, FileKind::Other);
+    assert_eq!(d.list("").unwrap()[0].meta.as_ref().unwrap().kind, FileKind::Other);
+    // Windows makes such links itself, hidden, and those are left out.
+    let hide =
+        |how: [&str; 2]| Command::new("attrib").args(how).arg(t.0.join("dir")).arg("/L").status().unwrap();
+    assert!(hide(["+h", "+s"]).success());
+    assert!(d.list("").unwrap().is_empty());
+    assert!(hide(["-h", "-s"]).success());
+    assert!(d.stat("dir/secret").unwrap().is_none());
+    assert!(d.read("dir/secret").is_err());
+    assert!(d.list("dir").is_err());
+    assert!(d.mkdir("dir/new").is_err());
+    assert!(d.open_write("dir/new").is_err());
+    fs::write(t.0.join("a"), "a").unwrap();
+    assert!(d.rename("a", "dir/a").is_err());
+    assert!(d.rename("a", "../a").is_err());
+    assert!(d.read("../secret").is_err());
+    assert_eq!(fs::read_dir(&out.0).unwrap().count(), 1);
+    // A stream inside a file is not a file.
+    fs::write(format!("{}:hidden", t.0.join("a").display()), "x").unwrap();
+    assert!(d.stat("a:hidden").unwrap().is_none());
+    assert_eq!(d.names("").unwrap().len(), 2);
+}
+
+#[test]
+fn files_keep_their_identity_and_nothing_is_replaced() {
+    let t = Temp::new("files");
+    let d = RealFs::open(&t.0).unwrap();
+    d.mkdir("sub").unwrap();
+    assert_eq!(d.mkdir("sub").unwrap_err().kind(), ErrorKind::AlreadyExists);
+    fs::write(t.0.join("a"), "one").unwrap();
+    fs::write(t.0.join("b"), "two").unwrap();
+    assert_eq!(d.rename("a", "b").unwrap_err().kind(), ErrorKind::AlreadyExists);
+    let before = d.stat("a").unwrap().unwrap().stat;
+    assert!(before.has_identity() && before.change_ns != 0);
+    d.rename("a", "sub/a").unwrap();
+    let after = d.stat("sub/a").unwrap().unwrap().stat;
+    assert_eq!((before.size, before.mtime_ns, &before.file_id), (after.size, after.mtime_ns, &after.file_id));
+    assert_eq!(d.read("sub/a").unwrap(), Content::of(b"one"));
+    assert!(d.stat("nothing").unwrap().is_none() && d.stat("nothing/at/all").unwrap().is_none());
+    assert!(d.stat("b/below a file").unwrap().is_none());
+
+    // What a listing says is what the file itself says.
+    d.copy("sub/a", "c").unwrap();
+    d.prepare("c", 1_500_000_000_123, "", None).unwrap();
+    for l in d.list("").unwrap() {
+        let (n, m) = (l.name.unwrap(), l.meta.unwrap());
+        let own = d.stat(&n).unwrap().unwrap();
+        assert_eq!(m.kind, own.kind, "{n}");
+        if m.kind == FileKind::File {
+            assert_eq!(m.stat, own.stat, "{n}");
+        }
+    }
+    assert_eq!(d.stat("c").unwrap().unwrap().stat.mtime_ns, 1_500_000_000_123_000_000);
+
+    // The case of a name can change, and a directory with contents stays.
+    d.rename("c", "C").unwrap();
+    assert!(d.names("").unwrap().contains(&"C".to_string()));
+    assert!(d.rmdir("sub").is_err());
+    d.remove("sub/a").unwrap();
+    d.rmdir("sub").unwrap();
+    assert!(d.free_bytes().unwrap().0 > 0);
+}
+
+#[test]
+fn a_replacement_takes_over_attributes_and_read_only_files_can_go() {
+    let t = Temp::new("attributes");
+    let d = RealFs::open(&t.0).unwrap();
+    fs::write(t.0.join("old"), "1").unwrap();
+    let mut p = fs::metadata(t.0.join("old")).unwrap().permissions();
+    p.set_readonly(true);
+    fs::set_permissions(t.0.join("old"), p).unwrap();
+    fs::write(t.0.join("new"), "2").unwrap();
+    d.prepare("new", 0, "", Some("old")).unwrap();
+    // It may be prepared again after something failed.
+    d.prepare("new", 1000, "", Some("old")).unwrap();
+    let m = fs::metadata(t.0.join("new")).unwrap();
+    assert!(m.permissions().readonly());
+    assert_eq!(m.creation_time(), fs::metadata(t.0.join("old")).unwrap().creation_time());
+    assert_eq!(d.stat("new").unwrap().unwrap().stat.mtime_ns, 1_000_000_000);
+    d.rename("old", "older").unwrap();
+    d.remove("older").unwrap();
+    d.remove("new").unwrap();
+    assert!(d.names("").unwrap().is_empty());
+}
+
+#[test]
+fn open_files_are_read_but_not_taken_away() {
+    let t = Temp::new("open");
+    let d = RealFs::open(&t.0).unwrap();
+    d.mkdir("dir").unwrap();
+    fs::write(t.0.join("dir/doc"), "text").unwrap();
+    // As an editor does: others may read, and nothing else.
+    let held = fs::OpenOptions::new().read(true).write(true).share_mode(1).open(t.0.join("dir/doc")).unwrap();
+    assert_eq!(d.read("dir/doc").unwrap(), Content::of(b"text"));
+    assert!(d.stat("dir/doc").unwrap().is_some());
+    assert!(d.rename("dir/doc", "dir/moved").is_err());
+    assert!(d.remove("dir/doc").is_err());
+    assert_eq!(d.rename("dir", "elsewhere").unwrap_err().kind(), ErrorKind::ResourceBusy);
+    drop(held);
+    // Nobody else may even read it.
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(t.0.join("dir/doc")).unwrap();
+    assert!(d.read("dir/doc").is_err());
+    assert!(d.stat("dir/doc").unwrap().is_some());
+    drop(held);
+    d.rename("dir", "elsewhere").unwrap();
+}
+
+#[test]
+fn names_that_windows_cannot_use_are_refused() {
+    let t = Temp::new("names");
+    let d = RealFs::open(&t.0).unwrap();
+    fs::write(t.0.join("a"), "a").unwrap();
+    for bad in ["con", "a.", "b ", "x:y", "what?", "a*"] {
+        assert_eq!(d.mkdir(bad).unwrap_err().kind(), ErrorKind::InvalidFilename, "{bad}");
+        assert_eq!(d.rename("a", bad).unwrap_err().kind(), ErrorKind::InvalidFilename, "{bad}");
+    }
+    // Longer than the 260 characters that old programs can handle.
+    let mut path = String::from("deep");
+    d.mkdir(&path).unwrap();
+    for _ in 0..12 {
+        path += &format!("/{}", "ü".repeat(40));
+        d.mkdir(&path).unwrap();
+    }
+    d.rename("a", &format!("{path}/a")).unwrap();
+    assert_eq!(d.names(&path).unwrap(), ["a"]);
+    d.remove(&format!("{path}/a")).unwrap();
+}

@@ -5,6 +5,7 @@ use crate::{
     fs::{FileKind, Fs, Meta, Stat, join},
     state::{Base, Parent, State},
 };
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map::Entry},
     io,
@@ -84,7 +85,7 @@ pub struct Modified {
 }
 
 /// Where an item was seen, for recording and for checks before touching it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Seen {
     pub path: String,
     pub stat: Stat,
@@ -368,6 +369,9 @@ impl<F: Fs, S: State> Scan<'_, F, S> {
                         Ok(m) if m.kind == FileKind::Other => {
                             Some(("link_skipped", "Links and special files are not synced".into()))
                         }
+                        Ok(m) if m.kind == FileKind::Away => {
+                            Some(("cloud_only", "Another sync program keeps this file online only".into()))
+                        }
                         Ok(m) if m.stat.size > MAX_FILE_SIZE && m.kind == FileKind::File => {
                             Some(("too_large", "The file is larger than 2 TiB".into()))
                         }
@@ -553,24 +557,31 @@ impl<F: Fs, S: State> Scan<'_, F, S> {
         };
         let start = Instant::now();
         let next = AtomicUsize::new(0);
-        let results: Vec<Mutex<Option<io::Result<Content>>>> =
-            list.iter().map(|_| Mutex::new(None)).collect();
+        // How the file looked, and what was in it unless it turned out to be unchanged.
+        type Read = io::Result<(Stat, Option<Content>)>;
+        let results: Vec<Mutex<Option<Read>>> = list.iter().map(|_| Mutex::new(None)).collect();
+        let read = |f: &ToRead| {
+            // Windows lists sizes and times that can be out of date. Asking the file itself is certain.
+            let now = fs.stat(&f.path)?.ok_or(io::ErrorKind::NotFound)?.stat;
+            if !opt.verify && f.known.as_ref().is_some_and(|b| b.stat.unchanged(&now)) {
+                return Ok((now, None));
+            }
+            if !quiet(&now) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let c = fs.read(&f.path)?;
+            match fs.stat(&f.path)? {
+                Some(m) if m.stat.same_times(&now) && c.size == now.size => Ok((now, Some(c))),
+                _ => Err(io::ErrorKind::WouldBlock.into()),
+            }
+        };
         let work = || {
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 if i >= list.len() || (i > 0 && start.elapsed() > opt.budget) {
                     return;
                 }
-                let f = &list[i];
-                let r = if !quiet(&f.stat) {
-                    Err(io::ErrorKind::WouldBlock.into())
-                } else {
-                    fs.read(&f.path).and_then(|c| match fs.stat(&f.path)? {
-                        Some(m) if m.stat.same_times(&f.stat) && c.size == f.stat.size => Ok(c),
-                        _ => Err(io::ErrorKind::WouldBlock.into()),
-                    })
-                };
-                *results[i].lock().expect("not poisoned") = Some(r);
+                *results[i].lock().expect("not poisoned") = Some(read(&list[i]));
             }
         };
         let workers = fs.readers().min(list.len()).max(1);
@@ -580,13 +591,21 @@ impl<F: Fs, S: State> Scan<'_, F, S> {
             std::thread::scope(|s| (0..workers).for_each(|_| drop(s.spawn(work))));
         }
         let mut complete = true;
-        for (f, r) in list.into_iter().zip(results) {
+        for (mut f, r) in list.into_iter().zip(results) {
             match r.into_inner().expect("not poisoned") {
                 None => {
                     complete = false;
                     self.again(&f.parent);
                 }
-                Some(Ok(c)) => self.have_content(f, c)?,
+                Some(Ok((stat, c))) => {
+                    if let Some(s) = f.known.as_ref().and_then(|b| self.out.seen.get_mut(&b.id)) {
+                        s.stat = stat.clone();
+                    }
+                    f.stat = stat;
+                    if let Some(c) = c {
+                        self.have_content(f, c)?;
+                    }
+                }
                 Some(Err(e)) => {
                     self.again(&f.parent);
                     match e.kind() {
