@@ -1,0 +1,20 @@
+# For Linux without Docker. Put the program at /usr/local/bin/trove-server and this file at
+# /etc/systemd/system/trove.service, then run: systemctl enable --now trove
+# The setup code is in the log: journalctl -u trove
+[Unit]
+Description=Trove file sync server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/trove-server
+Environment=TROVE_DATA=/var/lib/trove
+DynamicUser=yes
+StateDirectory=trove
+Restart=on-failure
+TimeoutStopSec=60
+LimitNOFILE=65536
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

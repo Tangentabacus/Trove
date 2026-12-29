@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>trove</Name>
+  <Repository>ghcr.io/tangentabacus/trove:latest</Repository>
+  <Registry>https://ghcr.io/tangentabacus/trove</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Project>https://github.com/Tangentabacus/Trove</Project>
+  <Support>https://github.com/Tangentabacus/Trove/issues</Support>
+  <Overview>Keeps folders of ordinary files in step between your computers, and opens them in any browser. The files stay ordinary files in a share, so Plex, SMB and backups can use them too. After installing, open the web page and follow the short setup. It asks for a code that is in this container's log.</Overview>
+  <Category>Cloud: Backup: Productivity: Status:Beta</Category>
+  <WebUI>https://[IP]:[PORT:8443]/</WebUI>
+  <Icon>https://raw.githubusercontent.com/Tangentabacus/Trove/main/deploy/icon.png</Icon>
+  <ExtraParams>--user 99:100 --stop-timeout 60 --restart unless-stopped</ExtraParams>
+  <Config Name="Web page and syncing" Target="8443" Default="8443" Mode="tcp" Description="The port for browsers and computers." Type="Port" Display="always" Required="true" Mask="false">8443</Config>
+  <Config Name="Trove's own data" Target="/data" Default="/mnt/user/appdata/trove" Mode="rw" Description="The database and certificate. Keep this on an SSD pool. If the appdata share is not an exclusive share, the direct path of the pool, such as /mnt/cache/appdata/trove, is faster." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/trove</Config>
+  <Config Name="Files" Target="/data/files" Default="/mnt/user/trove" Mode="rw" Description="Where synced folders are kept, as ordinary files. Each folder is a directory in this share. To sync a share that you already have, add another path with the container path /data/files/NAME." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/trove</Config>
+</Container>

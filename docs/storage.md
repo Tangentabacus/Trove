@@ -74,7 +74,7 @@ When a device replaces or deletes a file, the server moves the old one into `ver
 
 When something else on the server overwrites or deletes a file directly, the old content is gone from the server before Trove sees it. The index records the change as `lost_at`, and any device holding a copy from before it moves that copy to its own `.trove/kept/` for the same period, instead of discarding it ([protocol.md §7.4](protocol.md#74-apply)). A snapshot feature of the server's file system is the full answer for people who edit heavily there.
 
-**Space comes first.** If free space falls below `min_free_bytes` (default 10 GiB, or 5% of a disk under 200 GiB), the oldest versions are purged early, which logs `file.purged` with cause `space`. If that is not enough, the server logs `server.disk_low` and refuses new uploads to that disk with `disk_full`. Everything else keeps working.
+**Space comes first.** If free space falls below `min_free_bytes` (default 10 GB, or 5% of a disk under 200 GB), the oldest versions are purged early, which logs `file.purged` with cause `space`. If that is not enough, the server logs `server.disk_low` and refuses new uploads to that disk with `disk_full`. Everything else keeps working.
 
 The `entry` row of a deleted file stays forever as a tombstone, so a device returning after a year deletes its copy instead of bringing the file back.
 
@@ -109,3 +109,15 @@ Measured in Phase 1 on an ordinary home server from the last ten years. How Trov
 | 100,000 files of 20 KiB to a hard disk | Under 10 minutes |
 | Opening a directory of 10,000 files in the browser | Under 1 second |
 | Hourly comparison of a library of one million files | Under 5 minutes, without slowing transfers |
+
+Measured on 2026-12-29 on a rented 4-core virtual machine, with the client on the same machine, so without a network and with a fast disk:
+
+| Case | 4 cores | 1 core, 512 MB |
+|---|---|---|
+| One large file, up and down | 714 and 1,035 MB/s | 542 and 781 MB/s |
+| 100,000 files of 20 KiB | | 39 seconds |
+| Directory of 10,000 files in Chromium | First rows after 0.13 s, all after 1 s | |
+| Comparing 400,000 files | 10 seconds | 19 seconds |
+| Most memory used, with 400,000 files | 243 MB | 141 MB |
+
+Not measured yet: hard disks, 10 gigabit networks, machines with many cores, and a million files.

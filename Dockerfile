@@ -1,0 +1,28 @@
+# The Trove server: one static program and nothing else.
+# Builds for amd64 and arm64 on any machine, because the compiler runs natively and cross-compiles.
+FROM --platform=$BUILDPLATFORM rust:1-slim-trixie AS build
+RUN apt-get update && apt-get install -y --no-install-recommends python3-pip \
+ && pip install --break-system-packages --no-cache-dir ziglang==0.15.2 cargo-zigbuild==0.25.1
+WORKDIR /src
+COPY . .
+ARG TARGETARCH
+RUN case "$TARGETARCH" in \
+      amd64) t=x86_64-unknown-linux-musl ;; \
+      arm64) t=aarch64-unknown-linux-musl ;; \
+      *) echo "There is no image for $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+ && rustup target add "$t" wasm32-unknown-unknown \
+ && cargo zigbuild --release --locked -p trove-server --target "$t" \
+ && install -D "target/$t/release/trove-server" /out/trove-server
+
+FROM scratch
+COPY --from=build /out/trove-server /trove-server
+LABEL org.opencontainers.image.title="Trove" \
+      org.opencontainers.image.description="Keeps folders of ordinary files in step between computers" \
+      org.opencontainers.image.source="https://github.com/Tangentabacus/Trove"
+ENV TROVE_DATA=/data
+VOLUME /data
+EXPOSE 8443
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=60s --timeout=10s --start-period=30s CMD ["/trove-server", "healthcheck"]
+ENTRYPOINT ["/trove-server"]

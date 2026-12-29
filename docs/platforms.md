@@ -29,7 +29,7 @@ The same server runs on a reused office PC from 2004 and on a 64-core workstatio
 |---|---|
 | Processor | One hashing worker per core, leaving one free where there are several. Fast instructions such as AVX-512, NEON and AES are detected and used at run time. Without AES hardware, ChaCha20 encryption is preferred |
 | Memory | Buffers and caches take a fixed share of what is available, including a container's limit, and shrink under pressure |
-| Disk | Each disk is measured as it is used. A hard disk gets one or two readers, because more make it slower. A fast SSD gets as many as keep raising throughput |
+| Disk | The system says whether a disk spins. A hard disk gets one reader, because more make it slower. An SSD gets one per hashing worker. Where the system cannot tell, two |
 | Load | Transfers and browsing come before background work. Scanning and verification slow down when anything else is waiting |
 
 Builds are for `linux/amd64` and `linux/arm64` images, and native programs for Linux (x86-64, ARM64, 32-bit x86), Windows and macOS. All use the lowest common instruction set of their kind and nothing newer without checking. The 32-bit build has no Docker image, and needs an operating system that still supports the machine.
