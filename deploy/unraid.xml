@@ -7,12 +7,17 @@
   <Privileged>false</Privileged>
   <Project>https://github.com/Tangentabacus/Trove</Project>
   <Support>https://github.com/Tangentabacus/Trove/issues</Support>
-  <Overview>Keeps folders of ordinary files in step between your computers, and opens them in any browser. The files stay ordinary files in a share, so Plex, SMB and backups can use them too. After installing, open the web page and follow the short setup. It asks for a code that is in this container's log.</Overview>
+  <Overview>Keeps folders in step between your computers, and opens them in any browser. Your files stay ordinary files in a share, so media servers, network shares and backups can use them too.&#xD;
+&#xD;
+You can leave every setting below as it is. After installing, click the Trove icon and choose Logs to get your setup code, then WebUI to open the short setup. The browser warns about the certificate the first time, because the server made it itself.</Overview>
   <Category>Cloud: Backup: Productivity: Status:Beta</Category>
+  <ExtraSearchTerms>sync file sharing cloud drive nextcloud dropbox onedrive syncthing alternative</ExtraSearchTerms>
   <WebUI>https://[IP]:[PORT:8443]/</WebUI>
   <Icon>https://raw.githubusercontent.com/Tangentabacus/Trove/main/deploy/icon.png</Icon>
   <ExtraParams>--user 99:100 --stop-timeout 60 --restart unless-stopped</ExtraParams>
-  <Config Name="Web page and syncing" Target="8443" Default="8443" Mode="tcp" Description="The port for browsers and computers." Type="Port" Display="always" Required="true" Mask="false">8443</Config>
-  <Config Name="Trove's own data" Target="/data" Default="/mnt/user/appdata/trove" Mode="rw" Description="The database and certificate. Keep this on an SSD pool. If the appdata share is not an exclusive share, the direct path of the pool, such as /mnt/cache/appdata/trove, is faster." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/trove</Config>
-  <Config Name="Files" Target="/data/files" Default="/mnt/user/trove" Mode="rw" Description="Where synced folders are kept, as ordinary files. Each folder is a directory in this share. To sync a share that you already have, add another path with the container path /data/files/NAME." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/trove</Config>
+  <Config Name="Port" Target="8443" Default="8443" Mode="tcp" Description="For browsers and computers. Change it only if another container already uses 8443." Type="Port" Display="always" Required="true" Mask="false">8443</Config>
+  <Config Name="Files" Target="/data/files" Default="/mnt/user/trove" Mode="rw" Description="Where new synced folders are kept, as ordinary files. A share called trove is made if there is none." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/trove</Config>
+  <Config Name="A share you already have (optional)" Target="/data/files/Media" Default="" Mode="rw" Description="For example /mnt/user/media. Trove then offers it as a folder called Media, and nothing in it is copied or moved. For another name, edit the end of the container path. For more shares, add more paths like this one. Leave empty if you do not need it." Type="Path" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Trove's own data" Target="/data" Default="/mnt/user/appdata/trove" Mode="rw" Description="The database and the certificate. Works best when the appdata share is on an SSD pool." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/trove</Config>
+  <Config Name="Behind a reverse proxy" Target="TROVE_PLAIN_HTTP" Default="false|true" Mode="" Description="Set to true only if a reverse proxy in front of Trove provides https. Trove then speaks plain http to it." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
 </Container>

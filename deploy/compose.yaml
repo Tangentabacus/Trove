@@ -1,0 +1,22 @@
+# Trove on any machine with Docker, and on NAS systems that take a compose file.
+#
+#   docker compose up -d        start it
+#   docker compose logs         shows the address to open and your setup code
+#
+# Everything else is asked in the browser.
+name: trove
+services:
+  trove:
+    image: ghcr.io/tangentabacus/trove:latest
+    container_name: trove
+    restart: unless-stopped
+    stop_grace_period: 60s
+    ports:
+      - "8443:8443"
+    volumes:
+      # Trove's own data and your files, next to this file. Synced folders are in trove/files.
+      - ./trove:/data
+      # To sync a directory you already have, add it here. Nothing in it is copied or moved.
+      # - /path/to/media:/data/files/Media
+    # New files belong to root unless you name a user here. That user must be able to write to ./trove.
+    # user: "1000:1000"
