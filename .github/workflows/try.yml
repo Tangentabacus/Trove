@@ -10,64 +10,45 @@ concurrency:
 jobs:
   cloud:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        how: ["view", "wait notify view", "view notify view", "wait wait wait view", "wait assoc view", "wait notify wait view", "view wait wait wait view", "wait open notify pic"]
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked -p trove-engine -p trove-client --no-fail-fast -- --nocapture
-  programs:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
         with:
-          key: x86_64
-      - run: deploy/build.sh x86_64
-      - uses: actions/upload-artifact@v7
-        with:
-          name: trove-server-linux-x86_64
-          path: dist/
-  installer:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-      - run: deploy\windows\build.ps1
-      - uses: actions/upload-artifact@v7
-        with:
-          name: trove-setup
-          path: dist/
-  install:
-    needs: [programs, installer]
-    runs-on: windows-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: trove-setup
-          path: got
-      - uses: actions/download-artifact@v8
-        with:
-          name: trove-server-linux-x86_64
-          path: got
-      - run: wsl --install -d Ubuntu --no-launch
-      - run: deploy\windows\test.ps1 -Setup (Get-Item got\Trove-Setup*).FullName -Server (Get-Item got\trove-server*).FullName
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: pictures
-          path: pictures/
-      - name: Show pictures in the log
-        if: always()
-        shell: pwsh
+          shared-key: v0-rust-cloud
+      - run: cargo test --locked -p trove-client --test cloud --no-run
+      - shell: pwsh
         run: |
-          Add-Type -AssemblyName System.Drawing
-          foreach ($n in 'on-demand', 'failed') {
-            $p = "pictures\$n.png"
-            if (Test-Path $p) {
-              $i = [Drawing.Image]::FromFile((Resolve-Path $p))
-              $i.Save("$env:TEMP\$n.jpg", [Drawing.Imaging.ImageFormat]::Jpeg)
-              $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:TEMP\$n.jpg"))
-              for ($at = 0; $at -lt $b.Length; $at += 4000) { Write-Host "PIC $n $($b.Substring($at, [math]::Min(4000, $b.Length - $at)))" }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $t = Start-Process cargo -PassThru -ArgumentList 'test --locked -p trove-client --test cloud -- --ignored --nocapture'
+          for ($n = 0; $n -lt 60 -and -not (Test-Path "$env:TEMP\probe.txt"); $n++) { Start-Sleep 1 }
+          $dir = Get-Content "$env:TEMP\probe.txt"
+          $sh = New-Object -ComObject Shell.Application
+          Add-Type @'
+          using System; using System.Runtime.InteropServices;
+          public static class N {
+            [DllImport("shell32", CharSet=CharSet.Unicode)] public static extern void SHChangeNotify(int e, uint f, string a, string b);
+          }
+          '@
+          function Pic($n) {
+            $i = New-Object Drawing.Bitmap 800, 420
+            [Drawing.Graphics]::FromImage($i).CopyFromScreen(([Drawing.Point]::new(120, 60)), [Drawing.Point]::Empty, ([Drawing.Size]::new(800, 420)))
+            $i.Save("$env:TEMP\$n.jpg", [Drawing.Imaging.ImageFormat]::Jpeg)
+            $x = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:TEMP\$n.jpg"))
+            for ($at = 0; $at -lt $x.Length; $at += 4000) { Write-Host "PIC $n $($x.Substring($at, [math]::Min(4000, $x.Length - $at)))" }
+          }
+          $n = 0
+          foreach ($step in '${{ matrix.how }}'.Split(' ')) {
+            $n++
+            switch ($step) {
+              wait { Start-Sleep 15 }
+              notify { [N]::SHChangeNotify(0x1000, 0x1005, $dir, $null); [N]::SHChangeNotify(0x2000, 0x1005, $dir, $null); Start-Sleep 1 }
+              assoc { [N]::SHChangeNotify(0x8000000, 0x1000, $null, $null); Start-Sleep 2 }
+              open { Start-Process explorer.exe "`"$dir`""; Start-Sleep 6; Pic "$n" }
+              pic { Start-Sleep 3; Pic "$n" }
+              view { Start-Process explorer.exe "`"$dir`""; Start-Sleep 6; Pic "$n"; $sh.Windows() | ForEach-Object { $_.Quit() }; Start-Sleep 1 }
             }
           }
