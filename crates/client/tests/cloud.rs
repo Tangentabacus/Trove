@@ -279,5 +279,5 @@ fn probe() {
     attrib(&["+P"], &at.dir.join("file 1.txt"));
     real.fill("file 1.txt").unwrap();
     fs::write(std::env::temp_dir().join("probe.txt"), at.dir.display().to_string()).unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(150));
+    std::thread::sleep(std::time::Duration::from_secs(220));
 }
