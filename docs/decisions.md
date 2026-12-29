@@ -1,0 +1,119 @@
+# Design decisions
+
+Each entry gives the choice, the reason, and the priority it serves. **Departs** marks a difference from the original brief.
+
+## Open questions
+
+Each has a working default, already written into the spec. Silence means the default stands.
+
+| # | Question | Default |
+|---|---|---|
+| Q2 | Should rolling a key also cut off its devices? See [D11](#d11-rolling-keeps-devices). | No, but one flag does it |
+| Q3 | How long are deleted files and old versions kept? | 30 days, one setting for both |
+| Q4 | Must large libraries work on computers with small disks before Phase 3? See [D19](#d19-selective-sync-is-per-folder). | No; split the library into several folders until then |
+
+## Sync and storage
+
+### D1. Fixed 4 MiB chunks
+The brief allowed 1–4 MB. Fixed-size chunks need no chunking parameters, hash in parallel, and turn a byte offset into a chunk index by division, which Phase 3 hydration needs. The cost is that inserting bytes near the start of a file re-uploads the rest of it. That is rare for large files, which are mostly media, archives and disk images. *Simple, fast.*
+
+### D2. Entries have IDs and parents, not paths
+**Departs** from "path → chunk list". An entry stores its parent and its name, and paths are computed. Renaming a directory of 100,000 files is then one change instead of 100,000. *Fast, simple.*
+
+### D3. The change feed returns state, not history
+A device asks for "entries whose `rev` is above my cursor" and gets each entry's current state once. First sync, catch-up and recovery are all the same request, and applying a page twice does nothing. The full history still exists in the `change` table and the event log. *Simple, durable.*
+
+### D4. The server resolves every conflict
+Commits are serialised by SQLite's single writer, so the server sees one order. It resolves a conflict inside the commit and the result reaches everyone as ordinary changes. Clients contain no conflict policy. *Simple, durable.*
+
+### D5. "Last writer" means the later modification time
+When two contents compete, the later `mtime` wins, capped at the server's clock. The alternative, "last to reach the server", would let a laptop that was offline for a month replace newer work with older. A wrong clock can pick the wrong winner, but the loser is still kept as a conflict copy, so nothing is lost. *Durable.*
+
+### D6. An edit beats a delete
+A delete is honoured only if the deleting device had seen the current content. Otherwise the file stays. Directories can be deleted only when empty, so a file someone else just added is never swept away. *Durable.*
+
+### D7. No resume tokens
+**Departs** from "ranged requests with resume tokens". Chunks are named by their hash, so "which of these do you not have?" is the resume mechanism for uploads, and the list of chunks already on disk is the one for downloads. Ranged reads are kept for partial chunks. *Simple.*
+
+### D8. Presence checks never reveal other people's data
+Chunks are deduplicated on disk across all folders. A device is told "I already have that chunk" only if its key can already read it or uploaded it recently. Otherwise it uploads the chunk again and the server stores nothing new. Without this rule, knowing a file's hash would be enough to discover it or fetch it. *Secure*, at the cost of some upload traffic.
+
+### D9. One database, plus a nightly snapshot
+**Refines** "backup = copy one data directory". Copying a live SQLite database can produce a corrupt copy ([SQLite: How To Corrupt](https://sqlite.org/howtocorrupt.html)). The server therefore writes a consistent snapshot inside the data directory every night, so copying the directory always captures a good one. The event log lives in the same database, because invariant 4 needs one transaction. *Simple, durable.*
+
+## Identity and security
+
+### D10. Admin does not mean "can read files"
+The `admin` scope manages keys, devices, folders and settings. Reading or changing files needs a role on the folder. An admin can grant itself one, and that is logged. An AI agent holding an admin key therefore does not see file contents by accident. *Secure.*
+
+### D11. Rolling keeps devices
+Rolling replaces a key's secret. Its devices hold their own tokens and keep syncing, so routine rolling costs nothing. If the key leaked, `revoke_devices: true` cuts all of them off as well, because an attacker may have registered one. The roll response lists the devices so an unfamiliar one stands out. *Simple, secure.*
+
+### D12. Device tokens carry no scopes by default
+A laptop paired with an admin key can sync files and cannot administer the server. Only a dashboard login gets the key's scopes, and it expires. *Secure.*
+
+### D13. First-run setup needs a code
+**Adds** to the brief. Until the first key exists, anyone on the network could claim a new server. The wizard asks for a code printed in the container log, or set in advance in the `docker run` line. *Secure.*
+
+### D14. A few endpoints are public
+**Departs** from "every endpoint authenticated". Health, setup, the OpenAPI document, `/ai-guide` and the dashboard's static files need no credential. They contain nothing specific to the server beyond its version and whether setup is done. *Simple.*
+
+## AI integration
+
+### D15. MCP endpoint
+**Adds** to the brief; approved by the owner on 2026-12-29. The brief wants Hermes and Open WebUI to get tools "for free" from a manifest. In practice:
+
+- Open WebUI imports an OpenAPI document directly, and [its docs](https://docs.openwebui.com/features/extensibility/mcp.md) prefer that route. Trove already serves one.
+- Hermes connects to outside tools over MCP ([config reference](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/reference/mcp-config-reference.md)). Its documentation describes no way to read a plain JSON manifest.
+
+So the manifest uses the shape of an MCP tool list, and `POST /mcp` serves it and dispatches calls to the REST handlers. It adds a route and no capability. *Simple* for the user.
+
+### D16. Danger levels are advice, and scopes are the lock
+The server labels operations and does not ask for confirmation. Approval happens in the agent, so it is only as good as the agent's settings. For Hermes that means:
+
+- An MCP server defaults to `trust: full`, which asks for nothing. `trust: untrusted` prompts for every tool not marked read-only.
+- Its general approval modes cover shell commands, not MCP tools ([security docs](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/security.md)).
+- An [open report](https://github.com/NousResearch/hermes-agent/issues/161356) says its tool include/exclude lists are not enforced for remote servers.
+
+Give an agent an `audit.read` key first, and an `admin` key only once its approval prompts have been seen working. *Secure.*
+
+## Clients
+
+### D17. A headless engine and a tray app
+**Refines** "one tiny tray client". Tauri uses the operating system's webview. Current Windows and macOS include one, while Linux needs WebKitGTK installed, which conflicts with "no dependencies beyond libc". More importantly, syncing must not depend on a window or a signed-in user. The engine is therefore a separate binary that needs only libc, and the tray app is a shell around it. It is still one installer. The 100 MB memory limit is measured with the tray's window closed. *Simple, durable.*
+
+### D18. On-demand files on Windows need no driver
+**Corrects** the brief's "Cloud Files MiniFilter (C)". The filter driver, `cldflt.sys`, ships with Windows 10 1709 and later. A sync engine is a [desktop app that calls the Cloud Files API](https://learn.microsoft.com/windows/win32/cfapi/build-a-cloud-file-sync-engine), which Rust can do directly. Phase 3 should need no C on Windows.
+
+### D19. Selective sync is per folder
+A device chooses which folders to sync, not which subfolders. Subfolder rules would add a third state, "exists but excluded", to every step of the client algorithm. This pulls against very large media libraries on computers with small disks (Q4). Until on-demand files in Phase 3, the answer is to divide such a library into several folders. *Simple.*
+
+### D20. mDNS is best effort
+Docker's default bridge network does not pass multicast, so discovery works only with host networking or the plain binary. The pairing link and QR code are the main path, and typing the address is the fallback. *Simple.*
+
+### D21. Nothing waits for a stuck file
+A single queue would be simpler, and is how one odd file blocks hundreds of gigabytes. Here each item succeeds or fails alone, transfers run beside the metadata loop, and the only waiting is for things that cannot exist without each other. When a stuck item occupies a name that another file needs, the other file is stored under a temporary conflict name, so even then its data gets through. *Fast, durable.*
+
+### D22. Two ways to run one engine
+**Departs** from the brief, which left shared computers to v2 profiles. A per-user client cannot serve a shared computer: each user's copy would download the library again, or several would fight over one copy. One system service for everything would need access to every user's private files. So team folders on shared computers use a service with one shared copy, and personal folders use a process running as that user. Both are the same binary. Only attribution to a named person still waits for profiles. *Simple, secure.*
+
+### D23. Staying connected outranks tidiness
+Device tokens never expire, are kept in a plain protected file, and survive every error. The brief's TOFU rule is relaxed in one case: a server that moves from its own certificate to a publicly trusted one for the same name is accepted. Expiring tokens would limit how long a stolen one is useful, but would also bring back the silent sign-outs this project exists to avoid. Revocation and `device.silent` cover the risk. *Simple, durable.*
+
+### D24. A scope for creating folders
+**Adds** `folders.create`. People need to sync their own Desktop and Documents without an administrator making folders for each one, and without holding an admin key. *Simple, secure.*
+
+## What v1 does not sync
+
+Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.
+
+## How the sync rules were checked
+
+The commit rules (protocol §6), change feed (§5) and planning and apply steps (§7) were run as a throwaway Python model. Two or three simulated devices made random creates, edits, renames, moves and deletes, with lost requests, lost responses, slow transfers, old batches replayed late, and some files and names that could never sync. Each run had to pass two checks:
+
+1. With the bad items still stuck, every other file had reached the server, and every device with nothing stuck matched it exactly.
+2. Once the bad items were fixed, all devices converged and no content had been lost.
+
+The final model passed all 4,160 random runs. Deliberately broken versions failed, including one where a single bad item held back its batch, so the test can detect those faults. Earlier runs exposed four real gaps, now covered in [protocol §7.3](protocol.md#73-push): merging a directory the device already holds elsewhere, the same when one is inside the other, a file held up by a stuck file's name, and a leftover reference to a deleted parent.
+
+The model did not cover crashes partway through an apply, restored backups, purging, viewers, splitting a failed batch, partial chunk transfers or real file systems. The Phase 2 harness must.
