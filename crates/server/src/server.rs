@@ -44,7 +44,8 @@ impl Settings {
         let listen = listen
             .parse()
             .map_err(|_| ApiError::invalid(format!("TROVE_LISTEN={listen} must look like 0.0.0.0:8443")))?;
-        let plain_http = var("TROVE_PLAIN_HTTP").is_some_and(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes"));
+        let plain_http = var("TROVE_PLAIN_HTTP")
+            .is_some_and(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes"));
         Ok(Settings { data, listen, setup_code: var("TROVE_SETUP_CODE"), plain_http })
     }
 }
@@ -108,7 +109,10 @@ pub fn start(s: &Settings, machine: Machine) -> Result<Server> {
     fs::write(&clean, "")?;
     app.db.write(Actor::none(), |tx| {
         let v = env!("CARGO_PKG_VERSION");
-        tx.event(Event::new("server.started", format!("Trove {v} started")).data(json!({"version": v, "clean_shutdown": was_clean})))
+        tx.event(
+            Event::new("server.started", format!("Trove {v} started"))
+                .data(json!({"version": v, "clean_shutdown": was_clean})),
+        )
     })?;
 
     library::refresh(&app);
@@ -181,7 +185,8 @@ pub fn run(s: &Settings) -> Result<()> {
 
 async fn wait_for_signal() {
     use tokio::signal::unix::{SignalKind, signal};
-    let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) else {
+    let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt()))
+    else {
         return std::future::pending().await;
     };
     tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
@@ -190,7 +195,10 @@ async fn wait_for_signal() {
 fn opened(s: &Settings) -> Result<Db> {
     let path = s.data.join("trove.db");
     if !path.exists() {
-        return Err(ApiError::invalid(format!("There is no Trove database in {}. Set TROVE_DATA if it is elsewhere.", s.data.display())));
+        return Err(ApiError::invalid(format!(
+            "There is no Trove database in {}. Set TROVE_DATA if it is elsewhere.",
+            s.data.display()
+        )));
     }
     Db::open(&path, 1)
 }
@@ -284,7 +292,8 @@ pub fn restore(s: &Settings, libraries: &[PathBuf]) -> Result<Vec<String>> {
 /// `trove-server healthcheck`: asks the running server whether it is well.
 pub fn healthcheck(s: &Settings) -> Result<()> {
     let bad = |e: String| ApiError::new(Code::Internal, e);
-    let ip = if s.listen.ip().is_unspecified() { std::net::Ipv4Addr::LOCALHOST.into() } else { s.listen.ip() };
+    let ip =
+        if s.listen.ip().is_unspecified() { std::net::Ipv4Addr::LOCALHOST.into() } else { s.listen.ip() };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let ask = async {
         let tcp = tokio::net::TcpStream::connect((ip, s.listen.port())).await?;
@@ -292,7 +301,8 @@ pub fn healthcheck(s: &Settings) -> Result<()> {
             return request(tcp).await;
         }
         use rustls::pki_types::{CertificateDer, pem::PemObject};
-        let cert = CertificateDer::from_pem_file(s.data.join("tls/cert.pem")).map_err(|e| bad(e.to_string()))?;
+        let cert =
+            CertificateDer::from_pem_file(s.data.join("tls/cert.pem")).map_err(|e| bad(e.to_string()))?;
         let pin = pin_of(&cert).ok_or_else(|| bad("cert.pem cannot be read".into()))?;
         let name = rustls::pki_types::ServerName::try_from("localhost").map_err(|e| bad(e.to_string()))?;
         let tls = tokio_rustls::TlsConnector::from(Arc::new(Pinned::client(pin)?)).connect(name, tcp).await?;
@@ -307,5 +317,9 @@ async fn request(mut s: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpi
     s.write_all(b"GET /api/v1/health HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await?;
     let mut head = [0; 12];
     s.read_exact(&mut head).await?;
-    if &head == b"HTTP/1.1 200" { Ok(()) } else { Err(ApiError::new(Code::Internal, "The server is not well")) }
+    if &head == b"HTTP/1.1 200" {
+        Ok(())
+    } else {
+        Err(ApiError::new(Code::Internal, "The server is not well"))
+    }
 }

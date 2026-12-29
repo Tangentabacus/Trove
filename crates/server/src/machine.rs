@@ -19,7 +19,9 @@ impl Machine {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let total = fs::read_to_string("/proc/meminfo")
             .ok()
-            .and_then(|s| s.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse::<u64>().ok())
+            .and_then(|s| {
+                s.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse::<u64>().ok()
+            })
             .map_or(1 << 30, |k| k * 1024);
         let limit = number("/sys/fs/cgroup/memory.max")
             .or_else(|| number("/sys/fs/cgroup/memory/memory.limit_in_bytes"))

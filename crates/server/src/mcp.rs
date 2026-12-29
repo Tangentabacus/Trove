@@ -24,7 +24,11 @@ pub fn mcp(call: Call, mut body: Body) -> Later<Response> {
         let Some(method) = req["method"].as_str().map(String::from).filter(|_| req.is_object()) else {
             // An answer from the client needs none, and batches are not part of the protocol any more.
             let answer = req.is_object() && (req.get("result").is_some() || req.get("error").is_some());
-            return Ok(if answer { empty() } else { json_reply(400, &problem(&id, -32600, "This is not one JSON-RPC request")) });
+            return Ok(if answer {
+                empty()
+            } else {
+                json_reply(400, &problem(&id, -32600, "This is not one JSON-RPC request"))
+            });
         };
         if req.get("id").is_none() {
             return Ok(empty());
@@ -45,7 +49,8 @@ pub fn mcp(call: Call, mut body: Body) -> Later<Response> {
             }
             "ping" => json!({}),
             "tools/list" => {
-                let tools = blocking(move || call.app.db.read(|c| guide::tools(call.who(), c, false))).await?;
+                let tools =
+                    blocking(move || call.app.db.read(|c| guide::tools(call.who(), c, false))).await?;
                 json!({"tools": tools})
             }
             "tools/call" => {
@@ -56,7 +61,9 @@ pub fn mcp(call: Call, mut body: Body) -> Later<Response> {
                 let args = params.get("arguments").and_then(Value::as_object).cloned().unwrap_or_default();
                 blocking(move || Ok(run(call, op, args))).await?
             }
-            _ => return Ok(json_reply(200, &problem(&id, -32601, &format!("There is no method {method:?}")))),
+            _ => {
+                return Ok(json_reply(200, &problem(&id, -32601, &format!("There is no method {method:?}"))));
+            }
         };
         Ok(json_reply(200, &json!({"jsonrpc": "2.0", "id": id, "result": result})))
     })
@@ -76,7 +83,8 @@ fn empty() -> Response {
 fn run(outer: Call, op: &'static ops::Operation, args: Map<String, Value>) -> Value {
     let mut actor = outer.actor.clone();
     actor.operation = Some(op.name);
-    let ip = actor.ip.as_deref().and_then(|i| i.parse().ok()).unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into());
+    let ip =
+        actor.ip.as_deref().and_then(|i| i.parse().ok()).unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into());
     let app = outer.app.clone();
     let now = outer.now;
     let result = op.check(args).and_then(|args| {
@@ -89,7 +97,9 @@ fn run(outer: Call, op: &'static ops::Operation, args: Map<String, Value>) -> Va
                 let (bytes, ms) = crate::status::snapshot(&call.app, call.actor)?;
                 text(&json!({"bytes": bytes, "ms": ms}))
             }
-            (_, Run::Raw(_)) => Err(ApiError::new(Code::Internal, format!("{} cannot be used as a tool", op.name))),
+            (_, Run::Raw(_)) => {
+                Err(ApiError::new(Code::Internal, format!("{} cannot be used as a tool", op.name)))
+            }
             _ => text(&http::run(&call, None)?),
         }
     });
@@ -108,7 +118,10 @@ fn text(v: &Value) -> Result<String> {
 }
 
 fn upload(call: &Call) -> Result<Value> {
-    let content = call.text("content").ok_or_else(|| ApiError::invalid("content is missing: the file as text"))?.as_bytes();
+    let content = call
+        .text("content")
+        .ok_or_else(|| ApiError::invalid("content is missing: the file as text"))?
+        .as_bytes();
     if content.len() > 256 * 1024 {
         return Err(ApiError::new(Code::TooLarge, "As a tool, upload_file takes text up to 256 KB."));
     }

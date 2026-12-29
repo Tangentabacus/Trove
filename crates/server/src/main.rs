@@ -72,6 +72,9 @@ fn run(args: &[String]) -> Result<()> {
 }
 
 fn new_key(s: &Settings, label: &str) -> Result<()> {
-    println!("{}\n\nThis is a new admin key. It is shown only now, so save it.", server::new_admin_key(s, label)?);
+    println!(
+        "{}\n\nThis is a new admin key. It is shown only now, so save it.",
+        server::new_admin_key(s, label)?
+    );
     Ok(())
 }

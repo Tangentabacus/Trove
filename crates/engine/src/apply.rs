@@ -498,7 +498,9 @@ fn back<F: Fs>(
     };
     // Its change time is new, though nothing else is. Without noting that, it would look edited.
     let stat = match fs.stat(&at) {
-        Ok(Some(m)) if (m.stat.size, m.stat.mtime_ns) == (from.base.stat.size, from.base.stat.mtime_ns) => m.stat,
+        Ok(Some(m)) if (m.stat.size, m.stat.mtime_ns) == (from.base.stat.size, from.base.stat.mtime_ns) => {
+            m.stat
+        }
         _ => from.base.stat.clone(),
     };
     strayed.insert(from.base.id.clone(), Base { parent, name: n.into(), stat, ..from.base.clone() });

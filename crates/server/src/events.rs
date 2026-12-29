@@ -20,8 +20,24 @@ use std::{
 };
 
 const FIELDS: &[&str] = &[
-    "id", "at", "type", "result", "operation", "key_id", "key_label", "device_id", "device_name", "folder_id",
-    "folder_name", "entry_id", "path", "seq", "ip", "request_id", "message", "data",
+    "id",
+    "at",
+    "type",
+    "result",
+    "operation",
+    "key_id",
+    "key_label",
+    "device_id",
+    "device_name",
+    "folder_id",
+    "folder_name",
+    "entry_id",
+    "path",
+    "seq",
+    "ip",
+    "request_id",
+    "message",
+    "data",
 ];
 
 /// What a caller asked for, and what it may see.
@@ -61,8 +77,12 @@ impl Filter {
             }
         }
         let results: Vec<String> = call.texts("result").into_iter().map(String::from).collect();
-        if let Some(r) = results.iter().find(|r| !["ok", "denied", "failed", "superseded"].contains(&r.as_str())) {
-            return Err(ApiError::invalid(format!("{r:?} is not a result; they are ok, denied, failed and superseded")));
+        if let Some(r) =
+            results.iter().find(|r| !["ok", "denied", "failed", "superseded"].contains(&r.as_str()))
+        {
+            return Err(ApiError::invalid(format!(
+                "{r:?} is not a result; they are ok, denied, failed and superseded"
+            )));
         }
         let text = |n: &str| call.text(n).map(String::from);
         Ok(Filter {
@@ -110,7 +130,9 @@ impl Filter {
             return Ok(None);
         }
         if let Some(q) = &self.q {
-            let has = |i| -> rusqlite::Result<bool> { Ok(get(i)?.is_some_and(|s| s.to_ascii_lowercase().contains(q))) };
+            let has = |i| -> rusqlite::Result<bool> {
+                Ok(get(i)?.is_some_and(|s| s.to_ascii_lowercase().contains(q)))
+            };
             if !has(12)? && !has(16)? {
                 return Ok(None);
             }
@@ -128,7 +150,13 @@ impl Filter {
     }
 
     /// Up to `limit` events before `before`, newest first, and where to go on. Stops early at `until`.
-    fn page(&self, c: &Connection, before: i64, limit: usize, end: Option<Instant>) -> Result<(Vec<Value>, Option<i64>)> {
+    fn page(
+        &self,
+        c: &Connection,
+        before: i64,
+        limit: usize,
+        end: Option<Instant>,
+    ) -> Result<(Vec<Value>, Option<i64>)> {
         // Only what an index answers goes into the query. The rest is decided row by row, so that the
         // time can be watched.
         let mut sql = format!("SELECT {} FROM event WHERE id<?1", FIELDS.join(","));
@@ -271,6 +299,9 @@ mod tests {
         let line = csv(&json!({"id": 1, "path": "=cmd()", "message": "a \"b\", c", "data": {"x": 1}}));
         assert!(line.contains(",'=cmd(),"), "{line}");
         assert!(line.contains("\"a \"\"b\"\", c\""), "{line}");
-        assert!(line.ends_with("\"{\"\"x\"\":1}\"\r\n") || line.ends_with("{\"x\":1}\r\n") || line.contains("x"), "{line}");
+        assert!(
+            line.ends_with("\"{\"\"x\"\":1}\"\r\n") || line.ends_with("{\"x\":1}\r\n") || line.contains("x"),
+            "{line}"
+        );
     }
 }

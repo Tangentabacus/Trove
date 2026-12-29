@@ -38,7 +38,9 @@ pub fn add_root(app_data: &Path, c: &Connection, dir: &Path, first: bool) -> Res
     }
     let data = fs::canonicalize(app_data)?;
     if data.starts_with(&dir) || (dir.starts_with(&data) && !dir.starts_with(data.join("files"))) {
-        return Err(ApiError::invalid("The library cannot contain Trove's own data. Choose a directory beside it."));
+        return Err(ApiError::invalid(
+            "The library cannot contain Trove's own data. Choose a directory beside it.",
+        ));
     }
     let mut all: Vec<PathBuf> =
         meta(c, "library_roots")?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
@@ -49,7 +51,8 @@ pub fn add_root(app_data: &Path, c: &Connection, dir: &Path, first: bool) -> Res
 }
 
 fn live(c: &Connection) -> Result<Vec<Folder>> {
-    let mut q = c.prepare("SELECT folder_id, name, directory FROM folder WHERE removed_at IS NULL ORDER BY name")?;
+    let mut q =
+        c.prepare("SELECT folder_id, name, directory FROM folder WHERE removed_at IS NULL ORDER BY name")?;
     let rows = q.query_map([], |r| Ok(Folder { id: r.get(0)?, name: r.get(1)?, directory: r.get(2)? }))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -92,7 +95,8 @@ pub fn get_folder(call: &Call, c: &Connection) -> Result<Value> {
     let role = call.who().role(c, &f.id)?;
     let mut v = folder_json(&call.app, c, &f.id, role.as_deref())?;
     let state = call.app.handle(&f.id).map(|h| h.state()).unwrap_or_default();
-    let damaged: i64 = c.query_row("SELECT count(*) FROM library WHERE folder_id=?1 AND damaged=1", [&f.id], |r| r.get(0))?;
+    let damaged: i64 =
+        c.query_row("SELECT count(*) FROM library WHERE folder_id=?1 AND damaged=1", [&f.id], |r| r.get(0))?;
     let old: i64 = c.query_row(
         "SELECT ifnull(sum(k.size),0) FROM version v JOIN entry e USING (entry_id) JOIN content k ON k.content_hash=v.content_hash
          WHERE e.folder_id=?1",
@@ -107,7 +111,8 @@ pub fn get_folder(call: &Call, c: &Connection) -> Result<Value> {
          (SELECT device_id FROM device_folder WHERE folder_id=?1) ORDER BY name",
         [&f.id],
     )? {
-        let here = d["folders"].as_array().and_then(|a| a.iter().find(|x| x["folder_id"] == f.id.as_str())).cloned();
+        let here =
+            d["folders"].as_array().and_then(|a| a.iter().find(|x| x["folder_id"] == f.id.as_str())).cloned();
         let Some(here) = here else { continue };
         behind += usize::from(here["behind"].as_i64().unwrap_or(0) > 0);
         issues += here["issues"].as_array().map_or(0, Vec::len);
@@ -117,8 +122,12 @@ pub fn get_folder(call: &Call, c: &Connection) -> Result<Value> {
             "synced_at": here["synced_at"],
         }));
     }
-    let shown: Vec<Value> =
-        state.issues.iter().take(100).map(|i| json!({"issue": i.issue, "path": i.path, "detail": i.detail})).collect();
+    let shown: Vec<Value> = state
+        .issues
+        .iter()
+        .take(100)
+        .map(|i| json!({"issue": i.issue, "path": i.path, "detail": i.detail}))
+        .collect();
     v["old_versions_size"] = old.into();
     v["devices"] = devices.into();
     v["server_issues"] = shown.into();
@@ -155,7 +164,10 @@ fn allowed(app: &App, c: &Connection, dir: &Path) -> Result<PathBuf> {
     for f in live(c)? {
         let other = PathBuf::from(&f.directory);
         if real == other {
-            return Err(ApiError::new(Code::NameTaken, format!("{} is already the folder {}.", dir.display(), f.name)));
+            return Err(ApiError::new(
+                Code::NameTaken,
+                format!("{} is already the folder {}.", dir.display(), f.name),
+            ));
         }
         if real.starts_with(&other) || other.starts_with(&real) {
             return no(&format!("it overlaps with the folder {}", f.name));
@@ -176,7 +188,9 @@ fn encrypted(dir: &Path) -> bool {
                 todo.push((e.path(), depth + 1));
             } else if t.is_file() {
                 let mut head = [0; 7];
-                if fs::File::open(e.path()).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"HBEGIN:" {
+                if fs::File::open(e.path()).and_then(|mut f| f.read_exact(&mut head)).is_ok()
+                    && &head == b"HBEGIN:"
+                {
                     return true;
                 }
                 left -= 1;
@@ -197,8 +211,10 @@ pub fn add(tx: &mut Tx, app: &App, name: &str, adopt: Option<&str>) -> Result<Fo
         Some(d) => {
             let d = allowed(app, tx.c, Path::new(d))?;
             if encrypted(&d) {
-                return Err(ApiError::invalid("The files there are encrypted by Nextcloud, so nothing else can read them.")
-                    .hint("Turn server-side encryption off in Nextcloud first: occ encryption:decrypt-all"));
+                return Err(ApiError::invalid(
+                    "The files there are encrypted by Nextcloud, so nothing else can read them.",
+                )
+                .hint("Turn server-side encryption off in Nextcloud first: occ encryption:decrypt-all"));
             }
             d
         }
@@ -206,10 +222,13 @@ pub fn add(tx: &mut Tx, app: &App, name: &str, adopt: Option<&str>) -> Result<Fo
             let root = roots(app, tx.c)?.remove(0);
             fs::create_dir_all(&root)?;
             // The name as a directory. Characters that some system cannot store are replaced.
-            let base: String =
-                name.chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '-' } else { c }).collect();
+            let base: String = name
+                .chars()
+                .map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '-' } else { c })
+                .collect();
             let base = base.trim_matches(|c| c == '.' || c == ' ').to_string();
-            let base = if base.is_empty() || !trove_core::name::valid(&base) { "Folder".into() } else { base };
+            let base =
+                if base.is_empty() || !trove_core::name::valid(&base) { "Folder".into() } else { base };
             let mut n = 1;
             loop {
                 let dir = root.join(if n == 1 { base.clone() } else { format!("{base} {n}") });
@@ -217,23 +236,29 @@ pub fn add(tx: &mut Tx, app: &App, name: &str, adopt: Option<&str>) -> Result<Fo
                     Ok(()) => break fs::canonicalize(dir)?,
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
                     Err(e) => {
-                        return Err(ApiError::new(Code::Internal, format!("Cannot create {}: {e}", dir.display())));
+                        return Err(ApiError::new(
+                            Code::Internal,
+                            format!("Cannot create {}: {e}", dir.display()),
+                        ));
                     }
                 }
             }
         }
     };
     let Some(text) = dir.to_str() else { return Err(ApiError::invalid("The path is not valid Unicode")) };
-    library::prepare(&dir, &id)
-        .map_err(|e| ApiError::invalid(format!("Trove cannot write to {}: {e}", dir.display())).hint(PERMISSION))?;
-    tx.c.execute("INSERT INTO folder (folder_id, name, directory, created_at) VALUES (?1,?2,?3,?4)", params![
-        id, name, text, tx.now
-    ])?;
+    library::prepare(&dir, &id).map_err(|e| {
+        ApiError::invalid(format!("Trove cannot write to {}: {e}", dir.display())).hint(PERMISSION)
+    })?;
+    tx.c.execute(
+        "INSERT INTO folder (folder_id, name, directory, created_at) VALUES (?1,?2,?3,?4)",
+        params![id, name, text, tx.now],
+    )?;
     tx.fx.folders = true;
     Ok(Folder { id, name, directory: text.into() })
 }
 
-const PERMISSION: &str = "Give the user that Trove runs as permission to write there. On Unraid that is nobody:users.";
+const PERMISSION: &str =
+    "Give the user that Trove runs as permission to write there. On Unraid that is nobody:users.";
 
 pub fn announce(tx: &mut Tx, f: &Folder, adopted: bool) -> Result<()> {
     let verb = if adopted { "started syncing" } else { "created" };
@@ -248,7 +273,11 @@ pub fn announce(tx: &mut Tx, f: &Folder, adopted: bool) -> Result<()> {
 pub fn create_folder(call: &Call, tx: &mut Tx) -> Result<Value> {
     let adopt = call.text("directory");
     if adopt.is_some() && !call.who().admin() {
-        return Err(crate::auth::denied("scope", "admin", "Using an existing directory needs the admin scope.".into()));
+        return Err(crate::auth::denied(
+            "scope",
+            "admin",
+            "Using an existing directory needs the admin scope.".into(),
+        ));
     }
     let f = add(tx, &call.app, call.need("name"), adopt)?;
     announce(tx, &f, adopt.is_some())?;
@@ -275,8 +304,11 @@ pub fn remove_folder(call: &Call, tx: &mut Tx) -> Result<Value> {
     let role = call.who().role(tx.c, &f.id)?;
     let v = folder_json(&call.app, tx.c, &f.id, role.as_deref())?;
     tx.c.execute("UPDATE folder SET removed_at=?2 WHERE folder_id=?1", params![f.id, tx.now])?;
-    let msg = format!("{} stopped syncing the folder {}. Its files stay where they are", tx.who.label(), f.name);
-    tx.event(Event::new("folder.removed", msg).folder(&f.id, &f.name).data(json!({"directory": f.directory})))?;
+    let msg =
+        format!("{} stopped syncing the folder {}. Its files stay where they are", tx.who.label(), f.name);
+    tx.event(
+        Event::new("folder.removed", msg).folder(&f.id, &f.name).data(json!({"directory": f.directory})),
+    )?;
     tx.fx.folders = true;
     Ok(v)
 }
@@ -298,7 +330,9 @@ pub fn unsynced(app: &App, c: &Connection) -> Result<Vec<Value>> {
         for p in names.into_iter().filter(|p| !taken.iter().any(|f| Path::new(&f.directory).starts_with(p))) {
             let Some(text) = p.to_str() else { continue };
             let items = fs::read_dir(&p).map(|d| d.take(1000).count()).unwrap_or(0);
-            out.push(json!({"directory": text, "name": p.file_name().and_then(|n| n.to_str()), "items": items}));
+            out.push(
+                json!({"directory": text, "name": p.file_name().and_then(|n| n.to_str()), "items": items}),
+            );
         }
     }
     Ok(out)
@@ -319,9 +353,13 @@ pub fn list_access(call: &Call, c: &Connection) -> Result<Value> {
 }
 
 fn key_label(c: &Connection, key: &str) -> Result<String> {
-    c.query_row("SELECT label FROM key WHERE key_id=?1 AND revoked_at IS NULL AND key_id<>?2", [key, SERVER_KEY], |r| r.get(0))
-        .optional()?
-        .ok_or_else(|| ApiError::not_found("key"))
+    c.query_row(
+        "SELECT label FROM key WHERE key_id=?1 AND revoked_at IS NULL AND key_id<>?2",
+        [key, SERVER_KEY],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or_else(|| ApiError::not_found("key"))
 }
 
 /// Gives a key a role, whatever it had before.
@@ -334,7 +372,10 @@ pub fn grant(tx: &mut Tx, f: &Folder, key: &str, role: &str) -> Result<()> {
     if before.as_deref() == Some(role) {
         return Ok(());
     }
-    tx.c.execute("INSERT INTO access VALUES (?1,?2,?3) ON CONFLICT DO UPDATE SET role=?3", [&f.id, key, role])?;
+    tx.c.execute(
+        "INSERT INTO access VALUES (?1,?2,?3) ON CONFLICT DO UPDATE SET role=?3",
+        [&f.id, key, role],
+    )?;
     let msg = format!("{} made {label} {role} of the folder {}", tx.who.label(), f.name);
     let data = json!({"target_key_id": key, "before": before, "after": role});
     tx.event(Event::new("access.set", msg).folder(&f.id, &f.name).data(data))?;

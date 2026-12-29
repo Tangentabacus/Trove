@@ -2,11 +2,16 @@
 
 mod common;
 
-use common::{World, send, settings, until, ulid};
+use common::{World, send, settings, ulid, until};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::{fs, time::Duration};
-use trove_core::{frame, hash::{BLOCK_SIZE, Content}, id, time::{format, now_ms}};
+use trove_core::{
+    frame,
+    hash::{BLOCK_SIZE, Content},
+    id,
+    time::{format, now_ms},
+};
 use trove_server::{error::CODES, event::TYPES, guide, ops::OPERATIONS, server};
 
 /// The rows of every table in a document whose header starts with `first`.
@@ -32,7 +37,9 @@ fn the_documents_match_the_code() {
         .iter()
         .map(|o| {
             let tool = if o.tool { "yes" } else { "no" };
-            [o.name, &format!("{} {}", o.method, o.path), o.who.0, o.danger.as_str(), tool, o.event].map(String::from).into()
+            [o.name, &format!("{} {}", o.method, o.path), o.who.0, o.danger.as_str(), tool, o.event]
+                .map(String::from)
+                .into()
         })
         .collect();
     let want = tables(api, "Operation");
@@ -42,11 +49,13 @@ fn the_documents_match_the_code() {
     }
     assert_eq!(have.len(), want.len(), "docs/api.md lacks an operation");
 
-    let want: Vec<(String, u16)> = tables(api, "Code").into_iter().map(|r| (r[0].clone(), r[1].parse().unwrap())).collect();
+    let want: Vec<(String, u16)> =
+        tables(api, "Code").into_iter().map(|r| (r[0].clone(), r[1].parse().unwrap())).collect();
     let have: Vec<(String, u16)> = CODES.iter().map(|c| (c.0.into(), c.1)).collect();
     assert_eq!(have, want, "error codes");
 
-    let want: Vec<String> = tables(include_str!("../../../docs/events.md"), "Type").into_iter().map(|r| r[0].clone()).collect();
+    let want: Vec<String> =
+        tables(include_str!("../../../docs/events.md"), "Type").into_iter().map(|r| r[0].clone()).collect();
     let have: Vec<String> = TYPES.iter().map(|t| t.0.into()).collect();
     assert_eq!(have, want, "event types");
 
@@ -62,10 +71,11 @@ fn the_documents_match_the_code() {
 fn the_guide_is_right_and_small() {
     let g = guide::guide();
     assert!(g.len() <= guide::MAX_GUIDE, "{} bytes", g.len());
-    let order: Vec<usize> = ["# Trove", "## Ground rules", "## Operations", "## Recipes", "## Event types", "## Error codes"]
-        .iter()
-        .map(|h| g.find(h).unwrap())
-        .collect();
+    let order: Vec<usize> =
+        ["# Trove", "## Ground rules", "## Operations", "## Recipes", "## Event types", "## Error codes"]
+            .iter()
+            .map(|h| g.find(h).unwrap())
+            .collect();
     assert!(order.is_sorted());
     // Every name with an underscore in the fixed text has to exist.
     let known = trove_server::config::Config::default().json();
@@ -85,23 +95,37 @@ async fn first_run() {
     assert_eq!(a.get("/api/v1/health").await["status"], "setup_required");
     assert_eq!(a.call("GET", "/api/v1/folders", Value::Null).await.code(), "setup_required");
     for _ in 0..3 {
-        assert_eq!(a.call("POST", "/api/v1/setup/check", json!({"code": "wrong"})).await.code(), "setup_code_wrong");
+        assert_eq!(
+            a.call("POST", "/api/v1/setup/check", json!({"code": "wrong"})).await.code(),
+            "setup_code_wrong"
+        );
     }
     let found = a.post("/api/v1/setup/check", json!({"code": "testcode"})).await;
     assert_eq!(found["suggested"]["folder"]["name"], "Files");
-    assert!(found["places"].as_array().unwrap().iter().any(|p| p["own"] == true && p["usable"] == true), "{found}");
+    assert!(
+        found["places"].as_array().unwrap().iter().any(|p| p["own"] == true && p["usable"] == true),
+        "{found}"
+    );
 
     // Everything left out gets the suggested value.
-    let made = a.post("/api/v1/setup", json!({"code": "testcode", "label": "Sam", "address": "nas.test:9000"})).await;
+    let made = a
+        .post("/api/v1/setup", json!({"code": "testcode", "label": "Sam", "address": "nas.test:9000"}))
+        .await;
     let link = made["pairing_link"].as_str().unwrap();
     assert!(link.starts_with("trove://nas.test:9000/#pin="), "{link}");
     assert!(link.ends_with(&format!("&key={}", made["secret"].as_str().unwrap())));
-    assert_eq!(a.call("POST", "/api/v1/setup", json!({"code": "testcode", "label": "Eve"})).await.code(), "setup_done");
+    assert_eq!(
+        a.call("POST", "/api/v1/setup", json!({"code": "testcode", "label": "Eve"})).await.code(),
+        "setup_done"
+    );
     assert!(w.files().join(".trove/root").exists());
 
     w.admin.token = made["secret"].as_str().unwrap().into();
     let me = w.admin.get("/api/v1/self").await;
-    assert_eq!((me["label"].as_str(), me["scopes"][0].as_str(), me["access"][0]["role"].as_str()), (Some("Sam"), Some("admin"), Some("owner")));
+    assert_eq!(
+        (me["label"].as_str(), me["scopes"][0].as_str(), me["access"][0]["role"].as_str()),
+        (Some("Sam"), Some("admin"), Some("owner"))
+    );
     w.restart().await;
     assert_eq!(w.admin.get("/api/v1/health").await["status"], "ok");
     let e = w.admin.get("/api/v1/events?type=server.started").await;
@@ -113,7 +137,8 @@ async fn keys_and_devices() {
     let w = World::new().await;
     let viewer = w.key("Vera", "viewer").await;
     let editor = w.key("Ed", "editor").await;
-    let stranger = w.admin.with(w.admin.post("/api/v1/keys", json!({"label": "Out"})).await["secret"].as_str().unwrap());
+    let stranger =
+        w.admin.with(w.admin.post("/api/v1/keys", json!({"label": "Out"})).await["secret"].as_str().unwrap());
 
     // Roles.
     assert_eq!(viewer.call("POST", &w.at("/entries"), json!({"path": "/x"})).await.code(), "forbidden");
@@ -121,7 +146,10 @@ async fn keys_and_devices() {
     assert_eq!(editor.call("PATCH", &w.at(""), json!({"name": "Mine"})).await.code(), "forbidden");
     assert_eq!(viewer.get(&w.at("/entries")).await["items"][0]["name"], "x");
     // Nothing gives away that the folder exists.
-    let (a, b) = (stranger.call("GET", &w.at("/entries"), Value::Null).await, stranger.call("GET", "/api/v1/folders/fld_nothing/entries", Value::Null).await);
+    let (a, b) = (
+        stranger.call("GET", &w.at("/entries"), Value::Null).await,
+        stranger.call("GET", "/api/v1/folders/fld_nothing/entries", Value::Null).await,
+    );
     assert_eq!((a.status, &a.json()["error"]["message"]), (b.status, &b.json()["error"]["message"]));
     assert_eq!(stranger.get("/api/v1/folders").await["items"], json!([]));
     assert_eq!(stranger.call("GET", "/api/v1/keys", Value::Null).await.code(), "forbidden");
@@ -149,14 +177,28 @@ async fn keys_and_devices() {
     // A handoff works once, for the right kind, and what came through it ends with its maker.
     let first = vera_c.post("/api/v1/devices", json!({"kind": "sync", "name": "one"})).await;
     let one = w.admin.with(first["token"].as_str().unwrap());
-    assert_eq!(one.call("POST", "/api/v1/devices", json!({"kind": "sync", "name": "no"})).await.code(), "forbidden");
-    let code = one.post("/api/v1/handoff", json!({"kind": "sync"})).await["code"].as_str().unwrap().to_string();
+    assert_eq!(
+        one.call("POST", "/api/v1/devices", json!({"kind": "sync", "name": "no"})).await.code(),
+        "forbidden"
+    );
+    let code =
+        one.post("/api/v1/handoff", json!({"kind": "sync"})).await["code"].as_str().unwrap().to_string();
     let by_code = w.admin.with(&code);
     assert_eq!(by_code.call("GET", "/api/v1/self", Value::Null).await.code(), "unauthorized");
-    let two = w.admin.with(by_code.post("/api/v1/devices", json!({"kind": "sync", "name": "two"})).await["token"].as_str().unwrap());
-    assert_eq!(by_code.call("POST", "/api/v1/devices", json!({"kind": "sync", "name": "three"})).await.code(), "unauthorized");
+    let two = w.admin.with(
+        by_code.post("/api/v1/devices", json!({"kind": "sync", "name": "two"})).await["token"]
+            .as_str()
+            .unwrap(),
+    );
+    assert_eq!(
+        by_code.call("POST", "/api/v1/devices", json!({"kind": "sync", "name": "three"})).await.code(),
+        "unauthorized"
+    );
     let two_id = two.get("/api/v1/self").await["device"]["device_id"].as_str().unwrap().to_string();
-    assert_eq!(one.call("DELETE", &format!("/api/v1/devices/{two_id}"), Value::Null).await.code(), "forbidden");
+    assert_eq!(
+        one.call("DELETE", &format!("/api/v1/devices/{two_id}"), Value::Null).await.code(),
+        "forbidden"
+    );
     let one_id = first["device_id"].as_str().unwrap();
     let gone = w.admin.delete(&format!("/api/v1/devices/{one_id}")).await;
     assert_eq!(gone["revoked"].as_array().unwrap().len(), 2);
@@ -166,12 +208,23 @@ async fn keys_and_devices() {
     w.admin.delete(&format!("/api/v1/keys/{boss_id}")).await;
     let me = w.admin.get("/api/v1/self").await["key_id"].as_str().unwrap().to_string();
     assert_eq!(w.admin.call("DELETE", &format!("/api/v1/keys/{me}"), Value::Null).await.code(), "last_admin");
-    assert_eq!(w.admin.call("PATCH", &format!("/api/v1/keys/{me}"), json!({"scopes": []})).await.code(), "last_admin");
+    assert_eq!(
+        w.admin.call("PATCH", &format!("/api/v1/keys/{me}"), json!({"scopes": []})).await.code(),
+        "last_admin"
+    );
 
     // Every one of these is in the log, and no secret is.
     let log = w.admin.raw("GET", "/api/v1/events/export", &[], "").await;
     let log = String::from_utf8(log.body.to_vec()).unwrap();
-    for t in ["key.created", "key.rolled", "device.registered", "device.revoked", "key.revoked", "auth.denied", "auth.used"] {
+    for t in [
+        "key.created",
+        "key.rolled",
+        "device.registered",
+        "device.revoked",
+        "key.revoked",
+        "auth.denied",
+        "auth.used",
+    ] {
         assert!(log.contains(&format!("\"type\":\"{t}\"")), "{t} is not in the log");
     }
     for p in ["trv_", "trd_", "trh_", "trl_"] {
@@ -202,7 +255,10 @@ async fn repeats_are_harmless() {
     let other = w.admin.raw("POST", "/api/v1/keys", &[("idempotency-key", &k)], r#"{"label":"Other"}"#).await;
     assert_eq!(other.code(), "request_reused");
     let old = id::new("", now_ms() - 8 * 86_400_000);
-    assert_eq!(w.admin.raw("POST", "/api/v1/keys", &[("idempotency-key", &old)], "{}").await.code(), "request_expired");
+    assert_eq!(
+        w.admin.raw("POST", "/api/v1/keys", &[("idempotency-key", &old)], "{}").await.code(),
+        "request_expired"
+    );
 
     // A refusal is repeated too, even when it would succeed by now.
     w.admin.raw("PUT", &w.at("/files?path=/d/a.txt"), &[], "a").await;
@@ -225,7 +281,10 @@ async fn files_through_the_api() {
     let (p, b) = up("/Notes/a%20b.txt", "", "one");
     let v = a.raw("PUT", &p, &[], b).await.json();
     assert_eq!(v["status"], "applied");
-    let (id, h1) = (v["entry"]["entry_id"].as_str().unwrap().to_string(), v["entry"]["content_hash"].as_str().unwrap().to_string());
+    let (id, h1) = (
+        v["entry"]["entry_id"].as_str().unwrap().to_string(),
+        v["entry"]["content_hash"].as_str().unwrap().to_string(),
+    );
     let on_disk = w.files().join("Notes/a b.txt");
     until("the file is on disk", || fs::read(&on_disk).is_ok_and(|d| d == b"one")).await;
 
@@ -234,11 +293,15 @@ async fn files_through_the_api() {
     assert_eq!(a.raw("PUT", &p, &[], b).await.json()["status"], "applied");
     let (p, b) = up("/Notes/a%20b.txt", &h1, "three");
     let v = a.raw("PUT", &p, &[], b).await.json();
-    assert_eq!((v["status"].as_str(), v["copy"]["name"].as_str()), (Some("conflict_won"), Some("a b (conflict copy).txt")));
+    assert_eq!(
+        (v["status"].as_str(), v["copy"]["name"].as_str()),
+        (Some("conflict_won"), Some("a b (conflict copy).txt"))
+    );
     let versions = a.get(&w.at(&format!("/entries/{id}/versions"))).await;
     assert_eq!(versions["items"][0]["content_hash"], h1.as_str());
     until("both are on disk", || {
-        fs::read(&on_disk).is_ok_and(|d| d == b"three") && fs::read(w.files().join("Notes/a b (conflict copy).txt")).is_ok_and(|d| d == b"two")
+        fs::read(&on_disk).is_ok_and(|d| d == b"three")
+            && fs::read(w.files().join("Notes/a b (conflict copy).txt")).is_ok_and(|d| d == b"two")
     })
     .await;
 
@@ -259,7 +322,10 @@ async fn files_through_the_api() {
 
     // Renaming, clashing, listing and searching.
     let entry = w.at(&format!("/entries/{id}"));
-    assert_eq!(a.call("PATCH", &entry, json!({"name": "A B (conflict copy).TXT"})).await.code(), "name_taken");
+    assert_eq!(
+        a.call("PATCH", &entry, json!({"name": "A B (conflict copy).TXT"})).await.code(),
+        "name_taken"
+    );
     assert_eq!(a.call("PATCH", &entry, json!({"name": "a/b"})).await.code(), "invalid_request");
     let moved = a.patch(&entry, json!({"name": "c.txt", "parent_id": null})).await;
     assert_eq!(moved["path"], "/c.txt");
@@ -279,10 +345,21 @@ async fn files_through_the_api() {
     }
     assert_eq!(names, ["n0.txt", "n1.txt", "n2.txt", "n3.txt", "n4.txt"]);
     let found = a.get(&w.at("/entries?recursive=true&q=N3")).await;
-    assert_eq!((found["items"].as_array().unwrap().len(), &found["items"][0]["path"]), (1, &json!("/many/n3.txt")));
+    assert_eq!(
+        (found["items"].as_array().unwrap().len(), &found["items"][0]["path"]),
+        (1, &json!("/many/n3.txt"))
+    );
 
     // The trash.
-    let many = a.get(&w.at("/entries")).await["items"].as_array().unwrap().iter().find(|e| e["name"] == "many").unwrap()["entry_id"].as_str().unwrap().to_string();
+    let many = a.get(&w.at("/entries")).await["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "many")
+        .unwrap()["entry_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let many = w.at(&format!("/entries/{many}"));
     assert_eq!(a.call("DELETE", &many, Value::Null).await.code(), "not_empty");
     assert_eq!(a.delete(&format!("{many}?recursive=true")).await["deleted"], 6);
@@ -316,7 +393,8 @@ async fn links_for_browsers() {
     a.raw("PUT", &w.at("/files?path=/d/sub/%C3%BC.bin"), &[], vec![7u8; 5000]).await;
     a.post(&w.at("/entries"), json!({"path": "/d/empty"})).await;
     let d = a.get(&w.at("/entries")).await["items"][0]["entry_id"].as_str().unwrap().to_string();
-    let html = a.get(&w.at("/entries?path=/d&q=evil")).await["items"][0]["entry_id"].as_str().unwrap().to_string();
+    let html =
+        a.get(&w.at("/entries?path=/d&q=evil")).await["items"][0]["entry_id"].as_str().unwrap().to_string();
 
     let l = a.post(&w.at(&format!("/entries/{html}/link")), json!({"inline": true})).await;
     let r = anyone.raw("GET", l["path"].as_str().unwrap(), &[], "").await;
@@ -325,7 +403,10 @@ async fn links_for_browsers() {
     let l = a.post(&w.at(&format!("/entries/{html}/link")), json!({})).await;
     let saved = anyone.raw("GET", l["path"].as_str().unwrap(), &[], "").await;
     assert!(saved.header("content-disposition").starts_with("attachment"));
-    assert_eq!(anyone.call("GET", "/c/trl_000g40r40m30e209185gr38e1w8124gk8rr8/x", Value::Null).await.code(), "not_found");
+    assert_eq!(
+        anyone.call("GET", "/c/trl_000g40r40m30e209185gr38e1w8124gk8rr8/x", Value::Null).await.code(),
+        "not_found"
+    );
 
     // A directory comes as a zip that ordinary tools accept.
     let l = a.post(&w.at(&format!("/entries/{d}/link")), json!({})).await;
@@ -338,7 +419,11 @@ async fn links_for_browsers() {
         .arg(&file)
         .output()
         .unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "d/empty/ 0\nd/evil.html 25\nd/sub/ü.bin 5000", "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "d/empty/ 0\nd/evil.html 25\nd/sub/ü.bin 5000",
+        "{out:?}"
+    );
 
     // A link ends with the device that made it.
     let c = w.computer("laptop").await;
@@ -368,7 +453,11 @@ async fn syncing_a_computer() {
     frame::write(&mut bad, &other.hash, 0, Some(b"other!"));
     assert_eq!(c.raw("POST", &w.at("/blocks"), &[], bad).await.code(), "not_found");
     let missing = Content::of(b"abcdef");
-    c.post(&w.at("/uploads"), json!({"contents": [{"content_hash": missing.hash, "size": 6, "blocks": missing.blocks}]})).await;
+    c.post(
+        &w.at("/uploads"),
+        json!({"contents": [{"content_hash": missing.hash, "size": 6, "blocks": missing.blocks}]}),
+    )
+    .await;
     let mut bad = Vec::new();
     frame::write(&mut bad, &missing.hash, 0, Some(b"abcdeX"));
     assert_eq!(c.raw("POST", &w.at("/blocks"), &[], bad).await.code(), "block_mismatch");
@@ -389,7 +478,8 @@ async fn syncing_a_computer() {
     assert_eq!(w.admin.raw("POST", &w.at("/ops"), &[], body.clone()).await.code(), "device_token_required");
     let first = c.raw("POST", &w.at("/ops"), &[], body.clone()).await;
     let r = first.json();
-    let statuses: Vec<_> = r["results"].as_array().unwrap().iter().map(|r| r["status"].as_str().unwrap()).collect();
+    let statuses: Vec<_> =
+        r["results"].as_array().unwrap().iter().map(|r| r["status"].as_str().unwrap()).collect();
     assert_eq!(statuses, ["applied", "applied", "applied", "applied", "rejected"]);
     // The same again changes nothing.
     assert_eq!(c.raw("POST", &w.at("/ops"), &[], body).await.body, first.body);
@@ -409,11 +499,23 @@ async fn syncing_a_computer() {
     assert_eq!((page["changes"].as_array().unwrap().len(), &page["cursor"]), (4, &r["cursor"]));
     let whole = d.raw("GET", &w.at(&format!("/contents/{}", big.hash)), &[], "").await;
     assert!(whole.body == data);
-    let part = d.raw("GET", &w.at(&format!("/contents/{}", big.hash)), &[("range", &format!("bytes={}-{}", BLOCK_SIZE - 1, BLOCK_SIZE))], "").await;
+    let part = d
+        .raw(
+            "GET",
+            &w.at(&format!("/contents/{}", big.hash)),
+            &[("range", &format!("bytes={}-{}", BLOCK_SIZE - 1, BLOCK_SIZE))],
+            "",
+        )
+        .await;
     assert_eq!(&part.body[..], &[1, 9]);
-    let got = d.call("POST", &w.at("/contents/fetch"), json!({"contents": [small.hash, other.hash, empty.hash]})).await;
+    let got = d
+        .call("POST", &w.at("/contents/fetch"), json!({"contents": [small.hash, other.hash, empty.hash]}))
+        .await;
     let frames = frame::parse(&got.body).unwrap();
-    assert_eq!(frames.iter().map(|f| f.data).collect::<Vec<_>>(), [Some(&b"hello\n"[..]), None, Some(&b""[..])]);
+    assert_eq!(
+        frames.iter().map(|f| f.data).collect::<Vec<_>>(),
+        [Some(&b"hello\n"[..]), None, Some(&b""[..])]
+    );
 
     // One changed block is all that is sent, and the rest is taken from the old file.
     data[5] = 77;
@@ -422,7 +524,8 @@ async fn syncing_a_computer() {
     let edit = json!({"batch": 8, "ops": [{"op": "modify", "entry_id": ids[1], "base_content": big.hash, "size": new.size,
         "mtime": format(now_ms()), "content_hash": new.hash, "blocks": new.blocks}]});
     assert_eq!(c.post(&w.at("/ops"), edit.clone()).await["results"][0]["status"], "applied");
-    until("the new one is on disk", || fs::read(w.files().join("Films/big.mkv")).is_ok_and(|d| d == data)).await;
+    until("the new one is on disk", || fs::read(w.files().join("Films/big.mkv")).is_ok_and(|d| d == data))
+        .await;
     assert_eq!(c.call("POST", &w.at("/ops"), json!({"batch": 8, "ops": []})).await.code(), "batch_reused");
     assert_eq!(c.call("POST", &w.at("/ops"), json!({"batch": 3, "ops": []})).await.code(), "batch_stale");
 
@@ -480,14 +583,21 @@ async fn changes_made_on_the_server() {
     fs::remove_file(w.files().join("Music/Best/1.mp3")).unwrap();
     wait(a, &list, |l| !l.iter().any(|e| e["name"] == "1.mp3")).await;
     let e = a.get("/api/v1/events?type=file.deleted").await;
-    assert_eq!((e["items"][0]["device_name"].as_str(), e["items"][0]["data"]["recoverable_until"].as_str()), (Some("Server disk"), None));
+    assert_eq!(
+        (e["items"][0]["device_name"].as_str(), e["items"][0]["data"]["recoverable_until"].as_str()),
+        (Some("Server disk"), None)
+    );
 
     // An existing directory is adopted where it is.
     let dir = w.dir.0.join("data/files/Old share");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("report.txt"), "kept").unwrap();
-    assert!(a.get("/api/v1/library").await["items"].as_array().unwrap().iter().any(|d| d["name"] == "Old share"));
-    for bad in ["/etc", "/", "relative", w.files().to_str().unwrap(), w.files().join("Music").to_str().unwrap()] {
+    assert!(
+        a.get("/api/v1/library").await["items"].as_array().unwrap().iter().any(|d| d["name"] == "Old share")
+    );
+    for bad in
+        ["/etc", "/", "relative", w.files().to_str().unwrap(), w.files().join("Music").to_str().unwrap()]
+    {
         let r = a.call("POST", "/api/v1/folders", json!({"name": "X", "directory": bad})).await;
         assert!(r.status == 400 || r.status == 409, "{bad}: {:?}", r.body);
     }
@@ -505,7 +615,10 @@ async fn changes_made_on_the_server() {
     until("the folder is missed", || h.state().missing).await;
     assert_eq!(a.get("/api/v1/status").await["missing_folders"][0]["name"], "Share");
     assert_eq!(a.get(&format!("/api/v1/folders/{i}/entries")).await["items"].as_array().unwrap().len(), 1);
-    assert_eq!(a.raw("PUT", &format!("/api/v1/folders/{i}/files?path=/x"), &[], "x").await.code(), "folder_missing");
+    assert_eq!(
+        a.raw("PUT", &format!("/api/v1/folders/{i}/files?path=/x"), &[], "x").await.code(),
+        "folder_missing"
+    );
     fs::remove_dir(&dir).unwrap();
     fs::rename(&away, &dir).unwrap();
     until("the folder is back", || !h.state().missing && app.disk(&i).is_ok()).await;
@@ -530,10 +643,10 @@ async fn damage_is_noticed_and_healed() {
     use std::os::unix::fs::MetadataExt;
     let m = fs::metadata(&file).unwrap();
     w.db()
-        .execute("UPDATE library SET mtime_ns=?1, change_ns=?2, verified_at=1 WHERE name='photo.jpg'", [
-            m.mtime() * 1_000_000_000 + m.mtime_nsec(),
-            m.ctime() * 1_000_000_000 + m.ctime_nsec(),
-        ])
+        .execute(
+            "UPDATE library SET mtime_ns=?1, change_ns=?2, verified_at=1 WHERE name='photo.jpg'",
+            [m.mtime() * 1_000_000_000 + m.mtime_nsec(), m.ctime() * 1_000_000_000 + m.ctime_nsec()],
+        )
         .unwrap();
     // Verification has its own rhythm, so this does one file's worth of it.
     let hash = Content::of(b"precious").hash;
@@ -543,7 +656,12 @@ async fn damage_is_noticed_and_healed() {
     std::thread::spawn(move || trove_server::library::verify(&app));
     let app = w.app().clone();
     until("the damage is noticed", || {
-        app.db.read(|c| Ok(c.query_row("SELECT count(*) FROM library WHERE damaged=1", [], |r| r.get::<_, i64>(0))?)).unwrap() == 1
+        app.db
+            .read(|c| {
+                Ok(c.query_row("SELECT count(*) FROM library WHERE damaged=1", [], |r| r.get::<_, i64>(0))?)
+            })
+            .unwrap()
+            == 1
     })
     .await;
     assert_eq!(c.get(&w.at("/wanted")).await["contents"], json!([hash]));
@@ -568,7 +686,11 @@ async fn the_stream() {
     let mut text = String::new();
     let mut next = async |want: &str| {
         while !text.contains(want) {
-            let f = tokio::time::timeout(Duration::from_secs(10), body.frame()).await.expect(want).expect(want).unwrap();
+            let f = tokio::time::timeout(Duration::from_secs(10), body.frame())
+                .await
+                .expect(want)
+                .expect(want)
+                .unwrap();
             text += std::str::from_utf8(&f.into_data().unwrap()).unwrap();
         }
         text.clear();
@@ -592,30 +714,43 @@ async fn agents() {
     };
     let v = rpc("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})).await;
     assert_eq!(v["result"]["protocolVersion"], "2025-06-18");
-    let r = agent.call("POST", "/mcp", json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+    let r =
+        agent.call("POST", "/mcp", json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
     assert_eq!((r.status, r.body.len()), (202, 0));
     let tools = rpc("tools/list", json!({})).await["result"]["tools"].clone();
     let names: Vec<_> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"upload_file") && names.contains(&"revoke_device"));
     // Neither what its key may not do, nor what is not for agents.
-    assert!(!names.contains(&"create_key") && !names.contains(&"set_access") && !names.contains(&"submit_ops"));
+    assert!(
+        !names.contains(&"create_key") && !names.contains(&"set_access") && !names.contains(&"submit_ops")
+    );
     let revoke = tools.as_array().unwrap().iter().find(|t| t["name"] == "revoke_device").unwrap().clone();
-    assert_eq!((&revoke["annotations"]["readOnlyHint"], &revoke["annotations"]["destructiveHint"]), (&json!(false), &json!(true)));
+    assert_eq!(
+        (&revoke["annotations"]["readOnlyHint"], &revoke["annotations"]["destructiveHint"]),
+        (&json!(false), &json!(true))
+    );
 
     let tool = async |name: &str, args: Value| {
         let v = rpc("tools/call", json!({"name": name, "arguments": args})).await["result"].clone();
         (v["isError"].as_bool().unwrap(), v["content"][0]["text"].as_str().unwrap().to_string())
     };
-    let (bad, t) = tool("upload_file", json!({"folder_id": w.folder, "path": "/note.md", "content": "remember"})).await;
+    let (bad, t) =
+        tool("upload_file", json!({"folder_id": w.folder, "path": "/note.md", "content": "remember"})).await;
     assert!(!bad, "{t}");
     let id = serde_json::from_str::<Value>(&t).unwrap()["entry"]["entry_id"].clone();
-    assert_eq!(tool("download_file", json!({"folder_id": w.folder, "entry_id": id})).await, (false, "remember".into()));
+    assert_eq!(
+        tool("download_file", json!({"folder_id": w.folder, "entry_id": id})).await,
+        (false, "remember".into())
+    );
     let (bad, t) = tool("create_key", json!({"label": "x"})).await;
     assert!(bad && t.contains("forbidden"), "{t}");
     let (bad, t) = tool("get_entry", json!({"folder_id": w.folder, "entry_id": "nope", "extra": 1})).await;
     assert!(bad && t.contains("extra"), "{t}");
     let e = agent.get("/api/v1/events?type=file.created").await;
-    assert_eq!((e["items"][0]["key_label"].as_str(), e["items"][0]["operation"].as_str()), (Some("Hermes"), Some("upload_file")));
+    assert_eq!(
+        (e["items"][0]["key_label"].as_str(), e["items"][0]["operation"].as_str()),
+        (Some("Hermes"), Some("upload_file"))
+    );
     assert_eq!(agent.call("GET", "/mcp", Value::Null).await.status, 405);
 }
 
@@ -623,7 +758,8 @@ async fn agents() {
 async fn events_show_only_what_one_may_see() {
     let w = World::new().await;
     let vera = w.key("Vera", "viewer").await;
-    let out = w.admin.with(w.admin.post("/api/v1/keys", json!({"label": "Out"})).await["secret"].as_str().unwrap());
+    let out =
+        w.admin.with(w.admin.post("/api/v1/keys", json!({"label": "Out"})).await["secret"].as_str().unwrap());
     w.admin.raw("PUT", &w.at("/files?path=/shared.txt"), &[], "x").await;
     let v = vera.get("/api/v1/events").await;
     let v = v["items"].as_array().unwrap();
@@ -631,7 +767,14 @@ async fn events_show_only_what_one_may_see() {
     assert!(shared["ip"].is_null() && shared["key_label"] == "Sam");
     assert!(!v.iter().any(|e| e["type"] == "config.updated" || e["type"] == "server.started"));
     let o = out.get("/api/v1/events").await;
-    assert!(o["items"].as_array().unwrap().iter().all(|e| e["key_label"] == "Out" || e["data"]["target_key_id"].is_string()), "{o}");
+    assert!(
+        o["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["key_label"] == "Out" || e["data"]["target_key_id"].is_string()),
+        "{o}"
+    );
     // Paging gives everything once.
     let all = w.admin.get("/api/v1/events?limit=1000").await["items"].as_array().unwrap().len();
     let (mut n, mut before) = (0, String::new());
@@ -644,7 +787,10 @@ async fn events_show_only_what_one_may_see() {
         }
     }
     assert!(n >= all, "{n} of {all}");
-    assert_eq!(w.admin.call("GET", "/api/v1/events?type=nonsense", Value::Null).await.code(), "invalid_request");
+    assert_eq!(
+        w.admin.call("GET", "/api/v1/events?type=nonsense", Value::Null).await.code(),
+        "invalid_request"
+    );
     let csv = w.admin.raw("GET", "/api/v1/events/export?format=csv&type=file.*", &[], "").await;
     assert!(csv.body.starts_with(b"id,at,type"), "{:?}", csv.body);
 }
@@ -683,7 +829,10 @@ async fn backup_and_restore() {
         assert!(i < 200, "{l}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(c.call("GET", &w.at(&format!("/changes?since={cursor}")), Value::Null).await.code(), "cursor_invalid");
+    assert_eq!(
+        c.call("GET", &w.at(&format!("/changes?since={cursor}")), Value::Null).await.code(),
+        "cursor_invalid"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -697,7 +846,13 @@ async fn the_command_line() {
     let more = w.dir.0.join("more");
     fs::create_dir_all(more.join("Photos")).unwrap();
     server::add_library(&s, &more).unwrap();
-    assert!(w.admin.get("/api/v1/library").await["items"].as_array().unwrap().iter().any(|d| d["name"] == "Photos"));
+    assert!(
+        w.admin.get("/api/v1/library").await["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["name"] == "Photos")
+    );
     let live = server::Settings { listen: w.addr, ..settings(&w.dir.0) };
     tokio::task::spawn_blocking(move || server::healthcheck(&live).unwrap()).await.unwrap();
 }
@@ -708,12 +863,18 @@ async fn many_requests_on_one_connection() {
     let conn = w.admin.connect().await;
     let mut jobs = tokio::task::JoinSet::new();
     for i in 0..200 {
-        let (mut conn, r) = (conn.clone(), w.admin.request("PUT", &w.at(&format!("/files?path=/f/{i}.txt")), &[], format!("{i}")));
+        let (mut conn, r) = (
+            conn.clone(),
+            w.admin.request("PUT", &w.at(&format!("/files?path=/f/{i}.txt")), &[], format!("{i}")),
+        );
         jobs.spawn(async move { send(&mut conn, r).await.status });
     }
     while let Some(s) = jobs.join_next().await {
         assert_eq!(s.unwrap(), 200);
     }
-    assert_eq!(w.admin.get(&w.at("/entries?path=/f&limit=1000")).await["items"].as_array().unwrap().len(), 200);
+    assert_eq!(
+        w.admin.get(&w.at("/entries?path=/f&limit=1000")).await["items"].as_array().unwrap().len(),
+        200
+    );
     until("all are on disk", || fs::read_dir(w.files().join("f")).is_ok_and(|d| d.count() == 200)).await;
 }

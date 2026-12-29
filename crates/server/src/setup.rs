@@ -13,7 +13,10 @@ use crate::{
 };
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
-use std::{fs, path::{Path, PathBuf}};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 use trove_core::time::now_ms;
 
 /// What was found, in the words of somebody who does not run servers for a living.
@@ -27,38 +30,67 @@ fn checks(app: &App) -> Vec<Value> {
             "Trove's own data",
             "warning",
             format!("{} goes through Unraid's /mnt/user, which is slow for a database.", app.data.display()),
-            Some("Change the data path in the container's settings to the pool itself, such as /mnt/cache/appdata/trove."),
+            Some(
+                "Change the data path in the container's settings to the pool itself, such as /mnt/cache/appdata/trove.",
+            ),
         ),
         Some(kind) => add(
             "Trove's own data",
             if kind == "NFS" || kind == "SMB" { "problem" } else { "warning" },
-            format!("{} is on {kind}, which does not lock files reliably. The database could be damaged.", app.data.display()),
+            format!(
+                "{} is on {kind}, which does not lock files reliably. The database could be damaged.",
+                app.data.display()
+            ),
             Some("Put Trove's data on a disk of this server. The files themselves can be anywhere."),
         ),
         None => add("Trove's own data", "ok", format!("{} is on a local disk.", app.data.display()), None),
     }
     let (free, total) = space(&app.data).unwrap_or((0, 0));
     if free < 1 << 30 {
-        add("Space for the database", "warning", format!("Only {} is free.", size(free)), Some("Free some space, or choose another disk."));
+        add(
+            "Space for the database",
+            "warning",
+            format!("Only {} is free.", size(free)),
+            Some("Free some space, or choose another disk."),
+        );
     } else {
         add("Space for the database", "ok", format!("{} of {} is free.", size(free), size(total)), None);
     }
     // A certificate from the future is refused, and versions would expire at the wrong time.
     if now_ms() < 1_767_225_600_000 {
-        add("Clock", "problem", "The clock of this machine is wrong.".into(), Some("Set the date and time, or turn on network time."));
+        add(
+            "Clock",
+            "problem",
+            "The clock of this machine is wrong.".into(),
+            Some("Set the date and time, or turn on network time."),
+        );
     } else {
         add("Clock", "ok", "The clock looks right.".into(), None);
     }
     let m = &app.machine;
     if m.memory < 400 << 20 {
-        add("Memory", "warning", format!("{} is less than Trove was tested with.", size(m.memory)), Some("It should work, but give it 512 MB if you can."));
+        add(
+            "Memory",
+            "warning",
+            format!("{} is less than Trove was tested with.", size(m.memory)),
+            Some("It should work, but give it 512 MB if you can."),
+        );
     } else {
         let s = if m.cores == 1 { "" } else { "s" };
-        add("Machine", "ok", format!("{} processor core{s} and {} of memory.", m.cores, size(m.memory)), None);
+        add(
+            "Machine",
+            "ok",
+            format!("{} processor core{s} and {} of memory.", m.cores, size(m.memory)),
+            None,
+        );
     }
     if let Err(e) = writable(&app.data.join("files")) {
-        add("Writing files", "problem", format!("Trove cannot write to {}: {e}", app.data.join("files").display()),
-            Some("Give the user that Trove runs as permission to write there."));
+        add(
+            "Writing files",
+            "problem",
+            format!("Trove cannot write to {}: {e}", app.data.join("files").display()),
+            Some("Give the user that Trove runs as permission to write there."),
+        );
     }
     out
 }
@@ -86,7 +118,10 @@ fn places(app: &App) -> Vec<Value> {
     let own = app.data.join("files");
     let mut dirs: Vec<PathBuf> = vec![own.clone()];
     dirs.extend(mounts().into_iter().filter(|m| {
-        let system = ["/", "/boot", "/etc", "/proc", "/sys", "/dev", "/run", "/tmp", "/var/lib", "/usr", "/snap", "/nix"];
+        let system = [
+            "/", "/boot", "/etc", "/proc", "/sys", "/dev", "/run", "/tmp", "/var/lib", "/usr", "/snap",
+            "/nix",
+        ];
         // In a container, files such as /etc/hosts are mounted too. Below /data only files/ can hold folders.
         m.is_dir()
             && !system.iter().any(|s| m == Path::new(s) || (*s != "/" && m.starts_with(s)))
@@ -99,7 +134,9 @@ fn places(app: &App) -> Vec<Value> {
         let Some((free, total)) = space(&d) else { continue };
         let note = match (&w, machine::risky_for_database(&d)) {
             (Err(e), _) => Some(format!("Trove cannot write here: {e}")),
-            (_, Some("NFS" | "SMB")) => Some("A network share. It works, and changes made by others are noticed within 10 minutes.".into()),
+            (_, Some("NFS" | "SMB")) => Some(
+                "A network share. It works, and changes made by others are noticed within 10 minutes.".into(),
+            ),
             _ => None,
         };
         let own = d == own;
@@ -125,8 +162,29 @@ fn mounts() -> Vec<PathBuf> {
     for line in text.lines() {
         let Some((left, right)) = line.split_once(" - ") else { continue };
         let kind = right.split(' ').next().unwrap_or("");
-        let real = ["ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "bcachefs", "ntfs3", "exfat", "nfs", "nfs4", "cifs",
-            "smb3", "fuse.shfs", "fuseblk", "fuse.mergerfs", "9p", "virtiofs", "jfs", "reiserfs"];
+        let real = [
+            "ext2",
+            "ext3",
+            "ext4",
+            "xfs",
+            "btrfs",
+            "zfs",
+            "f2fs",
+            "bcachefs",
+            "ntfs3",
+            "exfat",
+            "nfs",
+            "nfs4",
+            "cifs",
+            "smb3",
+            "fuse.shfs",
+            "fuseblk",
+            "fuse.mergerfs",
+            "9p",
+            "virtiofs",
+            "jfs",
+            "reiserfs",
+        ];
         if let Some(at) = left.split(' ').nth(4).filter(|_| real.contains(&kind)) {
             out.push(PathBuf::from(at.replace("\\040", " ").replace("\\134", "\\")));
         }
@@ -135,7 +193,11 @@ fn mounts() -> Vec<PathBuf> {
 }
 
 fn suggested(app: &App, places: &[Value]) -> Value {
-    let best = places.first().and_then(|p| p["path"].as_str()).map(PathBuf::from).unwrap_or_else(|| app.data.join("files"));
+    let best = places
+        .first()
+        .and_then(|p| p["path"].as_str())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| app.data.join("files"));
     let host = machine::hostname();
     // Docker names containers by their ID, which says nothing to anybody.
     let random = host.len() == 12 && host.bytes().all(|b| b.is_ascii_hexdigit());
@@ -195,13 +257,20 @@ pub fn run_setup(call: &Call, tx: &mut Tx) -> Result<Value> {
     if let Some(a) = settings.get("address").and_then(Value::as_str)
         && split_address(a).is_none()
     {
-        return Err(ApiError::invalid("address must look like nas.local or 192.168.1.20, with a port if needed"));
+        return Err(ApiError::invalid(
+            "address must look like nas.local or 192.168.1.20, with a port if needed",
+        ));
     }
     let (before, after) = Config::update(tx.c, &settings)?;
 
-    let library = call.text("library").or(guess["library"].as_str()).map(PathBuf::from).unwrap_or_else(|| app.data.join("files"));
+    let library = call
+        .text("library")
+        .or(guess["library"].as_str())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| app.data.join("files"));
     if library != app.data.join("files") {
-        writable(&library).map_err(|e| ApiError::invalid(format!("Trove cannot write to {}: {e}", library.display())))?;
+        writable(&library)
+            .map_err(|e| ApiError::invalid(format!("Trove cannot write to {}: {e}", library.display())))?;
         folders::add_root(&app.data, tx.c, &library, true)?;
     }
     let want = call.args.get("folder").unwrap_or(&guess["folder"]);

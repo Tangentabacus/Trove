@@ -9,11 +9,7 @@ use crate::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
-use std::{
-    collections::HashMap,
-    net::IpAddr,
-    sync::Mutex,
-};
+use std::{collections::HashMap, net::IpAddr, sync::Mutex};
 use trove_core::{hash::Hash, secret};
 
 pub const BROWSER_IDLE: i64 = 12 * 3_600_000;
@@ -78,7 +74,12 @@ fn scopes_of(json: &str) -> Vec<String> {
 }
 
 /// Looks a secret up. The error is the reason, which only the log gets to see.
-pub fn authenticate(app: &App, c: &Connection, token: &str, now: i64) -> Result<std::result::Result<Caller, &'static str>> {
+pub fn authenticate(
+    app: &App,
+    c: &Connection,
+    token: &str,
+    now: i64,
+) -> Result<std::result::Result<Caller, &'static str>> {
     let canonical = match secret::parse(token) {
         Ok(t) => t,
         Err(secret::Bad::Checksum) => return Ok(Err("checksum")),
@@ -156,7 +157,9 @@ pub fn authenticate(app: &App, c: &Connection, token: &str, now: i64) -> Result<
             return Ok(Err("expired"));
         }
         let label: Option<String> = c
-            .query_row("SELECT label FROM key WHERE key_id=?1 AND revoked_at IS NULL", [&h.key_id], |r| r.get(0))
+            .query_row("SELECT label FROM key WHERE key_id=?1 AND revoked_at IS NULL", [&h.key_id], |r| {
+                r.get(0)
+            })
             .optional()?;
         let Some(label) = label else { return Ok(Err("revoked")) };
         let device_id = match &h.device_id {
@@ -217,11 +220,10 @@ impl Seen {
     pub fn write(&self, tx: &mut Tx) -> Result<()> {
         let (Some(id), ip) = (&self.actor.device_id, &self.actor.ip) else { return Ok(()) };
         type Row = (Option<i64>, Option<String>);
-        let (last, old_ip): Row = tx.c.query_row(
-            "SELECT last_seen_at, last_ip FROM device WHERE device_id=?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        let (last, old_ip): Row =
+            tx.c.query_row("SELECT last_seen_at, last_ip FROM device WHERE device_id=?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
         let expires = self.browser.then_some(self.at + BROWSER_IDLE);
         tx.c.prepare_cached(
             "UPDATE device SET last_seen_at=max(ifnull(last_seen_at,0),?2), last_ip=?3, silent_at=NULL,
@@ -233,7 +235,11 @@ impl Seen {
             let who = self.actor.device_name.as_deref().unwrap_or("A device");
             let msg = format!("{who} connected from {}", ip.as_deref().unwrap_or("an unknown address"));
             let credential = if self.by_key { "key" } else { "device" };
-            Event::new("auth.used", msg).data(json!({"credential": credential})).insert(tx.c, self.at, &self.actor)?;
+            Event::new("auth.used", msg).data(json!({"credential": credential})).insert(
+                tx.c,
+                self.at,
+                &self.actor,
+            )?;
         }
         Ok(())
     }
@@ -265,7 +271,9 @@ impl Who {
         }
         if let Some(f) = folder {
             let live: bool = c
-                .prepare_cached("SELECT EXISTS (SELECT 1 FROM folder WHERE folder_id=?1 AND removed_at IS NULL)")?
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM folder WHERE folder_id=?1 AND removed_at IS NULL)",
+                )?
                 .query_row([f], |r| r.get(0))?;
             if !live {
                 return Err(ApiError::not_found("folder"));
@@ -290,9 +298,15 @@ impl Who {
         // Without any role, not even the existence of the folder is given away.
         if let (Some(need), Some(_)) = (self.role(), folder) {
             return Err(match role {
-                None if who.has("audit.read") => denied("role", need, format!("This key needs the role {need} on this folder.")),
-                None => ApiError { denied: Some(("role", Some(need.into()))), ..ApiError::not_found("folder") },
-                Some(r) => denied("role", need, format!("This key is {r} on this folder and needs to be {need}.")),
+                None if who.has("audit.read") => {
+                    denied("role", need, format!("This key needs the role {need} on this folder."))
+                }
+                None => {
+                    ApiError { denied: Some(("role", Some(need.into()))), ..ApiError::not_found("folder") }
+                }
+                Some(r) => {
+                    denied("role", need, format!("This key is {r} on this folder and needs to be {need}."))
+                }
             });
         }
         let need = self.parts().next().unwrap_or("admin");
@@ -306,7 +320,10 @@ pub fn denied(reason: &'static str, need: &str, message: String) -> ApiError {
         "scope" => "Ask an admin to change the key's scopes.",
         _ => "Ask an owner of the folder or an admin to change the key's role.",
     };
-    ApiError { denied: Some((reason, Some(need.into()))), ..ApiError::new(Code::Forbidden, message).hint(hint) }
+    ApiError {
+        denied: Some((reason, Some(need.into()))),
+        ..ApiError::new(Code::Forbidden, message).hint(hint)
+    }
 }
 
 /// Failed sign-ins per address.
@@ -375,9 +392,11 @@ pub fn log_denied(app: &App, actor: &Actor, ip: IpAddr, reason: &'static str, ne
 
 /// The hash of a key's current secret, if any; used by tests and the command line.
 pub fn current_secret(c: &Connection, key: &str) -> Result<Option<Hash>> {
-    Ok(c.query_row("SELECT secret_hash FROM key_secret WHERE key_id=?1 AND expires_at IS NULL", [key], |r| hash_col(r, 0))
-        .optional()?
-        .flatten())
+    Ok(c.query_row("SELECT secret_hash FROM key_secret WHERE key_id=?1 AND expires_at IS NULL", [key], |r| {
+        hash_col(r, 0)
+    })
+    .optional()?
+    .flatten())
 }
 
 /// Whether a device and its key may still be used.

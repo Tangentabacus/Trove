@@ -381,7 +381,12 @@ impl Sim {
                 println!("    d{i} step {step} {}", show(&c.fs.tree()));
                 for id in c.saved.st.ids() {
                     let b = c.saved.st.base(id)?.unwrap();
-                    println!("        base d{i} {id} {} in {:?} {:?}", b.name, b.parent, c.saved.st.remote(id)?.map(|r| (r.parent, r.name, r.deleted)));
+                    println!(
+                        "        base d{i} {id} {} in {:?} {:?}",
+                        b.name,
+                        b.parent,
+                        c.saved.st.remote(id)?.map(|r| (r.parent, r.name, r.deleted))
+                    );
                 }
             }
             if step == 3 || step == 9 {
@@ -396,7 +401,8 @@ impl Sim {
                         return true;
                     }
                     // Served from wherever the server has it now, as `get_content` does.
-                    let Some(place) = db.read(|c| trove_server::shelf::locate(shelf_fs, c, FOLDER, hash)).unwrap()
+                    let Some(place) =
+                        db.read(|c| trove_server::shelf::locate(shelf_fs, c, FOLDER, hash)).unwrap()
                     else {
                         return false;
                     };

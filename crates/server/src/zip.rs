@@ -11,7 +11,11 @@ use std::{io, sync::Arc};
 use tokio::sync::mpsc;
 use trove_core::proto::Kind;
 
-pub fn stream(app: &Arc<App>, folder: &str, top: &Entry) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
+pub fn stream(
+    app: &Arc<App>,
+    folder: &str,
+    top: &Entry,
+) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
     let (tx, rx) = mpsc::channel::<io::Result<Bytes>>(2);
     let (app, folder, top) = (app.clone(), folder.to_string(), top.clone());
     tokio::task::spawn_blocking(move || {
@@ -66,14 +70,27 @@ impl Zip {
             todo.extend(dirs.into_iter().rev());
         }
         if !missing.is_empty() {
-            let text = format!("These files were changing or damaged on the server, so they are not in this zip:\r\n\r\n{missing}");
+            let text = format!(
+                "These files were changing or damaged on the server, so they are not in this zip:\r\n\r\n{missing}"
+            );
             let n = text.len() as u64;
-            self.item(&format!("{}/Not included.txt", top.name), n, trove_core::time::now_ms(), std::iter::once(Ok(text.into())))?;
+            self.item(
+                &format!("{}/Not included.txt", top.name),
+                n,
+                trove_core::time::now_ms(),
+                std::iter::once(Ok(text.into())),
+            )?;
         }
         self.end()
     }
 
-    fn item(&mut self, name: &str, size: u64, mtime: i64, data: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<()> {
+    fn item(
+        &mut self,
+        name: &str,
+        size: u64,
+        mtime: i64,
+        data: impl Iterator<Item = io::Result<Vec<u8>>>,
+    ) -> io::Result<()> {
         let (date, time) = dos_time(mtime);
         let start = self.at;
         let big = size >= BIG;

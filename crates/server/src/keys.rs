@@ -53,10 +53,14 @@ fn key_row(r: &Row) -> rusqlite::Result<Key> {
 }
 
 fn find_key(c: &Connection, id: &str) -> Result<Key> {
-    c.query_row("SELECT key_id, label, scopes, created_at, revoked_at FROM key WHERE key_id=?1", [id], key_row)
-        .optional()?
-        .filter(|k| k.id != SERVER_KEY)
-        .ok_or_else(|| ApiError::not_found("key"))
+    c.query_row(
+        "SELECT key_id, label, scopes, created_at, revoked_at FROM key WHERE key_id=?1",
+        [id],
+        key_row,
+    )
+    .optional()?
+    .filter(|k| k.id != SERVER_KEY)
+    .ok_or_else(|| ApiError::not_found("key"))
 }
 fn live_key(c: &Connection, id: &str) -> Result<Key> {
     let k = find_key(c, id)?;
@@ -73,7 +77,11 @@ fn key_json(c: &Connection, k: &Key) -> Result<Value> {
         |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0))),
     )?;
     let grace: Option<i64> = c
-        .query_row("SELECT max(expires_at) FROM key_secret WHERE key_id=?1 AND expires_at>?2", params![k.id, time::now_ms()], |r| r.get(0))
+        .query_row(
+            "SELECT max(expires_at) FROM key_secret WHERE key_id=?1 AND expires_at>?2",
+            params![k.id, time::now_ms()],
+            |r| r.get(0),
+        )
         .optional()?
         .flatten();
     Ok(json!({
@@ -85,7 +93,11 @@ fn key_json(c: &Connection, k: &Key) -> Result<Value> {
 
 pub fn get_self(call: &Call, c: &Connection) -> Result<Value> {
     let w = call.who();
-    let device = c.query_row(&format!("SELECT {DEVICE_COLS} FROM device WHERE device_id=?1"), [&w.device_id], device_row)?;
+    let device = c.query_row(
+        &format!("SELECT {DEVICE_COLS} FROM device WHERE device_id=?1"),
+        [&w.device_id],
+        device_row,
+    )?;
     Ok(json!({
         "key_id": w.key_id, "label": w.key_label, "scopes": w.scopes, "access": access_of(c, &w.key_id)?,
         "device": device, "server_name": call.app.config().server_name, "version": env!("CARGO_PKG_VERSION"),
@@ -93,7 +105,9 @@ pub fn get_self(call: &Call, c: &Connection) -> Result<Value> {
 }
 
 pub fn list_keys(_: &Call, c: &Connection) -> Result<Value> {
-    let mut q = c.prepare("SELECT key_id, label, scopes, created_at, revoked_at FROM key WHERE key_id<>?1 ORDER BY key_id")?;
+    let mut q = c.prepare(
+        "SELECT key_id, label, scopes, created_at, revoked_at FROM key WHERE key_id<>?1 ORDER BY key_id",
+    )?;
     let keys: Vec<Key> = q.query_map([SERVER_KEY], key_row)?.collect::<rusqlite::Result<_>>()?;
     let items = keys.iter().map(|k| key_json(c, k)).collect::<Result<Vec<_>>>()?;
     Ok(json!({"items": items, "next": null}))
@@ -109,7 +123,10 @@ pub fn get_key(call: &Call, c: &Connection) -> Result<Value> {
 /// A new secret for a key, stored as its hash.
 fn new_secret(c: &Connection, key: &str, now: i64) -> Result<String> {
     let s = secret::new(secret::KEY);
-    c.execute("INSERT INTO key_secret VALUES (?1,?2,?3,NULL)", params![secret::stored(&s).as_bytes(), key, now])?;
+    c.execute(
+        "INSERT INTO key_secret VALUES (?1,?2,?3,NULL)",
+        params![secret::stored(&s).as_bytes(), key, now],
+    )?;
     Ok(s)
 }
 
@@ -131,16 +148,15 @@ pub fn insert_key(
     access: &[(String, String)],
 ) -> Result<(String, String)> {
     let key = id::new("key_", tx.now);
-    tx.c.execute("INSERT INTO key (key_id, label, scopes, created_at) VALUES (?1,?2,?3,?4)", params![
-        key,
-        label,
-        serde_json::to_string(scopes)?,
-        tx.now
-    ])?;
+    tx.c.execute(
+        "INSERT INTO key (key_id, label, scopes, created_at) VALUES (?1,?2,?3,?4)",
+        params![key, label, serde_json::to_string(scopes)?, tx.now],
+    )?;
     let device = id::new("dev_", tx.now);
-    tx.c.execute("INSERT INTO device (device_id, key_id, kind, name, created_at) VALUES (?1,?2,'direct',?3,?4)", params![
-        device, key, label, tx.now
-    ])?;
+    tx.c.execute(
+        "INSERT INTO device (device_id, key_id, kind, name, created_at) VALUES (?1,?2,'direct',?3,?4)",
+        params![device, key, label, tx.now],
+    )?;
     let s = new_secret(tx.c, &key, tx.now)?;
     if tx.who.key_id.is_none() {
         tx.who.key_id = Some(key.clone());
@@ -162,7 +178,9 @@ pub fn insert_key(
         names.push(json!({"folder_id": f, "name": name, "role": role}));
     }
     let msg = format!("{} created the key {label}", tx.who.label());
-    tx.event(Event::new("key.created", msg).data(json!({"target_key_id": key, "scopes": scopes, "access": names})))?;
+    tx.event(
+        Event::new("key.created", msg).data(json!({"target_key_id": key, "scopes": scopes, "access": names})),
+    )?;
     Ok((key, s))
 }
 
@@ -185,7 +203,8 @@ pub fn create_key(call: &Call, tx: &mut Tx) -> Result<Value> {
 
 /// Refuses a change that would leave nobody able to manage the server.
 fn keep_an_admin(c: &Connection, except: &str) -> Result<()> {
-    let mut q = c.prepare("SELECT key_id, label, scopes, created_at, revoked_at FROM key WHERE revoked_at IS NULL")?;
+    let mut q =
+        c.prepare("SELECT key_id, label, scopes, created_at, revoked_at FROM key WHERE revoked_at IS NULL")?;
     let keys: Vec<Key> = q.query_map([], key_row)?.collect::<rusqlite::Result<_>>()?;
     if keys.iter().any(|k| k.id != except && k.scopes.iter().any(|s| s == "admin")) {
         return Ok(());
@@ -222,7 +241,10 @@ pub fn update_key(call: &Call, tx: &mut Tx) -> Result<Value> {
     }
     if !after.is_empty() {
         let msg = format!("{} changed the key {}", tx.who.label(), k.label);
-        tx.event(Event::new("key.updated", msg).data(json!({"target_key_id": k.id, "before": before, "after": after})))?;
+        tx.event(
+            Event::new("key.updated", msg)
+                .data(json!({"target_key_id": k.id, "before": before, "after": after})),
+        )?;
     }
     key_json(tx.c, &find_key(tx.c, &k.id)?)
 }
@@ -231,19 +253,36 @@ pub fn roll_key(call: &Call, tx: &mut Tx) -> Result<Value> {
     let k = live_key(tx.c, call.need("key_id"))?;
     let (grace, revoke) = (call.whole("grace_seconds").unwrap_or(0), call.flag("revoke_devices"));
     if grace > 0 && revoke {
-        return Err(ApiError::invalid("revoke_devices cannot be combined with grace_seconds: a leaked key must stop now"));
+        return Err(ApiError::invalid(
+            "revoke_devices cannot be combined with grace_seconds: a leaked key must stop now",
+        ));
     }
     let until = tx.now + grace * 1000;
     // An older secret that was still in its grace period ends here.
-    tx.c.execute("UPDATE key_secret SET expires_at=?2 WHERE key_id=?1 AND expires_at>?2", params![k.id, tx.now])?;
-    tx.c.execute("UPDATE key_secret SET expires_at=?2 WHERE key_id=?1 AND expires_at IS NULL", params![k.id, until])?;
+    tx.c.execute(
+        "UPDATE key_secret SET expires_at=?2 WHERE key_id=?1 AND expires_at>?2",
+        params![k.id, tx.now],
+    )?;
+    tx.c.execute(
+        "UPDATE key_secret SET expires_at=?2 WHERE key_id=?1 AND expires_at IS NULL",
+        params![k.id, until],
+    )?;
     let s = new_secret(tx.c, &k.id, tx.now)?;
-    let gone = if revoke { revoke_devices(tx, "WHERE key_id=?1 AND kind IN ('sync','browser')", [&k.id], "key_rolled")? } else { vec![] };
+    let gone = if revoke {
+        revoke_devices(tx, "WHERE key_id=?1 AND kind IN ('sync','browser')", [&k.id], "key_rolled")?
+    } else {
+        vec![]
+    };
     let grace_until = at((grace > 0).then_some(until));
     let msg = format!("{} replaced the secret of the key {}", tx.who.label(), k.label);
-    tx.event(Event::new("key.rolled", msg).data(json!({"target_key_id": k.id, "grace_until": grace_until, "devices_revoked": gone})))?;
+    tx.event(
+        Event::new("key.rolled", msg)
+            .data(json!({"target_key_id": k.id, "grace_until": grace_until, "devices_revoked": gone})),
+    )?;
     let mut v = key_json(tx.c, &k)?;
-    v["devices"] = devices(tx.c, "WHERE key_id=?1 AND revoked_at IS NULL AND kind<>'direct' ORDER BY name", [&k.id])?.into();
+    v["devices"] =
+        devices(tx.c, "WHERE key_id=?1 AND revoked_at IS NULL AND kind<>'direct' ORDER BY name", [&k.id])?
+            .into();
     Ok(with_secret(&call.app, v, &s))
 }
 
@@ -254,11 +293,16 @@ pub fn revoke_key(call: &Call, tx: &mut Tx) -> Result<Value> {
             keep_an_admin(tx.c, &k.id)?;
         }
         tx.c.execute("UPDATE key SET revoked_at=?2 WHERE key_id=?1", params![k.id, tx.now])?;
-        tx.c.execute("UPDATE key_secret SET expires_at=?2 WHERE key_id=?1 AND (expires_at IS NULL OR expires_at>?2)", params![k.id, tx.now])?;
+        tx.c.execute(
+            "UPDATE key_secret SET expires_at=?2 WHERE key_id=?1 AND (expires_at IS NULL OR expires_at>?2)",
+            params![k.id, tx.now],
+        )?;
         let gone = revoke_devices(tx, "WHERE key_id=?1", [&k.id], "key_revoked")?;
         tx.fx.access.insert(k.id.clone());
         let msg = format!("{} revoked the key {}", tx.who.label(), k.label);
-        tx.event(Event::new("key.revoked", msg).data(json!({"target_key_id": k.id, "devices_revoked": gone})))?;
+        tx.event(
+            Event::new("key.revoked", msg).data(json!({"target_key_id": k.id, "devices_revoked": gone})),
+        )?;
     }
     key_json(tx.c, &find_key(tx.c, &k.id)?)
 }
@@ -299,8 +343,11 @@ fn device_folders(c: &Connection, device: &str) -> Result<Value> {
     for (folder, name, cursor, status, reported) in rows {
         let mut v: Value = serde_json::from_str(&status).unwrap_or_else(|_| json!({}));
         let seq: i64 = cursor.split('-').next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        let behind: i64 =
-            c.query_row("SELECT count(*) FROM entry WHERE folder_id=?1 AND rev>?2", params![folder, seq], |r| r.get(0))?;
+        let behind: i64 = c.query_row(
+            "SELECT count(*) FROM entry WHERE folder_id=?1 AND rev>?2",
+            params![folder, seq],
+            |r| r.get(0),
+        )?;
         v["folder_id"] = folder.into();
         v["name"] = name.into();
         v["behind"] = behind.into();
@@ -351,7 +398,8 @@ pub fn update_device(call: &Call, tx: &mut Tx) -> Result<Value> {
     }
     if d["name"] != name.as_str() {
         tx.c.execute("UPDATE device SET name=?2 WHERE device_id=?1", [call.need("device_id"), &name])?;
-        let msg = format!("{} renamed the device {} to {name}", tx.who.label(), d["name"].as_str().unwrap_or(""));
+        let msg =
+            format!("{} renamed the device {} to {name}", tx.who.label(), d["name"].as_str().unwrap_or(""));
         tx.event(Event::new("device.updated", msg).data(json!({
             "target_device_id": d["device_id"], "before": {"name": d["name"]}, "after": {"name": name}
         })))?;
@@ -361,11 +409,10 @@ pub fn update_device(call: &Call, tx: &mut Tx) -> Result<Value> {
 
 /// Ends devices, with an event for each. Returns their IDs.
 fn revoke_devices(tx: &mut Tx, which: &str, p: impl rusqlite::Params, cause: &str) -> Result<Vec<String>> {
-    let rows: Vec<(String, String)> = tx
-        .c
-        .prepare(&format!("SELECT device_id, name FROM device {which} AND revoked_at IS NULL"))?
-        .query_map(p, |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
+    let rows: Vec<(String, String)> =
+        tx.c.prepare(&format!("SELECT device_id, name FROM device {which} AND revoked_at IS NULL"))?
+            .query_map(p, |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
     for (id, name) in &rows {
         tx.c.execute("UPDATE device SET revoked_at=?2 WHERE device_id=?1", params![id, tx.now])?;
         let msg = format!("{} cut off the device {name}", tx.who.label());
@@ -384,7 +431,11 @@ pub fn revoke_device(call: &Call, tx: &mut Tx) -> Result<Value> {
     }
     // A stolen computer must not be able to cut off the rest.
     if w.kind == "sync" && id != w.device_id {
-        return Err(crate::auth::denied("scope", "a key or browser", "A computer can only cut off itself.".into()));
+        return Err(crate::auth::denied(
+            "scope",
+            "a key or browser",
+            "A computer can only cut off itself.".into(),
+        ));
     }
     let mut gone = revoke_devices(tx, "WHERE device_id=?1", [id], "request")?;
     if !call.flag("keep_added") {
@@ -401,8 +452,11 @@ pub fn revoke_device(call: &Call, tx: &mut Tx) -> Result<Value> {
 pub fn register_device(call: &Call, tx: &mut Tx) -> Result<Value> {
     let w = call.who();
     if w.via == Via::Device {
-        return Err(ApiError::new(Code::Forbidden, "Registering a device needs the key itself or a handoff code.")
-            .hint("Use create_handoff to add a device from this one."));
+        return Err(ApiError::new(
+            Code::Forbidden,
+            "Registering a device needs the key itself or a handoff code.",
+        )
+        .hint("Use create_handoff to add a device from this one."));
     }
     let kind = call.need("kind");
     let mut added_by = None;
@@ -440,13 +494,18 @@ pub fn register_device(call: &Call, tx: &mut Tx) -> Result<Value> {
     {
         return Err(ApiError::of(Code::Unauthorized));
     }
-    let msg = format!("{} added the {} {name}", tx.who.label(), if kind == "sync" { "computer" } else { "browser" });
+    let msg = format!(
+        "{} added the {} {name}",
+        tx.who.label(),
+        if kind == "sync" { "computer" } else { "browser" }
+    );
     (tx.who.device_id, tx.who.device_name) = (Some(id.clone()), Some(name));
     tx.event(Event::new("device.registered", msg).data(json!({
         "added_by": added_by, "kind": kind, "shared": call.flag("shared"), "platform": call.text("platform"),
         "app_version": call.text("app_version"),
     })))?;
-    let mut v = tx.c.query_row(&format!("SELECT {DEVICE_COLS} FROM device WHERE device_id=?1"), [&id], device_row)?;
+    let mut v =
+        tx.c.query_row(&format!("SELECT {DEVICE_COLS} FROM device WHERE device_id=?1"), [&id], device_row)?;
     v["token"] = token.into();
     Ok(v)
 }

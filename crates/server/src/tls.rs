@@ -98,7 +98,8 @@ fn fingerprint(pem: &[u8]) -> String {
 }
 
 fn all_names(names: &[String]) -> Vec<String> {
-    let mut all = vec!["localhost".to_string(), "127.0.0.1".into(), crate::machine::hostname().to_lowercase()];
+    let mut all =
+        vec!["localhost".to_string(), "127.0.0.1".into(), crate::machine::hostname().to_lowercase()];
     all.extend(names.iter().map(|n| n.to_lowercase()));
     all.retain(|n| crate::config::valid_host(n));
     all.sort();

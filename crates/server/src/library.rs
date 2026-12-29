@@ -85,7 +85,8 @@ impl FolderHandle {
     }
     pub fn fs(&self) -> Result<Arc<RealFs>> {
         self.fs.read().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(|| {
-            ApiError::of(Code::FolderMissing).hint("If this lasts, check that the disk is mounted on the server.")
+            ApiError::of(Code::FolderMissing)
+                .hint("If this lasts, check that the disk is mounted on the server.")
         })
     }
     fn set_fs(&self, f: Option<Arc<RealFs>>) {
@@ -104,7 +105,8 @@ impl App {
 pub fn refresh(app: &Arc<App>) {
     let rows = app.db.read(|c| {
         let mut q = c.prepare("SELECT folder_id, name, directory FROM folder WHERE removed_at IS NULL")?;
-        let rows = q.query_map([], |r| Ok(Folder { id: r.get(0)?, name: r.get(1)?, directory: r.get(2)? }))?;
+        let rows =
+            q.query_map([], |r| Ok(Folder { id: r.get(0)?, name: r.get(1)?, directory: r.get(2)? }))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     });
     let Ok(rows) = rows else { return };
@@ -383,7 +385,10 @@ impl Worker {
                 let _ = fs::remove_file(dir.join(".trove/probe"));
             }
             if let Err(e) = &w {
-                eprintln!("note: no file events for {}: {e}. It is compared every 10 minutes instead.", dir.display());
+                eprintln!(
+                    "note: no file events for {}: {e}. It is compared every 10 minutes instead.",
+                    dir.display()
+                );
             }
             h.send(Msg::Watching(w.ok()));
             h.send(Msg::Compare);
@@ -496,7 +501,8 @@ impl Worker {
         }
         if marks.all && !done.again.all {
             self.compare_took = took;
-            let sees = self.watcher.is_some() && self.sees.as_ref().is_some_and(|s| s.load(Ordering::Relaxed));
+            let sees =
+                self.watcher.is_some() && self.sees.as_ref().is_some_and(|s| s.load(Ordering::Relaxed));
             let every = if done.changed && more {
                 Duration::from_secs(60)
             } else if sees {
@@ -547,9 +553,8 @@ impl Worker {
 
     fn checked(&mut self, id: &str, stat: &Stat, intact: bool) -> Result<()> {
         let Some(shelf) = &self.shelf else { return Ok(()) };
-        let base = self.app.db.read(|c| {
-            Ok(crate::libstate::LibState { c, folder: &self.folder.id }.base(id)?)
-        })?;
+        let base =
+            self.app.db.read(|c| Ok(crate::libstate::LibState { c, folder: &self.folder.id }.base(id)?))?;
         // Only if nobody has touched it since.
         if !base.is_some_and(|b| b.stat.unchanged(stat)) {
             return Ok(());
@@ -573,7 +578,12 @@ impl Worker {
         let config = self.app.config();
         let now = now_ms();
         let f = &self.folder;
-        self.drop_versions("retention", "superseded_at<?2", now - config.retention_days * crate::config::DAY, i64::MAX)?;
+        self.drop_versions(
+            "retention",
+            "superseded_at<?2",
+            now - config.retention_days * crate::config::DAY,
+            i64::MAX,
+        )?;
 
         // Uploads that nobody came back for, unless something still has to be made from them.
         let old: Vec<Hash> = self.app.db.read(|c| {
@@ -587,7 +597,10 @@ impl Worker {
         })?;
         for h in old {
             self.app.db.write(Actor::none(), |tx| {
-                tx.c.execute("DELETE FROM upload WHERE folder_id=?1 AND content_hash=?2", params![f.id, h.as_bytes()])?;
+                tx.c.execute(
+                    "DELETE FROM upload WHERE folder_id=?1 AND content_hash=?2",
+                    params![f.id, h.as_bytes()],
+                )?;
                 Ok(())
             })?;
             let _ = real.remove(&part(&h));
@@ -603,7 +616,9 @@ impl Worker {
             if self.low_at.is_none_or(|t| now - t >= crate::config::DAY) {
                 self.low_at = Some(now);
                 let msg = format!("The disk of {} is nearly full, so uploads to it are refused", f.name);
-                self.say(Event::new("server.disk_low", msg).result("failed").data(json!({"free_bytes": free})))?;
+                self.say(
+                    Event::new("server.disk_low", msg).result("failed").data(json!({"free_bytes": free})),
+                )?;
             }
         } else {
             self.low_at = None;
@@ -667,9 +682,8 @@ impl Worker {
 pub fn purge(tx: &mut Tx, folder: &Folder, versions: &[String], cause: &str) -> Result<(u64, i64)> {
     let mut by_entry: BTreeMap<String, (u64, i64)> = BTreeMap::new();
     for v in versions {
-        let row: Option<(String, i64)> = tx
-            .c
-            .prepare_cached(
+        let row: Option<(String, i64)> =
+            tx.c.prepare_cached(
                 "SELECT entry_id, size FROM version JOIN content USING (content_hash) WHERE version_id=?1",
             )?
             .query_row([v], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -835,11 +849,19 @@ pub fn maintain(app: &Arc<App>) {
         }
         let mut results = vec![silent_devices(app)];
         if last_day == 0 {
-            last_day = app.db.read(|c| crate::db::meta(c, "snapshot_at")).ok().flatten().and_then(|t| t.parse().ok()).unwrap_or(0);
+            last_day = app
+                .db
+                .read(|c| crate::db::meta(c, "snapshot_at"))
+                .ok()
+                .flatten()
+                .and_then(|t| t.parse().ok())
+                .unwrap_or(0);
         }
         // Nightly means once a day, in the small hours where the clock allows it.
         let (now, hour) = (now_ms(), now_ms() / 3_600_000 % 24);
-        if now - last_day > crate::config::DAY + 6 * 3_600_000 || (now - last_day > crate::config::DAY / 2 && hour == 3) {
+        if now - last_day > crate::config::DAY + 6 * 3_600_000
+            || (now - last_day > crate::config::DAY / 2 && hour == 3)
+        {
             last_day = now;
             results.push(crate::status::snapshot(app, Actor::none()).map(drop));
             results.push(prune(app));
@@ -915,11 +937,15 @@ fn gather(app: &App) -> Result<()> {
     })?;
     for some in unused.chunks(500) {
         app.db.write(Actor::none(), |tx| {
-            let mut still = tx.c.prepare(&format!("SELECT EXISTS (SELECT 1 FROM content k WHERE content_hash=?1 AND {UNUSED})"))?;
+            let mut still = tx.c.prepare(&format!(
+                "SELECT EXISTS (SELECT 1 FROM content k WHERE content_hash=?1 AND {UNUSED})"
+            ))?;
             for h in some {
                 if still.query_row([h.as_bytes()], |r| r.get(0))? {
-                    tx.c.prepare_cached("DELETE FROM block WHERE content_hash=?1")?.execute([h.as_bytes()])?;
-                    tx.c.prepare_cached("DELETE FROM content WHERE content_hash=?1")?.execute([h.as_bytes()])?;
+                    tx.c.prepare_cached("DELETE FROM block WHERE content_hash=?1")?
+                        .execute([h.as_bytes()])?;
+                    tx.c.prepare_cached("DELETE FROM content WHERE content_hash=?1")?
+                        .execute([h.as_bytes()])?;
                 }
             }
             Ok(())
@@ -941,7 +967,9 @@ fn strays(app: &App) -> Result<()> {
     for (v, dir) in rows {
         let Ok(real) = RealFs::open(Path::new(&dir)) else { continue };
         let _ = real.remove(&version_path(&v));
-        app.db.write(Actor::none(), |tx| Ok(tx.c.execute("DELETE FROM version WHERE version_id=?1", [&v])?))?;
+        app.db.write(Actor::none(), |tx| {
+            Ok(tx.c.execute("DELETE FROM version WHERE version_id=?1", [&v])?)
+        })?;
     }
     for h in app.handles() {
         let Ok(real) = h.fs() else { continue };

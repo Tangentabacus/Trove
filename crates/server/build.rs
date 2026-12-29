@@ -14,7 +14,17 @@ fn main() {
     let mut cargo = Command::new(env::var_os("CARGO").expect("set by cargo"));
     cargo
         .current_dir(&root)
-        .args(["build", "--profile", "wasm", "--locked", "-p", "trove-wasm", "--target", "wasm32-unknown-unknown", "--target-dir"])
+        .args([
+            "build",
+            "--profile",
+            "wasm",
+            "--locked",
+            "-p",
+            "trove-wasm",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--target-dir",
+        ])
         .arg(&target)
         // Flags for the machine this is built for mean nothing here.
         .env_remove("CARGO_ENCODED_RUSTFLAGS")

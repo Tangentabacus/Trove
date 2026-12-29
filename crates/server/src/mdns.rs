@@ -25,7 +25,9 @@ pub async fn run(app: Arc<App>) {
         if let Some(tls) = &app.tls {
             let (a, names) = (app.clone(), app.cert_names());
             let _ = tls;
-            let renewed = crate::http::blocking(move || a.tls.as_ref().map_or(Ok(false), |t| t.renew(&a.db, &names))).await;
+            let renewed =
+                crate::http::blocking(move || a.tls.as_ref().map_or(Ok(false), |t| t.renew(&a.db, &names)))
+                    .await;
             if let Err(e) = renewed {
                 app.internal(&crate::event::Actor::none(), &e);
             }

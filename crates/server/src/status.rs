@@ -12,7 +12,11 @@ use crate::{
 };
 use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
-use std::{fs, sync::{Arc, Mutex, atomic::Ordering}, time::Instant};
+use std::{
+    fs,
+    sync::{Arc, Mutex, atomic::Ordering},
+    time::Instant,
+};
 use trove_core::time::now_ms;
 
 pub fn get_health(call: &Call, _: &Connection) -> Result<Value> {
@@ -30,7 +34,8 @@ pub fn get_status(call: &Call, c: &Connection) -> Result<Value> {
     let app = &call.app;
     app.flush_log();
     let config = app.config();
-    let one = |sql: &str| -> Result<i64> { Ok(c.query_row(sql, [], |r| r.get::<_, Option<i64>>(0))?.unwrap_or(0)) };
+    let one =
+        |sql: &str| -> Result<i64> { Ok(c.query_row(sql, [], |r| r.get::<_, Option<i64>>(0))?.unwrap_or(0)) };
     let mut disks: Vec<Value> = Vec::new();
     let (mut missing, mut issues, mut indexing) = (Vec::new(), 0, Vec::new());
     let mut add = |path: &std::path::Path, holds: &str| {
@@ -49,7 +54,8 @@ pub fn get_status(call: &Call, c: &Connection) -> Result<Value> {
     add(&app.data, "Trove's own data");
     for h in app.handles() {
         let s = h.state();
-        let name: String = c.query_row("SELECT name FROM folder WHERE folder_id=?1", [&h.id], |r| r.get(0))?;
+        let name: String =
+            c.query_row("SELECT name FROM folder WHERE folder_id=?1", [&h.id], |r| r.get(0))?;
         if s.missing {
             missing.push(json!({"folder_id": h.id, "name": name, "directory": h.directory}));
         } else {
@@ -83,7 +89,11 @@ pub fn get_status(call: &Call, c: &Connection) -> Result<Value> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let recent = |result: &str| -> Result<i64> {
-        Ok(c.query_row("SELECT count(*) FROM event WHERE at>?1 AND result=?2", params![call.now - DAY, result], |r| r.get(0))?)
+        Ok(c.query_row(
+            "SELECT count(*) FROM event WHERE at>?1 AND result=?2",
+            params![call.now - DAY, result],
+            |r| r.get(0),
+        )?)
     };
     let when = |name: &str| -> Result<Value> { Ok(at(meta(c, name)?.and_then(|v| v.parse().ok()))) };
     Ok(json!({
@@ -137,7 +147,8 @@ fn backup_paths(app: &App, c: &Connection) -> Result<Vec<String>> {
         use std::os::unix::fs::MetadataExt;
         let dev = |p: &std::path::Path| fs::metadata(p).map(|m| m.dev()).ok();
         // Directories mounted inside /data are easily left out of a copy of it.
-        let inside = std::path::Path::new(&d).starts_with(&app.data) && dev(std::path::Path::new(&d)) == dev(&app.data);
+        let inside = std::path::Path::new(&d).starts_with(&app.data)
+            && dev(std::path::Path::new(&d)) == dev(&app.data);
         if !inside {
             out.push(d);
         }
@@ -156,7 +167,10 @@ pub fn snapshot(app: &App, who: Actor) -> Result<(u64, u64)> {
     let _ = fs::remove_file(&tmp);
     let c = Connection::open(&app.db.path)?;
     c.busy_timeout(std::time::Duration::from_secs(30))?;
-    c.execute("VACUUM INTO ?1", [tmp.to_str().ok_or_else(|| ApiError::invalid("The data path is not valid Unicode"))?])?;
+    c.execute(
+        "VACUUM INTO ?1",
+        [tmp.to_str().ok_or_else(|| ApiError::invalid("The data path is not valid Unicode"))?],
+    )?;
     let bytes = fs::metadata(&tmp)?.len();
     fs::File::open(&tmp)?.sync_all()?;
     fs::rename(&tmp, &to)?;
@@ -165,7 +179,10 @@ pub fn snapshot(app: &App, who: Actor) -> Result<(u64, u64)> {
     let ms = started.elapsed().as_millis() as u64;
     app.db.write(who, |tx| {
         set_meta(tx.c, "snapshot_at", &now_ms().to_string())?;
-        tx.event(Event::new("server.snapshot", "A snapshot of the database was written").data(json!({"bytes": bytes, "ms": ms})))
+        tx.event(
+            Event::new("server.snapshot", "A snapshot of the database was written")
+                .data(json!({"bytes": bytes, "ms": ms})),
+        )
     })?;
     Ok((bytes, ms))
 }

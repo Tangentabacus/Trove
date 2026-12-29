@@ -117,14 +117,18 @@ pub fn list_entries(call: &Call, c: &Connection) -> Result<Value> {
     };
     // Positions that stay right while entries come and go: the last item, in the order shown.
     let (after, order) = match (deleted, recursive) {
-        (true, _) => ("(?4 IS NULL OR printf('%020d', 9e18-deleted_at) || entry_id > ?4)", "printf('%020d', 9e18-deleted_at) || entry_id"),
+        (true, _) => (
+            "(?4 IS NULL OR printf('%020d', 9e18-deleted_at) || entry_id > ?4)",
+            "printf('%020d', 9e18-deleted_at) || entry_id",
+        ),
         (_, true) => ("(?4 IS NULL OR entry_id>?4)", "entry_id"),
         _ => ("(?4 IS NULL OR name_key>?4)", "name_key"),
     };
     let tail = format!(
         "WHERE folder_id=?1 AND {state} AND {place} AND (?3 IS NULL OR instr(name_key, ?3)>0) AND {after} ORDER BY {order} LIMIT ?6"
     );
-    let mut rows = index::entries(c, &tail, params![folder, pid, find, page, call.now - retention(call), limit + 1])?;
+    let mut rows =
+        index::entries(c, &tail, params![folder, pid, find, page, call.now - retention(call), limit + 1])?;
     let more = rows.len() as i64 > limit;
     rows.truncate(limit as usize);
     let next = rows.last().filter(|_| more).map(|e| match (deleted, recursive) {
@@ -193,9 +197,11 @@ pub fn list_versions(call: &Call, c: &Connection) -> Result<Value> {
 /// An old version of an entry: its content, size and time.
 pub fn version(c: &Connection, entry: &str, id: &str) -> Result<(Hash, i64)> {
     let row = c
-        .query_row("SELECT content_hash, mtime FROM version WHERE version_id=?1 AND entry_id=?2", [id, entry], |r| {
-            Ok((index::hash_col(r, 0)?, r.get(1)?))
-        })
+        .query_row(
+            "SELECT content_hash, mtime FROM version WHERE version_id=?1 AND entry_id=?2",
+            [id, entry],
+            |r| Ok((index::hash_col(r, 0)?, r.get(1)?)),
+        )
         .optional()?;
     match row {
         Some((Some(h), t)) => Ok((h, t)),
@@ -217,15 +223,18 @@ pub fn create_content_link(call: &Call, c: &Connection) -> Result<Value> {
     if links.len() > 1000 {
         links.retain(|_, l| l.expires > call.now);
     }
-    links.insert(secret::stored(&code), Link {
-        device_id: call.who().device_id.clone(),
-        actor: call.actor.clone(),
-        folder: e.folder.clone(),
-        entry: e.id.clone(),
-        version: v.map(String::from),
-        inline: call.flag("inline"),
-        expires,
-    });
+    links.insert(
+        secret::stored(&code),
+        Link {
+            device_id: call.who().device_id.clone(),
+            actor: call.actor.clone(),
+            folder: e.folder.clone(),
+            entry: e.id.clone(),
+            version: v.map(String::from),
+            inline: call.flag("inline"),
+            expires,
+        },
+    );
     drop(links);
     let name = if e.kind == Kind::Dir { format!("{}.zip", e.name) } else { e.name };
     let path = format!("/c/{code}/{}", percent_encode(&name));
@@ -239,7 +248,12 @@ pub fn make_dirs(commit: &mut Commit, parts: &[&str]) -> Result<Option<EntryId>>
         let there = live_at(commit.tx.c, &commit.folder.id, parent.as_deref(), part)?;
         parent = Some(match there {
             Some(e) if e.kind == Kind::Dir => e.id,
-            Some(_) => return Err(ApiError::new(Code::NameTaken, format!("{part:?} is a file and not a directory."))),
+            Some(_) => {
+                return Err(ApiError::new(
+                    Code::NameTaken,
+                    format!("{part:?} is a file and not a directory."),
+                ));
+            }
             None => {
                 let id = id::new("ent_", commit.tx.now);
                 commit.create(&id, Kind::Dir, parent, part, None)?.entry_id
@@ -284,13 +298,15 @@ pub fn move_entry(call: &Call, tx: &mut Tx) -> Result<Value> {
     if !call.has("name") && !call.has("parent_id") {
         return Err(ApiError::invalid("Give name, parent_id or both"));
     }
-    let parent_id = if call.has("parent_id") { call.text("parent_id").map(String::from) } else { e.parent.clone() };
+    let parent_id =
+        if call.has("parent_id") { call.text("parent_id").map(String::from) } else { e.parent.clone() };
     let name = call.text("name").unwrap_or(&e.name).to_string();
     if live_at(tx.c, &e.folder, parent_id.as_deref(), &name)?.is_some_and(|o| o.id != e.id) {
         return Err(ApiError::new(Code::NameTaken, format!("There is already a {name:?} there.")));
     }
     if let Some(p) = &parent_id
-        && !index::entry(tx.c, p)?.is_some_and(|p| p.folder == e.folder && p.kind == Kind::Dir && p.deleted_at.is_none())
+        && !index::entry(tx.c, p)?
+            .is_some_and(|p| p.folder == e.folder && p.kind == Kind::Dir && p.deleted_at.is_none())
     {
         return Err(ApiError::not_found("directory"));
     }
@@ -342,9 +358,11 @@ fn recoverable(c: &Connection, e: &Entry) -> Result<bool> {
     match &e.content {
         None => Ok(true),
         Some(h) => Ok(available(c, &e.folder, h)?
-            || c.query_row("SELECT EXISTS (SELECT 1 FROM version WHERE entry_id=?1 AND content_hash=?2)", params![e.id, h.as_bytes()], |r| {
-                r.get(0)
-            })?),
+            || c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM version WHERE entry_id=?1 AND content_hash=?2)",
+                params![e.id, h.as_bytes()],
+                |r| r.get(0),
+            )?),
     }
 }
 
@@ -406,7 +424,8 @@ pub fn purge_entry(call: &Call, tx: &mut Tx) -> Result<Value> {
     let mut versions = Vec::new();
     for x in &all {
         let mut q = tx.c.prepare_cached("SELECT version_id FROM version WHERE entry_id=?1")?;
-        versions.extend(q.query_map([&x.id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?);
+        versions
+            .extend(q.query_map([&x.id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?);
     }
     let f = folder_of(call, tx.c)?;
     let (n, bytes) = crate::library::purge(tx, &f, &versions, "request")?;

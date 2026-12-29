@@ -16,11 +16,7 @@ use crate::{
 use bytes::{Buf, Bytes, BytesMut};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use http_body_util::{BodyExt, StreamBody};
-use hyper::{
-    StatusCode,
-    body::Frame,
-    header::HeaderValue,
-};
+use hyper::{StatusCode, body::Frame, header::HeaderValue};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{
@@ -28,7 +24,10 @@ use std::{
     fs::File,
     io,
     os::unix::fs::FileExt,
-    sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::OwnedSemaphorePermit;
@@ -38,7 +37,10 @@ use trove_core::{
     id,
     proto::{Data, Kind, UploadNeed, UploadRequest, UploadResponse},
 };
-use trove_engine::{fs::{Fs, STAGING}, realfs::RealFs};
+use trove_engine::{
+    fs::{Fs, STAGING},
+    realfs::RealFs,
+};
 
 /// Reads exactly one block, or fails.
 fn read_block(f: &File, size: u64, position: u64) -> io::Result<Vec<u8>> {
@@ -75,7 +77,8 @@ fn missing(done: &[u8], n: usize) -> Vec<(u32, u32)> {
 }
 
 fn upload_row(c: &Connection, folder: &str, hash: &Hash) -> Result<Option<(Vec<u8>, bool)>> {
-    let mut q = c.prepare_cached("SELECT done, complete FROM upload WHERE folder_id=?1 AND content_hash=?2")?;
+    let mut q =
+        c.prepare_cached("SELECT done, complete FROM upload WHERE folder_id=?1 AND content_hash=?2")?;
     Ok(q.query_row(params![folder, hash.as_bytes()], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
 }
 
@@ -96,7 +99,10 @@ fn begin(call: &Call, req: UploadRequest) -> Result<UploadResponse> {
             return Err(ApiError::new(Code::TooLarge, "A file can be at most 2 TiB."));
         }
         if u.blocks.len() as u64 != block_count(u.size) || content_hash(u.size, &u.blocks) != u.content_hash {
-            return Err(ApiError::invalid(format!("size, blocks and content_hash do not agree for {}", u.content_hash)));
+            return Err(ApiError::invalid(format!(
+                "size, blocks and content_hash do not agree for {}",
+                u.content_hash
+            )));
         }
     }
     let (app, folder) = (&call.app, call.need("folder_id"));
@@ -147,9 +153,8 @@ fn begin(call: &Call, req: UploadRequest) -> Result<UploadResponse> {
         app.db.write_at(call.now, call.actor.clone(), |tx| {
             for (u, done, complete) in &rows {
                 index::put_content(tx.c, &u.content_hash, u.size, &u.blocks)?;
-                tx.c.prepare_cached("INSERT OR IGNORE INTO upload VALUES (?1,?2,?3,?4,?5)")?.execute(params![
-                    folder, u.content_hash.as_bytes(), done, complete, tx.now
-                ])?;
+                tx.c.prepare_cached("INSERT OR IGNORE INTO upload VALUES (?1,?2,?3,?4,?5)")?
+                    .execute(params![folder, u.content_hash.as_bytes(), done, complete, tx.now])?;
             }
             Ok(())
         })?;
@@ -161,9 +166,17 @@ fn begin(call: &Call, req: UploadRequest) -> Result<UploadResponse> {
 }
 
 /// Fills in blocks that the folder already has in some other file.
-fn reuse(app: &App, folder: &str, disk: &RealFs, u: &trove_core::proto::UploadContent, done: &mut [u8], started: Instant) -> Result<()> {
+fn reuse(
+    app: &App,
+    folder: &str,
+    disk: &RealFs,
+    u: &trove_core::proto::UploadContent,
+    done: &mut [u8],
+    started: Instant,
+) -> Result<()> {
     let found: Vec<(usize, Hash, i64)> = app.db.read(|c| {
-        let mut q = c.prepare_cached("SELECT content_hash, position FROM block WHERE folder_id=?1 AND hash=?2")?;
+        let mut q =
+            c.prepare_cached("SELECT content_hash, position FROM block WHERE folder_id=?1 AND hash=?2")?;
         let mut out = Vec::new();
         for (i, b) in u.blocks.iter().enumerate() {
             let row = q
@@ -300,7 +313,9 @@ pub fn upload_blocks(call: Call, mut body: Body) -> Later<Response> {
                     }
                     Ok(None) if buf.is_empty() => ended = true,
                     Ok(None) => return Err(ApiError::invalid("The last frame is cut short")),
-                    Ok(Some(Err(e))) => return Err(ApiError::invalid(format!("The request was cut short: {e}"))),
+                    Ok(Some(Err(e))) => {
+                        return Err(ApiError::invalid(format!("The request was cut short: {e}")));
+                    }
                     Err(_) => return Err(ApiError::invalid("No data arrived for 2 minutes")),
                 }
             }
@@ -309,7 +324,8 @@ pub fn upload_blocks(call: Call, mut body: Body) -> Later<Response> {
                 pending = 0;
                 let batch = std::mem::take(&mut pieces);
                 let permit = held.take();
-                let (app, folder, disk, contents) = (app.clone(), folder.clone(), disk.clone(), contents.clone());
+                let (app, folder, disk, contents) =
+                    (app.clone(), folder.clone(), disk.clone(), contents.clone());
                 writing.push_back(tokio::task::spawn_blocking(move || {
                     let r = write_pieces(&app, &folder, &disk, &contents, batch);
                     drop(permit);
@@ -336,7 +352,13 @@ async fn finished(w: tokio::task::JoinHandle<Result<()>>) -> Result<()> {
     w.await.unwrap_or_else(|e| Err(ApiError::new(Code::Internal, format!("A task failed: {e}"))))
 }
 
-fn write_pieces(app: &App, folder: &str, disk: &RealFs, contents: &Mutex<HashMap<Hash, Receiving>>, batch: Vec<Piece>) -> Result<()> {
+fn write_pieces(
+    app: &App,
+    folder: &str,
+    disk: &RealFs,
+    contents: &Mutex<HashMap<Hash, Receiving>>,
+    batch: Vec<Piece>,
+) -> Result<()> {
     for p in batch {
         let expected = {
             let mut all = lock(contents);
@@ -350,8 +372,11 @@ fn write_pieces(app: &App, folder: &str, disk: &RealFs, contents: &Mutex<HashMap
                     if app.db.read(|c| available(c, folder, &p.content))? {
                         continue;
                     }
-                    return Err(ApiError::new(Code::NotFound, format!("There is no upload of {}.", p.content))
-                        .hint("Call begin_uploads first, and again after a server restart."));
+                    return Err(ApiError::new(
+                        Code::NotFound,
+                        format!("There is no upload of {}.", p.content),
+                    )
+                    .hint("Call begin_uploads first, and again after a server restart."));
                 };
                 v.insert(Receiving { size, blocks, done, complete, file: None, got: vec![] });
             }
@@ -494,14 +519,17 @@ pub fn upload_file(call: Call, mut body: Body) -> Later<Response> {
                 Some(b) => match tokio::time::timeout(Duration::from_secs(120), b.frame()).await {
                     Ok(Some(Ok(f))) => Some(f),
                     Ok(None) => None,
-                    Ok(Some(Err(e))) => return Err(ApiError::invalid(format!("The upload was cut short: {e}"))),
+                    Ok(Some(Err(e))) => {
+                        return Err(ApiError::invalid(format!("The upload was cut short: {e}")));
+                    }
                     Err(_) => return Err(ApiError::invalid("No data arrived for 2 minutes")),
                 },
             };
             let last = next.is_none();
             if let Some(d) = next.and_then(|f| f.into_data().ok()) {
                 if permit.is_none() {
-                    permit = app.transfer.clone().acquire_many_owned((BLOCK_SIZE + (1 << 20)) as u32).await.ok();
+                    permit =
+                        app.transfer.clone().acquire_many_owned((BLOCK_SIZE + (1 << 20)) as u32).await.ok();
                 }
                 buf.extend_from_slice(&d);
             }
@@ -549,7 +577,13 @@ impl Drop for Temp {
 }
 
 /// Commits a file that is complete at `temp`.
-pub fn put_file(call: &Call, idem: Option<crate::http::Idem>, disk: &RealFs, temp: &str, data: &Data) -> Result<Value> {
+pub fn put_file(
+    call: &Call,
+    idem: Option<crate::http::Idem>,
+    disk: &RealFs,
+    temp: &str,
+    data: &Data,
+) -> Result<Value> {
     let (v, _) = crate::http::write(call, idem, |call, tx| {
         let parts = split_path(call.need("path"))?;
         let (name, dirs) = parts.split_last().ok_or_else(|| ApiError::invalid("path must name a file"))?;
@@ -567,7 +601,9 @@ pub fn put_file(call: &Call, idem: Option<crate::http::Idem>, disk: &RealFs, tem
         }
         let base = call.hash("base_content");
         let r = match there {
-            Some(e) if base.is_some() && e.content == base => commit.modify(e, &base.expect("just checked"), data)?,
+            Some(e) if base.is_some() && e.content == base => {
+                commit.modify(e, &base.expect("just checked"), data)?
+            }
             _ => commit.create(&id::new("ent_", call.now), Kind::File, parent, name, Some(data))?,
         };
         let e = index::entry(tx.c, &r.entry_id)?.ok_or_else(|| ApiError::not_found("file"))?;
@@ -619,7 +655,13 @@ fn body_of(s: impl Stream<Item = io::Result<Bytes>> + Send + 'static) -> Out {
 }
 
 /// The bytes from `start` to before `end`, each block checked before it goes out.
-fn bytes_of(app: &Arc<App>, folder: &str, r: Ready, start: u64, end: u64) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
+fn bytes_of(
+    app: &Arc<App>,
+    folder: &str,
+    r: Ready,
+    start: u64,
+    end: u64,
+) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
     let busy = app.busy();
     let (app, folder) = (app.clone(), folder.to_string());
     let ahead = app.machine.read_ahead();
@@ -655,7 +697,9 @@ fn bytes_of(app: &Arc<App>, folder: &str, r: Ready, start: u64, end: u64) -> imp
 
 /// `bytes=0-99` as start and end, or an error if nothing of it exists. Several ranges are answered with everything.
 fn range(h: Option<&str>, size: u64) -> std::result::Result<Option<(u64, u64)>, ()> {
-    let Some(r) = h.and_then(|h| h.strip_prefix("bytes=")).filter(|r| !r.contains(',')) else { return Ok(None) };
+    let Some(r) = h.and_then(|h| h.strip_prefix("bytes=")).filter(|r| !r.contains(',')) else {
+        return Ok(None);
+    };
     let Some((a, b)) = r.split_once('-') else { return Ok(None) };
     let (a, b) = (a.trim(), b.trim());
     let (start, end) = match (a.parse::<u64>(), b.parse::<u64>()) {
@@ -668,7 +712,13 @@ fn range(h: Option<&str>, size: u64) -> std::result::Result<Option<(u64, u64)>, 
 }
 
 /// Answers with a content, or the part of it that was asked for. Also returns how many bytes that is.
-fn send(app: &Arc<App>, folder: &str, hash: &Hash, ready: Ready, body: &Body) -> Result<(Response, u64, u64)> {
+fn send(
+    app: &Arc<App>,
+    folder: &str,
+    hash: &Hash,
+    ready: Ready,
+    body: &Body,
+) -> Result<(Response, u64, u64)> {
     let size = ready.size;
     let tag = format!("\"{hash}\"");
     if body.header("if-none-match") == Some(&tag) {
@@ -708,7 +758,9 @@ fn put(r: &mut Response, name: &'static str, value: &str) {
 
 pub fn get_content(call: Call, body: Body) -> Later<Response> {
     Box::pin(async move {
-        let hash = call.hash("content_hash").ok_or_else(|| ApiError::invalid("content_hash must be 64 hexadecimal digits"))?;
+        let hash = call
+            .hash("content_hash")
+            .ok_or_else(|| ApiError::invalid("content_hash must be 64 hexadecimal digits"))?;
         let folder = call.need("folder_id").to_string();
         let app = call.app.clone();
         let ready = blocking(move || open(&app, &folder, &hash)).await?;
@@ -752,10 +804,11 @@ pub fn fetch_contents(call: Call, mut body: Body) -> Later<Response> {
                 let (app, folder, total) = (app.clone(), folder.clone(), total.clone());
                 async move {
                     let made = tokio::task::spawn_blocking(move || {
-                        let data = open(&app, &folder, &h).ok().filter(|r| r.blocks.len() <= 1).and_then(|r| {
-                            let d = read_block(&r.file, r.size, 0).ok()?;
-                            r.blocks.first().is_none_or(|b| block_hash(&d) == *b).then_some(d)
-                        });
+                        let data =
+                            open(&app, &folder, &h).ok().filter(|r| r.blocks.len() <= 1).and_then(|r| {
+                                let d = read_block(&r.file, r.size, 0).ok()?;
+                                r.blocks.first().is_none_or(|b| block_hash(&d) == *b).then_some(d)
+                            });
                         total.fetch_add(data.as_ref().map_or(0, |d| d.len() as u64), Ordering::Relaxed);
                         let mut out = Vec::with_capacity(frame::HEADER + data.as_ref().map_or(0, Vec::len));
                         frame::write(&mut out, &h, 0, data.as_deref());
@@ -786,12 +839,21 @@ fn chosen(c: &Connection, e: &Entry, version_id: Option<&str>) -> Result<Hash> {
     }
     match version_id {
         Some(v) => Ok(version(c, &e.id, v)?.0),
-        None if e.deleted_at.is_some() => Err(ApiError::invalid("It is deleted. Restore it first, or name a version_id.")),
+        None if e.deleted_at.is_some() => {
+            Err(ApiError::invalid("It is deleted. Restore it first, or name a version_id."))
+        }
         None => e.content.ok_or_else(|| ApiError::of(Code::Gone)),
     }
 }
 
-fn log_download(app: &App, who: &crate::event::Actor, folder: &index::Folder, path: &str, e: &Entry, version: Option<&str>) {
+fn log_download(
+    app: &App,
+    who: &crate::event::Actor,
+    folder: &index::Folder,
+    path: &str,
+    e: &Entry,
+    version: Option<&str>,
+) {
     let msg = format!("{} downloaded {path} from {}{}", who.label(), folder.name, who.from());
     let mut ev = Event::new("file.downloaded", msg).folder(&folder.id, &folder.name).data(json!({
         "entry_type": e.kind.as_str(), "size": e.size, "content_hash": e.content, "version_id": version
@@ -802,7 +864,10 @@ fn log_download(app: &App, who: &crate::event::Actor, folder: &index::Folder, pa
 
 /// An attachment under its own name, in the form every browser understands.
 fn disposition(kind: &str, name: &str) -> String {
-    let plain: String = name.chars().map(|c| if c.is_ascii_graphic() && !"\"\\%".contains(c) || c == ' ' { c } else { '_' }).collect();
+    let plain: String = name
+        .chars()
+        .map(|c| if c.is_ascii_graphic() && !"\"\\%".contains(c) || c == ' ' { c } else { '_' })
+        .collect();
     format!("{kind}; filename=\"{plain}\"; filename*=UTF-8''{}", percent_encode(name))
 }
 
@@ -845,7 +910,9 @@ pub fn text_of(call: &Call) -> Result<String> {
     let instead = || {
         ApiError::new(Code::TooLarge, "Only text files up to 256 KB can be read this way.").hint(format!(
             "Use GET {}/api/v1/folders/{}/entries/{}/content, or create_content_link for a person.",
-            call.app.origin(), e.folder, e.id
+            call.app.origin(),
+            e.folder,
+            e.id
         ))
     };
     if r.size > 256 * 1024 {
@@ -862,15 +929,34 @@ pub fn text_of(call: &Call) -> Result<String> {
 
 /// What a browser may show itself. Everything else is saved, because it could run as a page.
 const INLINE: &[(&str, &str)] = &[
-    ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("png", "image/png"), ("gif", "image/gif"), ("webp", "image/webp"),
-    ("avif", "image/avif"), ("bmp", "image/bmp"), ("heic", "image/heic"), ("mp4", "video/mp4"), ("m4v", "video/mp4"),
-    ("mov", "video/mp4"), ("webm", "video/webm"), ("mkv", "video/x-matroska"), ("ogv", "video/ogg"), ("mp3", "audio/mpeg"),
-    ("m4a", "audio/mp4"), ("aac", "audio/aac"), ("ogg", "audio/ogg"), ("opus", "audio/ogg"), ("oga", "audio/ogg"),
-    ("flac", "audio/flac"), ("wav", "audio/wav"), ("pdf", "application/pdf"),
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("png", "image/png"),
+    ("gif", "image/gif"),
+    ("webp", "image/webp"),
+    ("avif", "image/avif"),
+    ("bmp", "image/bmp"),
+    ("heic", "image/heic"),
+    ("mp4", "video/mp4"),
+    ("m4v", "video/mp4"),
+    ("mov", "video/mp4"),
+    ("webm", "video/webm"),
+    ("mkv", "video/x-matroska"),
+    ("ogv", "video/ogg"),
+    ("mp3", "audio/mpeg"),
+    ("m4a", "audio/mp4"),
+    ("aac", "audio/aac"),
+    ("ogg", "audio/ogg"),
+    ("opus", "audio/ogg"),
+    ("oga", "audio/ogg"),
+    ("flac", "audio/flac"),
+    ("wav", "audio/wav"),
+    ("pdf", "application/pdf"),
 ];
 const TEXTS: &[&str] = &[
-    "txt", "md", "log", "csv", "tsv", "json", "xml", "yml", "yaml", "toml", "ini", "conf", "cfg", "sh", "bat", "ps1", "py",
-    "rs", "js", "ts", "css", "html", "htm", "c", "h", "cpp", "java", "go", "rb", "php", "sql", "srt", "vtt", "nfo", "svg",
+    "txt", "md", "log", "csv", "tsv", "json", "xml", "yml", "yaml", "toml", "ini", "conf", "cfg", "sh",
+    "bat", "ps1", "py", "rs", "js", "ts", "css", "html", "htm", "c", "h", "cpp", "java", "go", "rb", "php",
+    "sql", "srt", "vtt", "nfo", "svg",
 ];
 
 pub fn inline_type(name: &str) -> Option<&'static str> {
@@ -884,10 +970,14 @@ pub fn inline_type(name: &str) -> Option<&'static str> {
 pub fn open_link(call: Call, body: Body) -> Later<Response> {
     Box::pin(async move {
         let gone = || ApiError::new(Code::NotFound, "This link has ended. Make a new one.");
-        let hash = trove_core::secret::parse(call.need("code")).map(|c| trove_core::secret::stored(&c)).map_err(|_| gone())?;
-        let link = lock(&call.app.links).get(&hash).cloned().filter(|l| l.expires > call.now).ok_or_else(gone)?;
+        let hash = trove_core::secret::parse(call.need("code"))
+            .map(|c| trove_core::secret::stored(&c))
+            .map_err(|_| gone())?;
+        let link =
+            lock(&call.app.links).get(&hash).cloned().filter(|l| l.expires > call.now).ok_or_else(gone)?;
         let mut who = link.actor.clone();
-        (who.ip, who.request_id, who.operation) = (call.actor.ip.clone(), call.actor.request_id.clone(), call.actor.operation);
+        (who.ip, who.request_id, who.operation) =
+            (call.actor.ip.clone(), call.actor.request_id.clone(), call.actor.operation);
         let (app, l) = (call.app.clone(), link.clone());
         let now = call.now;
         let (f, e, path, content) = blocking(move || {
@@ -941,11 +1031,19 @@ pub fn open_link(call: Call, body: Body) -> Later<Response> {
 }
 
 /// Checked data of one file, for a zip. `None` if the content cannot be had.
-pub fn whole(app: &Arc<App>, folder: &str, hash: &Hash) -> Option<impl Iterator<Item = io::Result<Vec<u8>>> + use<>> {
+pub fn whole(
+    app: &Arc<App>,
+    folder: &str,
+    hash: &Hash,
+) -> Option<impl Iterator<Item = io::Result<Vec<u8>>> + use<>> {
     let r = open(app, folder, hash).ok()?;
     Some((0..r.blocks.len()).map(move |i| {
         let d = read_block(&r.file, r.size, i as u64)?;
-        if block_hash(&d) == r.blocks[i] { Ok(d) } else { Err(io::Error::other("the file changed or is damaged")) }
+        if block_hash(&d) == r.blocks[i] {
+            Ok(d)
+        } else {
+            Err(io::Error::other("the file changed or is damaged"))
+        }
     }))
 }
 
@@ -959,8 +1057,13 @@ pub fn list_changes(call: &Call, c: &Connection) -> Result<Value> {
         Err(e) if e.code == Code::CursorInvalid => {
             let name = index::folder(c, folder)?.map_or(String::new(), |f| f.name);
             let who = call.actor.device_name.as_deref().unwrap_or("A device");
-            let msg = format!("{who} compares all of {name} with the server, because its position is not known here");
-            call.app.log_event(&call.actor, Event::new("sync.reconciled", msg).folder(folder, &name).data(json!({"cursor": since})));
+            let msg = format!(
+                "{who} compares all of {name} with the server, because its position is not known here"
+            );
+            call.app.log_event(
+                &call.actor,
+                Event::new("sync.reconciled", msg).folder(folder, &name).data(json!({"cursor": since})),
+            );
             return Err(e);
         }
         r => r?,
@@ -980,7 +1083,9 @@ pub fn list_changes(call: &Call, c: &Connection) -> Result<Value> {
 
 pub fn list_wanted_contents(call: &Call, c: &Connection) -> Result<Value> {
     let folder = call.need("folder_id");
-    let mut q = c.prepare_cached("SELECT DISTINCT content_hash FROM library WHERE folder_id=?1 AND damaged=1 LIMIT 1000")?;
+    let mut q = c.prepare_cached(
+        "SELECT DISTINCT content_hash FROM library WHERE folder_id=?1 AND damaged=1 LIMIT 1000",
+    )?;
     let all: Vec<Hash> = q
         .query_map([folder], |r| index::hash_col(r, 0))?
         .collect::<rusqlite::Result<Vec<_>>>()?
@@ -1004,14 +1109,25 @@ pub fn report_status(call: &Call, tx: &mut Tx) -> Result<Value> {
     }
     let bad = || ApiError::invalid("issues must be a list of {issue, path, detail}");
     let mut issues = Vec::new();
-    for i in call.args.get("issues").map(|v| v.as_array().ok_or_else(bad)).transpose()?.into_iter().flatten().take(1000) {
+    for i in call
+        .args
+        .get("issues")
+        .map(|v| v.as_array().ok_or_else(bad))
+        .transpose()?
+        .into_iter()
+        .flatten()
+        .take(1000)
+    {
         let short = |n: &str| i[n].as_str().map(|s| s.chars().take(2000).collect::<String>());
         let issue = short("issue").ok_or_else(bad)?;
         issues.push(json!({"issue": issue, "path": short("path"), "detail": short("detail")}));
     }
-    let old: Option<String> = tx
-        .c
-        .query_row("SELECT status FROM device_folder WHERE device_id=?1 AND folder_id=?2", [&device, &folder.id], |r| r.get(0))
+    let old: Option<String> =
+        tx.c.query_row(
+            "SELECT status FROM device_folder WHERE device_id=?1 AND folder_id=?2",
+            [&device, &folder.id],
+            |r| r.get(0),
+        )
         .optional()?;
     let old: Value = old.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let had: BTreeMap<String, ()> = old["issues"]
@@ -1023,10 +1139,16 @@ pub fn report_status(call: &Call, tx: &mut Tx) -> Result<Value> {
     for i in issues.iter().filter(|i| !had.contains_key(&format!("{} {}", i["issue"], i["path"]))) {
         let who = tx.who.device_name.clone().unwrap_or_default();
         let path = i["path"].as_str().map(String::from);
-        let msg = format!("{who} cannot sync {} in {}: {}", path.as_deref().unwrap_or("an item"), folder.name, i["issue"].as_str().unwrap_or(""));
-        let mut e = Event::new("device.issue", msg).result("failed").folder(&folder.id, &folder.name).data(json!({
-            "issue": i["issue"], "detail": i["detail"]
-        }));
+        let msg = format!(
+            "{who} cannot sync {} in {}: {}",
+            path.as_deref().unwrap_or("an item"),
+            folder.name,
+            i["issue"].as_str().unwrap_or("")
+        );
+        let mut e =
+            Event::new("device.issue", msg).result("failed").folder(&folder.id, &folder.name).data(json!({
+                "issue": i["issue"], "detail": i["detail"]
+            }));
         e.path = path;
         tx.event(e)?;
     }

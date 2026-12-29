@@ -7,7 +7,9 @@ use crate::{
     db::Tx,
     error::{ApiError, Result},
     event::Actor,
-    events, files, folders, guide, http::{Body, Response}, keys, mcp, setup, status, stream, transfer,
+    events, files, folders, guide,
+    http::{Body, Response},
+    keys, mcp, setup, status, stream, transfer,
 };
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -164,7 +166,10 @@ impl Operation {
     }
     /// Whether `Idempotency-Key` has a meaning here.
     pub fn repeatable(&self) -> bool {
-        self.danger != Danger::Read && !matches!(self.event, "none" | "device.issue") && self.name != "submit_ops" && self.name != "mcp"
+        self.danger != Danger::Read
+            && !matches!(self.event, "none" | "device.issue")
+            && self.name != "submit_ops"
+            && self.name != "mcp"
     }
 
     /// Checks parameters against their declarations. Texts from a query are read as what they stand for.
@@ -173,7 +178,11 @@ impl Operation {
         for (name, v) in given {
             let Some(d) = self.params.iter().find(|d| d.name == name) else {
                 let known: Vec<_> = self.params.iter().map(|d| d.name).collect();
-                let hint = if known.is_empty() { "It takes none.".into() } else { format!("It takes: {}.", known.join(", ")) };
+                let hint = if known.is_empty() {
+                    "It takes none.".into()
+                } else {
+                    format!("It takes: {}.", known.join(", "))
+                };
                 return Err(ApiError::invalid(format!("{} has no parameter {name:?}", self.name)).hint(hint));
             };
             if v.is_null() && !d.null {
@@ -231,7 +240,8 @@ impl Param {
                     _ => return bad("a list of texts"),
                 };
                 if matches!(self.ty, Type::Scopes)
-                    && let Some(s) = list.iter().filter_map(Value::as_str).find(|s| !crate::auth::SCOPES.contains(s))
+                    && let Some(s) =
+                        list.iter().filter_map(Value::as_str).find(|s| !crate::auth::SCOPES.contains(s))
                 {
                     return bad(&format!("a list of {}; {s:?} is not one", crate::auth::SCOPES.join(", ")));
                 }
@@ -240,7 +250,8 @@ impl Param {
             Type::Access => {
                 let ok = v.as_array().is_some_and(|a| {
                     a.iter().all(|x| {
-                        x["folder_id"].is_string() && x["role"].as_str().is_some_and(|r| crate::auth::ROLES.contains(&r))
+                        x["folder_id"].is_string()
+                            && x["role"].as_str().is_some_and(|r| crate::auth::ROLES.contains(&r))
                     })
                 });
                 if ok { Ok(v) } else { bad("a list of {folder_id, role}, with role viewer, editor or owner") }
@@ -259,7 +270,9 @@ impl Param {
             Type::ContentHash => json!({"type": "string", "pattern": "^[0-9a-f]{64}$"}),
             Type::OneOf(list) => json!({"type": "string", "enum": list}),
             Type::Texts => json!({"type": "array", "items": {"type": "string"}}),
-            Type::Scopes => json!({"type": "array", "items": {"type": "string", "enum": crate::auth::SCOPES}}),
+            Type::Scopes => {
+                json!({"type": "array", "items": {"type": "string", "enum": crate::auth::SCOPES}})
+            }
             Type::Access => json!({"type": "array", "items": {"type": "object", "properties": {
                 "folder_id": {"type": "string"}, "role": {"type": "string", "enum": crate::auth::ROLES}},
                 "required": ["folder_id", "role"]}}),
@@ -538,7 +551,10 @@ pub fn find(name: &str) -> Option<&'static Operation> {
 }
 
 /// The operation at an address, and the parameters in its path. The error says whether the path exists.
-pub fn route(method: &str, path: &str) -> std::result::Result<(&'static Operation, Map<String, Value>), bool> {
+pub fn route(
+    method: &str,
+    path: &str,
+) -> std::result::Result<(&'static Operation, Map<String, Value>), bool> {
     let parts: Vec<&str> = path.split('/').collect();
     let mut exists = false;
     // Fixed words win over parameters, as in /contents/fetch.
@@ -549,15 +565,17 @@ pub fn route(method: &str, path: &str) -> std::result::Result<(&'static Operatio
             continue;
         }
         let mut args = Map::new();
-        let fits = want.iter().zip(&parts).all(|(w, p)| match w.strip_prefix('{').and_then(|w| w.strip_suffix('}')) {
-            Some(name) => match crate::http::percent_decode(p) {
-                Some(v) if !v.is_empty() => {
-                    args.insert(name.into(), v.into());
-                    true
-                }
-                _ => false,
-            },
-            None => w == p,
+        let fits = want.iter().zip(&parts).all(|(w, p)| {
+            match w.strip_prefix('{').and_then(|w| w.strip_suffix('}')) {
+                Some(name) => match crate::http::percent_decode(p) {
+                    Some(v) if !v.is_empty() => {
+                        args.insert(name.into(), v.into());
+                        true
+                    }
+                    _ => false,
+                },
+                None => w == p,
+            }
         });
         if !fits {
             continue;

@@ -58,7 +58,14 @@ pub enum Later {
     Event(i64, Actor, Box<Event>),
     Seen(Seen),
     /// Entries, files and bytes sent to a device by sync.
-    Pulled { actor: Actor, folder: String, entries: u64, files: u64, bytes: u64, cursor: Option<String> },
+    Pulled {
+        actor: Actor,
+        folder: String,
+        entries: u64,
+        files: u64,
+        bytes: u64,
+        cursor: Option<String>,
+    },
     Flush(mpsc::Sender<()>),
 }
 
@@ -278,7 +285,8 @@ impl App {
         }
         Err(ApiError {
             denied: Some(("setup_code", None)),
-            ..ApiError::of(Code::SetupCodeWrong).hint("The code is in the server's log. In Docker: docker logs trove")
+            ..ApiError::of(Code::SetupCodeWrong)
+                .hint("The code is in the server's log. In Docker: docker logs trove")
         })
     }
 }

@@ -13,14 +13,38 @@ const FILES: &[File] = &[
     File { path: "/", kind: "text/html; charset=utf-8", data: include_bytes!("../web/index.html") },
     File { path: "/app.js", kind: "text/javascript; charset=utf-8", data: include_bytes!("../web/app.js") },
     File { path: "/lib.js", kind: "text/javascript; charset=utf-8", data: include_bytes!("../web/lib.js") },
-    File { path: "/files.js", kind: "text/javascript; charset=utf-8", data: include_bytes!("../web/files.js") },
-    File { path: "/upload.js", kind: "text/javascript; charset=utf-8", data: include_bytes!("../web/upload.js") },
-    File { path: "/hasher.js", kind: "text/javascript; charset=utf-8", data: include_bytes!("../web/hasher.js") },
-    File { path: "/admin.js", kind: "text/javascript; charset=utf-8", data: include_bytes!("../web/admin.js") },
-    File { path: "/setup.js", kind: "text/javascript; charset=utf-8", data: include_bytes!("../web/setup.js") },
+    File {
+        path: "/files.js",
+        kind: "text/javascript; charset=utf-8",
+        data: include_bytes!("../web/files.js"),
+    },
+    File {
+        path: "/upload.js",
+        kind: "text/javascript; charset=utf-8",
+        data: include_bytes!("../web/upload.js"),
+    },
+    File {
+        path: "/hasher.js",
+        kind: "text/javascript; charset=utf-8",
+        data: include_bytes!("../web/hasher.js"),
+    },
+    File {
+        path: "/admin.js",
+        kind: "text/javascript; charset=utf-8",
+        data: include_bytes!("../web/admin.js"),
+    },
+    File {
+        path: "/setup.js",
+        kind: "text/javascript; charset=utf-8",
+        data: include_bytes!("../web/setup.js"),
+    },
     File { path: "/style.css", kind: "text/css; charset=utf-8", data: include_bytes!("../web/style.css") },
     File { path: "/icon.svg", kind: "image/svg+xml", data: include_bytes!("../web/icon.svg") },
-    File { path: "/trove.wasm", kind: "application/wasm", data: include_bytes!(concat!(env!("OUT_DIR"), "/trove.wasm")) },
+    File {
+        path: "/trove.wasm",
+        kind: "application/wasm",
+        data: include_bytes!(concat!(env!("OUT_DIR"), "/trove.wasm")),
+    },
 ];
 
 const POLICY: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; \

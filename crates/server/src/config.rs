@@ -52,7 +52,8 @@ fn whole(name: &str, v: &Value, min: i64, max: i64) -> Result<i64> {
 }
 
 fn strings(name: &str, v: &Value) -> Result<Vec<String>> {
-    let list = v.as_array().and_then(|a| a.iter().map(|s| s.as_str().map(|s| s.trim().to_string())).collect());
+    let list =
+        v.as_array().and_then(|a| a.iter().map(|s| s.as_str().map(|s| s.trim().to_string())).collect());
     list.ok_or_else(|| ApiError::invalid(format!("{name} must be a list of texts")))
 }
 
@@ -72,13 +73,19 @@ impl Config {
     pub fn set(&mut self, name: &str, v: &Value) -> Result<()> {
         match name {
             "server_name" => {
-                let s = v.as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 100 && !s.contains(char::is_control));
-                self.server_name =
-                    s.ok_or_else(|| ApiError::invalid("server_name must be a text of 1 to 100 characters"))?.into();
+                let s = v
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.len() <= 100 && !s.contains(char::is_control));
+                self.server_name = s
+                    .ok_or_else(|| ApiError::invalid("server_name must be a text of 1 to 100 characters"))?
+                    .into();
             }
             "address" => {
                 let s = v.as_str().map(str::trim).filter(|s| s.is_empty() || split_address(s).is_some());
-                let s = s.ok_or_else(|| ApiError::invalid("address must be a host name or address, with a port if needed"))?;
+                let s = s.ok_or_else(|| {
+                    ApiError::invalid("address must be a host name or address, with a port if needed")
+                })?;
                 self.address = s.into();
             }
             "retention_days" => self.retention_days = whole(name, v, 1, 3650)?,
@@ -91,17 +98,25 @@ impl Config {
             "tls_names" => {
                 let list = strings(name, v)?;
                 if let Some(bad) = list.iter().find(|n| !valid_host(n)) {
-                    return Err(ApiError::invalid(format!("{bad:?} in tls_names is not a host name or address")));
+                    return Err(ApiError::invalid(format!(
+                        "{bad:?} in tls_names is not a host name or address"
+                    )));
                 }
                 self.tls_names = list;
             }
             "trusted_proxies" => {
                 self.trusted_proxies = strings(name, v)?
                     .iter()
-                    .map(|s| s.parse().map_err(|_| ApiError::invalid(format!("{s:?} in trusted_proxies is not an IP address"))))
+                    .map(|s| {
+                        s.parse().map_err(|_| {
+                            ApiError::invalid(format!("{s:?} in trusted_proxies is not an IP address"))
+                        })
+                    })
                     .collect::<Result<_>>()?;
             }
-            "mdns" => self.mdns = v.as_bool().ok_or_else(|| ApiError::invalid("mdns must be true or false"))?,
+            "mdns" => {
+                self.mdns = v.as_bool().ok_or_else(|| ApiError::invalid("mdns must be true or false"))?
+            }
             _ => return Err(ApiError::invalid(format!("There is no setting {name:?}"))),
         }
         Ok(())
@@ -127,7 +142,10 @@ impl Config {
     }
 
     /// Checks and stores the given settings. Returns those that changed, before and after.
-    pub fn update(c: &Connection, changes: &Map<String, Value>) -> Result<(Map<String, Value>, Map<String, Value>)> {
+    pub fn update(
+        c: &Connection,
+        changes: &Map<String, Value>,
+    ) -> Result<(Map<String, Value>, Map<String, Value>)> {
         let old = Config::load(c)?;
         let mut new = old.clone();
         for (name, v) in changes {
@@ -136,10 +154,10 @@ impl Config {
         let (a, b) = (old.json(), new.json());
         let (mut before, mut after) = (Map::new(), Map::new());
         for name in changes.keys().filter(|n| a[n.as_str()] != b[n.as_str()]) {
-            c.execute("INSERT INTO config VALUES (?1,?2) ON CONFLICT DO UPDATE SET value=?2", params![
-                name,
-                b[name].to_string()
-            ])?;
+            c.execute(
+                "INSERT INTO config VALUES (?1,?2) ON CONFLICT DO UPDATE SET value=?2",
+                params![name, b[name].to_string()],
+            )?;
             before.insert(name.clone(), a[name].clone());
             after.insert(name.clone(), b[name].clone());
         }

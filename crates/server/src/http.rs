@@ -82,7 +82,8 @@ pub fn json_reply(status: u16, v: &Value) -> Response {
 
 pub fn error_json(e: &ApiError, request_id: &str) -> Value {
     let internal = e.code == Code::Internal;
-    let message = if internal { "Something went wrong on the server. The log has the details." } else { &e.message };
+    let message =
+        if internal { "Something went wrong on the server. The log has the details." } else { &e.message };
     let mut v = json!({"error": {"code": e.code.as_str(), "message": message, "request_id": request_id}});
     if let Some(h) = &e.hint {
         v["error"]["hint"] = h.as_str().into();
@@ -121,7 +122,8 @@ fn query_args(q: &str) -> Result<Map<String, Value>> {
     for pair in q.split('&').filter(|p| !p.is_empty()) {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
         let dec = |s: &str| {
-            percent_decode(&s.replace('+', " ")).ok_or_else(|| ApiError::invalid("The query is not valid percent-encoded UTF-8"))
+            percent_decode(&s.replace('+', " "))
+                .ok_or_else(|| ApiError::invalid("The query is not valid percent-encoded UTF-8"))
         };
         let (k, v) = (dec(k)?, Value::String(dec(v)?));
         match out.get_mut(&k) {
@@ -198,19 +200,28 @@ async fn handle(app: &Arc<App>, req: Request<Incoming>, ip: IpAddr, request_id: 
                 return Ok(r);
             }
             if exists {
-                let mut r = json_reply(405, &error_json(&ApiError::invalid("This address does not take that method."), request_id));
+                let mut r = json_reply(
+                    405,
+                    &error_json(&ApiError::invalid("This address does not take that method."), request_id),
+                );
                 *r.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
                 return Ok(r);
             }
-            return Err(ApiError::new(Code::NotFound, "There is nothing at this address.").hint("See /api/v1/openapi.json or /ai-guide."));
+            return Err(ApiError::new(Code::NotFound, "There is nothing at this address.")
+                .hint("See /api/v1/openapi.json or /ai-guide."));
         }
     };
-    if app.open_setup() && !matches!(op.name, "get_health" | "check_setup" | "run_setup" | "get_openapi" | "get_ai_guide") {
+    if app.open_setup()
+        && !matches!(op.name, "get_health" | "check_setup" | "run_setup" | "get_openapi" | "get_ai_guide")
+    {
         return Err(ApiError::of(Code::SetupRequired).hint("Open the server's address in a browser."));
     }
     let now = now_ms();
     if let Some(s) = app.limiter.blocked(ip, now) {
-        return Err(ApiError::new(Code::RateLimited, format!("Too many failed attempts. Try again in {s} seconds.")));
+        return Err(ApiError::new(
+            Code::RateLimited,
+            format!("Too many failed attempts. Try again in {s} seconds."),
+        ));
     }
 
     let mut args = path_args;
@@ -314,7 +325,8 @@ async fn answer(
         None => None,
         Some(v) => {
             let ulid = v.to_str().unwrap_or("").to_uppercase();
-            let made = id::ulid_time(&ulid).ok_or_else(|| ApiError::invalid("Idempotency-Key must be a ULID"))?;
+            let made =
+                id::ulid_time(&ulid).ok_or_else(|| ApiError::invalid("Idempotency-Key must be a ULID"))?;
             if now - made > 7 * crate::config::DAY {
                 return Err(ApiError::of(Code::RequestExpired));
             }
@@ -337,7 +349,8 @@ async fn answer(
         i.hash.update(&bytes);
     }
     if !bytes.is_empty() {
-        let v: Value = serde_json::from_slice(&bytes).map_err(|e| ApiError::invalid(format!("The body is not JSON: {e}")))?;
+        let v: Value = serde_json::from_slice(&bytes)
+            .map_err(|e| ApiError::invalid(format!("The body is not JSON: {e}")))?;
         let Value::Object(m) = v else { return Err(ApiError::invalid("The body must be a JSON object")) };
         for (k, v) in m {
             match op.params.iter().find(|p| p.name == k) {
@@ -362,7 +375,9 @@ async fn answer(
 pub fn permit(call: &Call) -> Result<()> {
     match &call.who {
         None => Ok(()),
-        Some(w) => call.app.db.read(|c| call.op.who.check(c, w, call.text("folder_id").filter(|_| call.op.path.contains("{folder_id}")))),
+        Some(w) => call.app.db.read(|c| {
+            call.op.who.check(c, w, call.text("folder_id").filter(|_| call.op.path.contains("{folder_id}")))
+        }),
     }
 }
 
@@ -387,12 +402,19 @@ pub fn log_call(call: &Call) {
         let mut shown = call.args.clone();
         shown.retain(|k, _| !matches!(k.as_str(), "code" | "content"));
         let msg = format!("{} called {}{}", call.actor.label(), call.op.name, call.actor.from());
-        call.app.log_event(&call.actor, Event::new("api.called", msg).data(json!({"status": 200, "query": shown})));
+        call.app.log_event(
+            &call.actor,
+            Event::new("api.called", msg).data(json!({"status": 200, "query": shown})),
+        );
     }
 }
 
 /// Runs `f` in one transaction together with the record of the request, so that a repeat changes nothing.
-pub fn write(call: &Call, idem: Option<Idem>, f: impl FnOnce(&Call, &mut crate::db::Tx) -> Result<Value>) -> Result<(Value, bool)> {
+pub fn write(
+    call: &Call,
+    idem: Option<Idem>,
+    f: impl FnOnce(&Call, &mut crate::db::Tx) -> Result<Value>,
+) -> Result<(Value, bool)> {
     let app = &call.app;
     let key = call.who.as_ref().map(|w| w.key_id.clone()).unwrap_or_default();
     let hash = idem.as_ref().map(|i| i.hash.finalize());
@@ -435,7 +457,9 @@ pub fn write(call: &Call, idem: Option<Idem>, f: impl FnOnce(&Call, &mut crate::
                 && !matches!(e.code, Code::Internal | Code::RequestReused | Code::DiskFull)
             {
                 let v = json!({"code": e.code.as_str(), "message": e.message, "hint": e.hint});
-                app.db.write_at(call.now, Actor::none(), |tx| remember(tx.c, &key, i, h, e.code.status(), &v, call.now))?;
+                app.db.write_at(call.now, Actor::none(), |tx| {
+                    remember(tx.c, &key, i, h, e.code.status(), &v, call.now)
+                })?;
             }
             Err(e)
         }
@@ -444,26 +468,31 @@ pub fn write(call: &Call, idem: Option<Idem>, f: impl FnOnce(&Call, &mut crate::
 
 fn revive(v: &Value) -> ApiError {
     let text = |n: &str| v[n].as_str().map(String::from);
-    let mut e = ApiError::new(Code::named(v["code"].as_str().unwrap_or("")), text("message").unwrap_or_default());
+    let mut e =
+        ApiError::new(Code::named(v["code"].as_str().unwrap_or("")), text("message").unwrap_or_default());
     e.hint = text("hint");
     e
 }
 
-fn remember(c: &rusqlite::Connection, key: &str, i: &Idem, h: &blake3::Hash, status: u16, v: &Value, now: i64) -> Result<()> {
+fn remember(
+    c: &rusqlite::Connection,
+    key: &str,
+    i: &Idem,
+    h: &blake3::Hash,
+    status: u16,
+    v: &Value,
+    now: i64,
+) -> Result<()> {
     let mut v = v.clone();
     if let Some(o) = v.as_object_mut().filter(|_| status == 200) {
         for secret in ["secret", "token", "pairing_link", "link"] {
             o.remove(secret);
         }
     }
-    c.execute("INSERT OR IGNORE INTO request_done VALUES (?1,?2,?3,?4,?5,?6)", params![
-        key,
-        i.ulid,
-        h.as_bytes(),
-        status,
-        serde_json::to_vec(&v)?,
-        now
-    ])?;
+    c.execute(
+        "INSERT OR IGNORE INTO request_done VALUES (?1,?2,?3,?4,?5,?6)",
+        params![key, i.ulid, h.as_bytes(), status, serde_json::to_vec(&v)?, now],
+    )?;
     Ok(())
 }
 

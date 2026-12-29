@@ -143,7 +143,8 @@ pub fn openapi() -> Value {
             v["requestBody"] = json!({"required": !need.is_empty(), "content": {"application/json": {"schema":
                 {"type": "object", "properties": props, "required": need}}}});
         } else if raw && matches!(o.method, "POST" | "PUT") && o.name != "create_snapshot" {
-            v["requestBody"] = json!({"required": true, "content": {"application/json": {"schema": {"type": "object"}}}});
+            v["requestBody"] =
+                json!({"required": true, "content": {"application/json": {"schema": {"type": "object"}}}});
         }
         let at = paths.entry(o.path.to_string()).or_insert_with(|| json!({}));
         at[o.method.to_ascii_lowercase()] = v;

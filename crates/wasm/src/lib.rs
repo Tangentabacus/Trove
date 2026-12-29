@@ -14,7 +14,8 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hash(data: *const u8, len: usize, out: *mut u8) {
     // SAFETY: promised by the caller.
-    let (data, out) = unsafe { (std::slice::from_raw_parts(data, len), std::slice::from_raw_parts_mut(out, 32)) };
+    let (data, out) =
+        unsafe { (std::slice::from_raw_parts(data, len), std::slice::from_raw_parts_mut(out, 32)) };
     out.copy_from_slice(blake3::hash(data).as_bytes());
 }
 
@@ -27,7 +28,8 @@ pub unsafe extern "C" fn qr(text: *const u8, len: usize, out: *mut u8) -> usize 
     // SAFETY: promised by the caller.
     let (text, out) =
         unsafe { (std::slice::from_raw_parts(text, len), std::slice::from_raw_parts_mut(out, 177 * 177)) };
-    let Some(code) = std::str::from_utf8(text).ok().and_then(|t| QrCode::encode_text(t, QrCodeEcc::Medium).ok())
+    let Some(code) =
+        std::str::from_utf8(text).ok().and_then(|t| QrCode::encode_text(t, QrCodeEcc::Medium).ok())
     else {
         return 0;
     };

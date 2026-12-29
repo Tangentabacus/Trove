@@ -82,8 +82,13 @@ pub fn run(app: &Arc<App>, rx: &mpsc::Receiver<Later>) {
                     let name = index::folder(tx.c, folder)?.map_or(String::new(), |f| f.name);
                     let who = s.actor.device_name.clone().unwrap_or_default();
                     let msg = format!("{who} received {} from {name}", amount(s.entries, s.files));
-                    let data = json!({"entries": s.entries, "files": s.files, "bytes": s.bytes, "cursor": s.cursor});
-                    Event::new("sync.pulled", msg).folder(folder, &name).data(data).insert(tx.c, now_ms(), &s.actor)?;
+                    let data =
+                        json!({"entries": s.entries, "files": s.files, "bytes": s.bytes, "cursor": s.cursor});
+                    Event::new("sync.pulled", msg).folder(folder, &name).data(data).insert(
+                        tx.c,
+                        now_ms(),
+                        &s.actor,
+                    )?;
                     (s.entries, s.files, s.bytes, s.written) = (0, 0, 0, Some(Instant::now()));
                 }
                 Ok(())
@@ -93,7 +98,8 @@ pub fn run(app: &Arc<App>, rx: &mpsc::Receiver<Later>) {
             }
         }
         pulled.retain(|_, s| {
-            s.entries + s.files + s.bytes > 0 || s.written.is_some_and(|t| t.elapsed() < Duration::from_secs(120))
+            s.entries + s.files + s.bytes > 0
+                || s.written.is_some_and(|t| t.elapsed() < Duration::from_secs(120))
         });
         for f in flush {
             let _ = f.send(());

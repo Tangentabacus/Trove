@@ -10,11 +10,23 @@ use serde_json::{Value, json};
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::{AtomicU32, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{Duration, Instant},
 };
-use trove_core::{frame, hash::{BLOCK_SIZE, Content}, id, time::now_ms};
-use trove_server::{machine::Machine, server::{self, Server, Settings}, tls::Pinned};
+use trove_core::{
+    frame,
+    hash::{BLOCK_SIZE, Content},
+    id,
+    time::now_ms,
+};
+use trove_server::{
+    machine::Machine,
+    server::{self, Server, Settings},
+    tls::Pinned,
+};
 
 pub struct Dir(pub PathBuf);
 impl Dir {
@@ -60,7 +72,10 @@ impl World {
     /// A server with an admin key and one folder, "Files".
     pub async fn new() -> World {
         let mut w = World::bare().await;
-        let v = w.admin.post("/api/v1/setup", json!({"code": "TEST CODE", "label": "Sam", "address": "nas.test"})).await;
+        let v = w
+            .admin
+            .post("/api/v1/setup", json!({"code": "TEST CODE", "label": "Sam", "address": "nas.test"}))
+            .await;
         w.admin.token = v["secret"].as_str().unwrap_or_else(|| panic!("{v}")).into();
         w.folder = v["access"][0]["folder_id"].as_str().unwrap().into();
         w.ready(&w.folder.clone()).await;
@@ -78,7 +93,10 @@ impl World {
     pub async fn ready(&self, folder: &str) {
         let app = self.app().clone();
         let folder = folder.to_string();
-        until("the folder is ready", || app.disk(&folder).is_ok() && app.handle(&folder).unwrap().state().events.is_some()).await;
+        until("the folder is ready", || {
+            app.disk(&folder).is_ok() && app.handle(&folder).unwrap().state().events.is_some()
+        })
+        .await;
     }
     pub async fn restart(&mut self) {
         self.server.take().unwrap().stop().await;
@@ -92,7 +110,10 @@ impl World {
     pub async fn key(&self, label: &str, role: &str) -> Client {
         let v = self
             .admin
-            .post("/api/v1/keys", json!({"label": label, "access": [{"folder_id": self.folder, "role": role}]}))
+            .post(
+                "/api/v1/keys",
+                json!({"label": label, "access": [{"folder_id": self.folder, "role": role}]}),
+            )
             .await;
         self.admin.with(v["secret"].as_str().unwrap())
     }
@@ -166,7 +187,13 @@ impl Client {
         send
     }
 
-    pub fn request(&self, method: &str, path: &str, headers: &[(&str, &str)], body: impl Into<Bytes>) -> Request<Full<Bytes>> {
+    pub fn request(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: impl Into<Bytes>,
+    ) -> Request<Full<Bytes>> {
         let mut r = Request::builder().method(method).uri(format!("https://nas.test{path}"));
         if !self.token.is_empty() {
             r = r.header("authorization", format!("Bearer {}", self.token));
@@ -177,7 +204,13 @@ impl Client {
         r.body(Full::new(body.into())).unwrap()
     }
 
-    pub async fn raw(&self, method: &str, path: &str, headers: &[(&str, &str)], body: impl Into<Bytes>) -> Answer {
+    pub async fn raw(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: impl Into<Bytes>,
+    ) -> Answer {
         let mut conn = self.connect().await;
         send(&mut conn, self.request(method, path, headers, body)).await
     }
