@@ -1,0 +1,929 @@
+//! One folder: the loop that keeps it in step with the server (docs/protocol.md §7.2). Every folder has
+//! a thread and a database of its own, so that trouble in one is no trouble for the others.
+
+use crate::{
+    Result,
+    config::{self, Folder},
+    disk::Disk,
+    engine::Shared,
+    lock,
+    net::{Fail, Net},
+    store::Sql,
+    transfer::{Progress, Wire, part},
+    watch::{News, Watcher},
+};
+use bytes::Bytes;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs,
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::Ordering,
+        mpsc::{self, Receiver, Sender},
+    },
+    time::{Duration, Instant},
+};
+use trove_core::{
+    hash::Hash,
+    id::EntryId,
+    proto::{Batch, BatchResponse, ChangePage, Op},
+    time::{self, now_ms},
+};
+use trove_engine::{
+    Issue,
+    client::{Api, Client, KEPT, Store},
+    fs::{Fs, STAGING, join, split},
+    realfs::{self, RealFs},
+    scan::{Marks, Options},
+    state::State,
+    touched::{Touched, nearest},
+};
+
+pub enum Msg {
+    /// The server has news.
+    Pull,
+    /// Something happened at this path.
+    At(String),
+    /// Look at this path right away.
+    Look(String),
+    /// Anything may have changed.
+    Compare,
+    /// The watcher is gone.
+    Blind,
+    /// The server has the content of this file now.
+    Sent(String),
+    /// This content is in staging now.
+    Got(Hash),
+    /// A large file was read, or could not be.
+    Read(String),
+    /// Something outside changed: the connection, the role, a pause, or a retry that is due.
+    Nudge,
+    /// Somebody wants everything tried again now.
+    Now,
+}
+
+/// What to show of a folder.
+#[derive(Clone, Debug, Default)]
+pub struct View {
+    /// `starting`, `ok`, `syncing`, `paused`, `offline` or `stopped`.
+    pub state: &'static str,
+    pub reason: String,
+    pub issues: Vec<Issue>,
+    pub progress: Progress,
+    /// Large files that are being read before they can be compared or sent.
+    pub reading: u64,
+    /// Everything was in step then, in ms.
+    pub synced_at: Option<i64>,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+pub struct Handle {
+    pub folder: Folder,
+    pub view: Arc<Mutex<View>>,
+    tell: Sender<Msg>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Handle {
+    pub fn start(shared: Arc<Shared>, net: Arc<Net>, folder: Folder) -> std::io::Result<Handle> {
+        let (tell, hear) = mpsc::channel();
+        let view = Arc::new(Mutex::new(View { state: "starting", ..View::default() }));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut w = Worker {
+            shared,
+            net,
+            folder: folder.clone(),
+            tell: tell.clone(),
+            view: view.clone(),
+            stop: stop.clone(),
+            open: None,
+            trouble: String::new(),
+            open_at: Instant::now(),
+            reported: Value::Null,
+            report_at: Instant::now(),
+            reported_at: Instant::now(),
+        };
+        let thread = std::thread::Builder::new().name("folder".into()).spawn(move || w.run(&hear))?;
+        Ok(Handle { folder, view, tell, thread: Some(thread), stop })
+    }
+    pub fn send(&self, m: Msg) {
+        let _ = self.tell.send(m);
+    }
+    pub fn sender(&self) -> Sender<Msg> {
+        self.tell.clone()
+    }
+    /// Asks it to stop, without waiting.
+    pub fn halt(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.send(Msg::Nudge);
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.halt();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+const ROOT: &str = ".trove/root";
+
+/// Which folder and device a directory belongs to. The server's own copy names no device.
+pub fn owner(dir: &Path) -> Option<(String, Option<String>)> {
+    let text = fs::read_to_string(dir.join(ROOT)).ok()?;
+    let mut lines = text.lines().map(str::to_string);
+    Some((lines.next()?, lines.next()))
+}
+
+/// Makes a directory into the home of a folder. Files in it are left as they are.
+pub fn claim(dir: &Path, folder: &str, device: &str) -> std::io::Result<()> {
+    fs::create_dir_all(dir.join(STAGING))?;
+    realfs::hide(&dir.join(".trove"));
+    config::write_whole(&dir.join(ROOT), format!("{folder}\n{device}\n").as_bytes())
+}
+
+struct Worker {
+    shared: Arc<Shared>,
+    net: Arc<Net>,
+    folder: Folder,
+    tell: Sender<Msg>,
+    view: Arc<Mutex<View>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    open: Option<Open>,
+    /// Why the folder is not open.
+    trouble: String,
+    open_at: Instant,
+    reported: Value,
+    report_at: Instant,
+    reported_at: Instant,
+}
+
+/// A folder whose directory is there.
+struct Open {
+    client: Client<Arc<Disk>, Sql>,
+    wire: Arc<Wire>,
+    place: (u64, u64),
+    look_at: Instant,
+    watcher: Option<Watcher>,
+    marks: Marks,
+    touched: Touched,
+    /// Paths whose upload is finished, to be looked at together.
+    sent: Vec<String>,
+    sent_at: Instant,
+    compare_at: Instant,
+    /// Whether everything was compared since the start.
+    compared: bool,
+    pull: bool,
+    pull_at: Instant,
+    /// Nothing is sent before then, because the server had trouble with the last batch.
+    push_at: Instant,
+    apply: bool,
+    apply_at: Instant,
+    /// Entries that wait for a content.
+    waiting: HashMap<EntryId, Hash>,
+    /// Entries that could not be brought up to date: how often, and when to try again.
+    later: HashMap<EntryId, (u32, i64, Issue)>,
+    /// The same for changes that could not be sent, by path.
+    refused: HashMap<String, (u32, i64, Issue)>,
+    found: BTreeMap<String, Issue>,
+    /// Files that another program had locked: how often, and when to look again. Nothing tells when that ends.
+    locked: HashMap<String, (u32, Instant)>,
+    /// Since when files have been changing all the time.
+    restless: HashMap<String, i64>,
+    strikes: u32,
+    /// How many operations a batch may have. Less than usual while looking for one that fails.
+    most: usize,
+    synced_at: Option<i64>,
+    count: (u64, u64),
+    tidy_at: Instant,
+}
+
+const MOST: usize = 1000;
+const MINUTE: Duration = Duration::from_secs(60);
+
+fn backoff(tries: u32) -> i64 {
+    (60_000 << tries.min(6)).min(3_600_000)
+}
+
+/// The API as the loop sees it, which remembers what went wrong.
+struct Line<'a> {
+    net: &'a Net,
+    folder: &'a str,
+    fail: Option<Fail>,
+}
+
+impl Api for Line<'_> {
+    fn list_changes(&mut self, cursor: &str) -> Option<ChangePage> {
+        let path = format!("/api/v1/folders/{}/changes?since={cursor}&limit=1000", self.folder);
+        self.ask("GET", &path, Bytes::new())
+    }
+    fn submit(&mut self, batch: &Batch) -> Option<BatchResponse> {
+        let body = serde_json::to_vec(batch).expect("a batch can be written");
+        self.ask("POST", &format!("/api/v1/folders/{}/ops", self.folder), body.into())
+    }
+}
+impl Line<'_> {
+    fn ask<T: serde::de::DeserializeOwned>(&mut self, method: &str, path: &str, body: Bytes) -> Option<T> {
+        let answer =
+            self.net.send(method, path, &[("content-type", "application/json")], body).and_then(|b| {
+                serde_json::from_slice(&b)
+                    .map_err(|e| Fail::Offline(format!("the answer makes no sense: {e}")))
+            });
+        answer.map_err(|e| self.fail = Some(e)).ok()
+    }
+}
+
+impl Worker {
+    fn log(&self, what: impl std::fmt::Display) {
+        self.shared.log(format!("{}: {what}", self.folder.name));
+    }
+
+    fn run(&mut self, hear: &Receiver<Msg>) {
+        loop {
+            let wait = self.next().saturating_duration_since(Instant::now());
+            let first = hear.recv_timeout(wait.max(Duration::from_millis(1))).ok();
+            if self.stop.load(Ordering::Relaxed) {
+                return self.close();
+            }
+            for m in first.into_iter().chain(std::iter::from_fn(|| hear.try_recv().ok())) {
+                self.hear(m);
+            }
+            let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.step()));
+            let failed = match step {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(e.to_string()),
+                Err(_) => Some("a check inside the program failed".into()),
+            };
+            if let Some(e) = failed {
+                // Start this folder over from what is on disk. The others are not affected.
+                self.log(format_args!("starting over: {e}"));
+                self.close();
+                self.trouble = format!("Something went wrong, and Trove tries again in a moment: {e}");
+                self.open_at = Instant::now() + Duration::from_secs(30);
+            }
+            self.show();
+            self.report();
+        }
+    }
+
+    fn close(&mut self) {
+        if let Some(o) = self.open.take() {
+            o.wire.stop();
+            o.wire.disk.stop();
+            o.client.saved.rollback();
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.shared.online.load(Ordering::Relaxed) && !self.shared.paused()
+    }
+    fn role(&self) -> Option<String> {
+        self.shared.role(&self.folder.folder_id)
+    }
+
+    /// When there is something to do next.
+    fn next(&self) -> Instant {
+        let now = Instant::now();
+        let Some(o) = &self.open else { return self.open_at.max(now) };
+        let mut t = o.look_at.min(self.report_at.max(now + Duration::from_secs(1)));
+        if self.active() && self.role().is_some() {
+            t = t.min(o.compare_at).min(o.pull_at);
+            if o.pull {
+                t = now;
+            }
+            if !o.marks.is_empty() {
+                t = t.min(o.push_at);
+            }
+            if o.apply {
+                t = t.min(o.apply_at);
+            }
+            if !o.sent.is_empty() {
+                t = t.min(o.sent_at);
+            }
+            t = o.touched.due().map_or(t, |d| t.min(d));
+            t = o.locked.values().map(|l| l.1.max(o.push_at)).fold(t, Instant::min);
+        }
+        t.max(now)
+    }
+
+    fn hear(&mut self, m: Msg) {
+        let Some(o) = &mut self.open else {
+            if matches!(m, Msg::Now) {
+                self.open_at = Instant::now();
+            }
+            return;
+        };
+        let soon = Instant::now() + Duration::from_secs(2);
+        match m {
+            Msg::Pull => o.pull = true,
+            Msg::At(p) => {
+                // What happens in Trove's own directory is its own business.
+                let own = p.split('/').next().is_some_and(|f| f.eq_ignore_ascii_case(".trove"));
+                if !own && !p.is_empty() && !o.touched.add(p) {
+                    o.compare_at = o.compare_at.min(soon);
+                }
+            }
+            Msg::Look(p) => o.sent.push(p),
+            Msg::Sent(p) => o.sent.push(p),
+            Msg::Compare => o.compare_at = o.compare_at.min(soon),
+            Msg::Blind => {
+                o.watcher = None;
+                o.compare_at = o.compare_at.min(soon);
+            }
+            Msg::Got(h) => {
+                o.waiting.retain(|_, w| *w != h);
+                o.apply = true;
+            }
+            Msg::Read(p) => {
+                if let Some(o) = &self.open
+                    && let Some((s, c)) = o.wire.disk.known(&p)
+                {
+                    // Only saves work after a restart.
+                    let _ = o.client.saved.remember_read(&p, &s, &c);
+                }
+                self.open.as_mut().expect("it was open just now").sent.push(p);
+            }
+            Msg::Nudge => {}
+            Msg::Now => {
+                o.later.values_mut().for_each(|l| l.1 = 0);
+                o.refused.clear();
+                o.wire.retry(true);
+                (o.pull, o.apply) = (true, true);
+                (o.compare_at, o.push_at) = (Instant::now(), Instant::now());
+                o.look_at = Instant::now();
+            }
+        }
+    }
+
+    /// Opens the folder if its directory is there, and notices when it goes.
+    fn look(&mut self) -> Result<bool> {
+        let now = Instant::now();
+        let dir = self.folder.path.clone();
+        if self.open.as_ref().is_some_and(|o| now < o.look_at) {
+            return Ok(true);
+        }
+        let place = realfs::identity(&dir).unwrap_or((0, 0));
+        let ours = owner(&dir).is_some_and(|(f, d)| f == self.folder.folder_id && d.is_some());
+        if !ours || place == (0, 0) {
+            if self.open.is_some() {
+                self.log("its directory is gone");
+            }
+            self.close();
+            self.trouble = format!("{} is not there. If it is on another disk, connect it", dir.display());
+            self.open_at = now + Duration::from_secs(10);
+            return Ok(false);
+        }
+        if let Some(o) = self.open.as_mut().filter(|o| o.place == place) {
+            o.look_at = now + Duration::from_secs(30);
+            return Ok(true);
+        }
+        self.close();
+        self.open = Some(self.start(&dir, place)?);
+        self.trouble.clear();
+        Ok(true)
+    }
+
+    fn start(&self, dir: &Path, place: (u64, u64)) -> Result<Open> {
+        let real = Arc::new(RealFs::open(dir)?);
+        real.set_readers(2);
+        let _ = real.mkdir(STAGING);
+        let store = Sql::open(&self.shared.state_file(&self.folder.folder_id))?;
+        let disk = Arc::new(Disk::new(real));
+        for (p, s, c) in store.reads()? {
+            disk.remember(p, s, c);
+        }
+        let mut client = Client::new(disk.clone(), store);
+        client.saved.begin()?;
+        client.restart()?;
+        // Downloads that nobody wants any more.
+        for n in disk.names(STAGING)? {
+            let hash =
+                n.strip_suffix(".part").or(n.strip_suffix(".tmp")).and_then(|h| h.parse::<Hash>().ok());
+            if let Some(h) = hash
+                && !client.saved.on_server(&h)?
+            {
+                let _ = disk.remove(&join(STAGING, &n));
+            }
+        }
+        client.saved.commit()?;
+        let pool = self.shared.pool.clone();
+        let wire = Wire::new(&self.folder.folder_id, disk.clone(), self.net.clone(), pool, self.tell.clone());
+        let (d, tell) = (disk, self.tell.clone());
+        std::thread::Builder::new().name("reader".into()).spawn(move || {
+            d.read_large(|p, _| drop(tell.send(Msg::Read(p.into()))));
+        })?;
+        let now = Instant::now();
+        let count = client.saved.count()?;
+        Ok(Open {
+            client,
+            wire,
+            place,
+            look_at: now + Duration::from_secs(30),
+            // Watching starts first, so that nothing falls between it and the comparison.
+            watcher: self.watch(dir),
+            marks: Marks::default(),
+            touched: Touched::default(),
+            sent: vec![],
+            sent_at: now,
+            compare_at: now,
+            compared: false,
+            pull: true,
+            pull_at: now,
+            push_at: now,
+            apply: true,
+            apply_at: now,
+            waiting: HashMap::new(),
+            later: HashMap::new(),
+            refused: HashMap::new(),
+            found: BTreeMap::new(),
+            locked: HashMap::new(),
+            restless: HashMap::new(),
+            strikes: 0,
+            most: MOST,
+            synced_at: None,
+            count,
+            tidy_at: now + 10 * MINUTE,
+        })
+    }
+
+    fn watch(&self, dir: &Path) -> Option<Watcher> {
+        let tell = self.tell.clone();
+        let hear = move |n| {
+            let _ = tell.send(match n {
+                News::At(p) => Msg::At(p),
+                News::Lost => Msg::Compare,
+                News::Ended => Msg::Blind,
+            });
+        };
+        Watcher::new(dir, hear)
+            .map_err(|e| {
+                self.log(format_args!("no news from the file system, comparing every 10 minutes: {e}"))
+            })
+            .ok()
+    }
+
+    fn step(&mut self) -> Result<()> {
+        if !self.look()? || !self.active() {
+            return Ok(());
+        }
+        let Some(role) = self.role() else { return Ok(()) };
+        let now = Instant::now();
+        let o = self.open.as_mut().expect("it was just looked at");
+        o.wire.retry(false);
+        if o.pull || now >= o.pull_at {
+            return self.pull();
+        }
+        if now >= o.push_at && o.client.saved.outbox()?.is_some() {
+            return self.push();
+        }
+        self.sort()?;
+        let o = self.open.as_mut().expect("it is open");
+        let all = now >= o.compare_at;
+        if now >= o.push_at && (all || !o.marks.is_empty()) {
+            return self.compare(all, &role);
+        }
+        // Until everything was compared once, a download could be of something that is here already.
+        let due = o.later.values().any(|l| l.1 <= now_ms());
+        if o.compared && now >= o.apply_at && (o.apply || due) {
+            return self.apply();
+        }
+        if now >= o.tidy_at {
+            o.tidy_at = now + Duration::from_secs(86_400);
+            o.client.saved.tidy()?;
+            clean_kept(&o.wire.disk);
+        }
+        self.settle()
+    }
+
+    /// Runs one step of the loop as one transaction.
+    fn within<T>(&mut self, f: impl FnOnce(&mut Open, &mut Line) -> Result<T>) -> Result<(T, Option<Fail>)> {
+        let o = self.open.as_mut().expect("the folder is open");
+        let mut line = Line { net: &self.net, folder: &self.folder.folder_id, fail: None };
+        o.client.saved.begin()?;
+        match f(o, &mut line) {
+            Ok(t) => {
+                o.client.saved.commit()?;
+                Ok((t, line.fail))
+            }
+            Err(e) => {
+                o.client.saved.rollback();
+                Err(e)
+            }
+        }
+    }
+
+    fn pull(&mut self) -> Result<()> {
+        let (end, fail) = self.within(|o, line| {
+            let before = o.client.saved.position()?.cursor;
+            let end = o.client.pull(line, 5)?;
+            if o.client.saved.position()?.cursor != before {
+                // They may wait for something else now.
+                o.waiting.clear();
+                o.later.retain(|_, l| l.0 > 0);
+                o.apply = true;
+            }
+            Ok(end)
+        })?;
+        let every = if self.shared.streaming.load(Ordering::Relaxed) { 5 * MINUTE } else { MINUTE };
+        let o = self.open.as_mut().expect("it is open");
+        o.pull = !end && fail.is_none();
+        o.pull_at = Instant::now() + every;
+        match fail {
+            Some(f) if f.code() == "cursor_invalid" => {
+                self.log("the server does not know our position, so everything is compared again");
+                let o = self.open.as_mut().expect("it is open");
+                o.client.saved.begin()?;
+                o.client.saved.reset()?;
+                o.client.saved.commit()?;
+                (o.pull, o.compared, o.compare_at) = (true, false, Instant::now());
+                o.later.clear();
+            }
+            Some(f) => {
+                o.pull_at = Instant::now() + Duration::from_secs(15);
+                self.trouble_with(&f);
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn trouble_with(&self, f: &Fail) {
+        if matches!(f.code(), "not_found" | "forbidden") {
+            self.shared.access_changed();
+        } else if !f.is_connection() {
+            self.log(f);
+        }
+    }
+
+    fn push(&mut self) -> Result<()> {
+        let sent = self.open.as_ref().expect("it is open").client.saved.outbox()?;
+        let (done, fail) = self.within(|o, line| o.client.push(line))?;
+        let o = self.open.as_mut().expect("it is open");
+        let now = Instant::now();
+        if let Some((issues, missing)) = done {
+            o.strikes = 0;
+            o.most = (o.most * 2).min(MOST);
+            for h in &missing {
+                o.wire.forget_upload(h);
+            }
+            for i in issues {
+                let n = o.refused.get(&i.path).map_or(0, |r| r.0);
+                o.refused.insert(i.path.clone(), (n + 1, now_ms() + backoff(n), i));
+            }
+            for op in sent.iter().flat_map(|s| &s.batch.ops) {
+                let path = sent.as_ref().and_then(|s| Some(s.seen.get(op.entry_id())?.path.as_str()));
+                if let (Some(p), false) = (path, o.refused.contains_key(path.unwrap_or(""))) {
+                    if let Some(d) = op.data().filter(|d| !missing.contains(&d.content_hash)) {
+                        o.wire.forget_upload(&d.content_hash);
+                        o.wire.disk.forget(p);
+                        o.client.saved.forget_read(p)?;
+                    }
+                    let what = match op {
+                        Op::Create { .. } | Op::Modify { .. } => "sent",
+                        Op::Move { .. } => "moved",
+                        Op::Delete { .. } => "deleted",
+                    };
+                    if !matches!(op, Op::Create { data: None, .. }) {
+                        self.shared.news.add(&self.folder, what, p);
+                    }
+                }
+            }
+            // The answer is in the server's news, and nothing is applied before that.
+            (o.pull, o.apply) = (true, true);
+            return Ok(());
+        }
+        let Some(f) = fail else { return Ok(()) };
+        match f.code() {
+            // Already dealt with, or sent under a number that was used before. What is new is found again.
+            "batch_stale" | "batch_reused" => {
+                o.client.discard()?;
+                (o.pull, o.compare_at) = (true, now);
+            }
+            "internal" | "invalid_request" | "too_large" => {
+                o.strikes += 1;
+                o.push_at = now + Duration::from_secs(5);
+                if o.strikes >= 3 {
+                    o.strikes = 0;
+                    let batch = sent.map(|s| (s.batch.ops, s.seen)).unwrap_or_default();
+                    if let ([op], seen) = (&batch.0[..], &batch.1) {
+                        // This is the one at fault. The rest can go on.
+                        let path = seen.get(op.entry_id()).map_or("", |s| &s.path).to_string();
+                        let n = o.refused.get(&path).map_or(0, |r| r.0);
+                        let i = Issue::new("server_refused", &path, &f);
+                        o.refused.insert(path, (n + 1, now_ms() + backoff(n), i));
+                        o.most = MOST;
+                    } else {
+                        o.most = (batch.0.len() / 2).max(1);
+                    }
+                    o.client.discard()?;
+                    o.compare_at = now;
+                }
+                self.trouble_with(&f);
+            }
+            _ => {
+                o.push_at = now + Duration::from_secs(15);
+                self.trouble_with(&f);
+            }
+        }
+        Ok(())
+    }
+
+    /// Turns news that has settled into directories to look at.
+    fn sort(&mut self) -> Result<()> {
+        let o = self.open.as_mut().expect("it is open");
+        let now = Instant::now();
+        if o.touched.due().is_some_and(|t| t <= now) {
+            let m = o.touched.sort(&o.client.fs, &o.client.saved)?;
+            o.marks.merge(m);
+        }
+        for (p, _) in o.locked.iter().filter(|(_, l)| l.1 <= now) {
+            let parent = nearest(&o.client.saved, split(p).0)?.0;
+            o.marks.dirs.insert(parent);
+        }
+        if !o.sent.is_empty() && now >= o.sent_at {
+            for p in std::mem::take(&mut o.sent) {
+                let parent = nearest(&o.client.saved, split(&p).0)?.0;
+                o.marks.dirs.insert(parent);
+            }
+        }
+        Ok(())
+    }
+
+    /// Looks at the disk and sends what can be sent.
+    fn compare(&mut self, whole: bool, role: &str) -> Result<()> {
+        let started = Instant::now();
+        let viewer = role == "viewer";
+        let reads = |o: &Open| o.wire.disk.reads.load(Ordering::Relaxed);
+        let ((found, dirs, read), _) = self.within(|o, _| {
+            let mut marks = std::mem::take(&mut o.marks);
+            if whole {
+                marks.merge(Marks::everything());
+            }
+            // Issues of these directories are found again if they are still there.
+            let mut dirs = Vec::new();
+            for d in &marks.dirs {
+                dirs.extend(o.client.saved.base_path(d.as_deref())?);
+            }
+            let (now, before) = (now_ms(), reads(o));
+            let opt = Options::new(now);
+            let found = if viewer {
+                o.client.revert(&marks, &opt)?
+            } else {
+                let (wire, refused) = (o.wire.clone(), &o.refused);
+                let stuck = |_: &Op, path: &str| refused.get(path).is_some_and(|r| r.1 > now);
+                let upload = |_: &Arc<Disk>, c: &_, path: &str| wire.offer(c, path);
+                o.client.prepare(&marks, &opt, o.most, stuck, upload)?
+            };
+            Ok((found, dirs, reads(o) - before))
+        })?;
+        let o = self.open.as_mut().expect("it is open");
+        let (now, took) = (Instant::now(), started.elapsed());
+        if whole {
+            o.found.clear();
+        }
+        o.found.retain(|p, _| !dirs.iter().any(|d| d == split(p).0));
+        o.found.extend(found.issues.into_iter().map(|i| (i.path.clone(), i)));
+
+        let found_locked = o.found.values().filter(|i| i.issue == "file_busy").map(|i| i.path.clone());
+        let mut locked = HashMap::new();
+        for p in found_locked.take(1000) {
+            let next = match o.locked.get(&p) {
+                Some(l) if l.1 > now => *l,
+                before => {
+                    let n = before.map_or(0, |l| l.0 + 1);
+                    (n, now + Duration::from_secs(15 << n.min(5)))
+                }
+            };
+            locked.insert(p, next);
+        }
+        o.locked = locked;
+
+        let t = now_ms();
+        if whole {
+            o.restless.retain(|p, _| found.unsettled.contains(p));
+        }
+        for p in found.unsettled {
+            // Large files are read elsewhere, which tells when it is done.
+            if o.wire.disk.is_queued(&p) {
+                continue;
+            }
+            let since = *o.restless.entry(p.clone()).or_insert(t);
+            if t - since > 600_000 {
+                let i = Issue::new("file_busy", &p, "The file has been changing for more than 10 minutes");
+                o.found.insert(p.clone(), i);
+            }
+            o.touched.again(p);
+        }
+        let sending = o.client.saved.outbox()?.is_some();
+        if sending || read > 0 {
+            // There is progress, so go on at once.
+            o.marks.merge(found.again);
+        } else if !found.again.is_empty() && !whole {
+            o.compare_at = o.compare_at.min(now + 5 * MINUTE);
+        }
+        if whole {
+            let unfinished = !o.marks.is_empty();
+            let every = if o.watcher.is_some() { 60 * MINUTE } else { 10 * MINUTE };
+            o.compare_at = now + every.max(took * 20);
+            // Files that are being read may turn out to be ones that would otherwise be downloaded.
+            o.compared |= !unfinished;
+        } else if o.marks.is_empty() {
+            o.compared = true;
+        }
+        o.sent_at = now + (took * 4).max(Duration::from_millis(500));
+        o.apply = true;
+        if sending { self.push() } else { Ok(()) }
+    }
+
+    fn apply(&mut self) -> Result<()> {
+        let started = Instant::now();
+        let now = now_ms();
+        let (applied, _) = self.within(|o, _| {
+            let mut used = Vec::new();
+            let (wire, waiting, later) = (o.wire.clone(), &o.waiting, &o.later);
+            let skip = |id: &str| waiting.contains_key(id) || later.get(id).is_some_and(|l| l.1 > now);
+            let mut a = o.client.apply(now, skip, |_, h, _| {
+                let has = wire.has(h);
+                if has {
+                    used.push(*h);
+                }
+                has
+            })?;
+            for h in used {
+                if !matches!(o.wire.disk.stat(&part(&h)), Ok(Some(_))) {
+                    o.wire.forget_download(&h);
+                }
+            }
+            // A file that is here but was not compared yet may be the very one.
+            let mut ask = Vec::new();
+            for (id, h) in std::mem::take(&mut a.wanted) {
+                let Some(r) = o.client.saved.remote(&id)? else { continue };
+                let dir = o.client.saved.base_path(r.parent.as_deref())?;
+                let path = join(dir.as_deref().unwrap_or(""), &r.name);
+                let here = dir.is_some()
+                    && o.client.saved.base(&id)?.is_none()
+                    && matches!(o.wire.disk.stat(&path), Ok(Some(_)));
+                if here {
+                    a.look.dirs.insert(r.parent);
+                    let i = Issue::new("file_busy", &path, "Waiting until the file that is here was read");
+                    o.later.insert(id, (0, now + 30_000, i));
+                } else if let Some(c) = o.client.saved.content(&h)? {
+                    o.waiting.insert(id, h);
+                    ask.push((c, path));
+                }
+            }
+            Ok((a, ask))
+        })?;
+        let (a, ask) = applied;
+        let o = self.open.as_mut().expect("it is open");
+        for (c, path) in ask {
+            if o.wire.has(&c.hash) {
+                o.waiting.retain(|_, h| *h != c.hash);
+            } else {
+                o.wire.ask(c, &path);
+            }
+        }
+        let still: HashSet<Hash> = o.waiting.values().copied().collect();
+        o.wire.keep_downloads(&still);
+        let failed: HashSet<&EntryId> = a.failed.iter().map(|f| &f.0).collect();
+        o.later.retain(|id, l| l.1 > now || failed.contains(id));
+        for (id, i) in a.failed {
+            let n = o.later.get(&id).map_or(0, |l| l.0);
+            o.later.insert(id, (n + 1, now + backoff(n), i));
+        }
+        for (what, path) in &a.news {
+            self.shared.news.add(&self.folder, what, path);
+        }
+        o.marks.merge(a.look);
+        // One round can make room for the next.
+        o.apply = a.done > 0;
+        let took = started.elapsed();
+        let calm = o.wire.progress() == Progress::default();
+        o.apply_at = Instant::now() + if calm { took / 2 } else { (took * 4).max(Duration::from_secs(1)) };
+        if a.done > 0 {
+            o.count = o.client.saved.count()?;
+        }
+        Ok(())
+    }
+
+    /// Notes when there is nothing left to do.
+    fn settle(&mut self) -> Result<()> {
+        let o = self.open.as_mut().expect("it is open");
+        if o.quiet()? {
+            if o.synced_at.is_none() {
+                o.count = o.client.saved.count()?;
+                o.wire.disk.forget_all();
+            }
+            o.synced_at = Some(now_ms());
+        }
+        Ok(())
+    }
+
+    fn show(&mut self) {
+        let mut v = View::default();
+        let role = self.role();
+        if let Some(o) = &self.open {
+            v.issues = o.issues();
+            v.progress = o.wire.progress();
+            v.reading = o.wire.disk.queued() as u64;
+            (v.files, v.bytes) = o.count;
+            v.synced_at = o.synced_at;
+        }
+        (v.state, v.reason) = if self.shared.paused() {
+            ("paused", String::new())
+        } else if self.open.is_none() && !self.trouble.is_empty() {
+            ("stopped", self.trouble.clone())
+        } else if !self.shared.online.load(Ordering::Relaxed) {
+            ("offline", String::new())
+        } else if role.is_none() {
+            ("stopped", "Your key has no access to this folder any more. The files stay here".into())
+        } else {
+            match self.open.as_ref().map(|o| o.quiet()) {
+                Some(Ok(true)) => ("ok", String::new()),
+                None => ("starting", String::new()),
+                _ => ("syncing", String::new()),
+            }
+        };
+        *lock(&self.view) = v;
+    }
+
+    /// Tells the server how it goes, so that it can be seen there too.
+    fn report(&mut self) {
+        let now = Instant::now();
+        if now < self.report_at || !self.shared.online.load(Ordering::Relaxed) || self.role().is_none() {
+            return;
+        }
+        let v = lock(&self.view).clone();
+        let state = match v.state {
+            "ok" | "paused" | "stopped" => v.state,
+            _ => "syncing",
+        };
+        let cursor =
+            self.open.as_ref().and_then(|o| o.client.saved.position().ok()).unwrap_or_default().cursor;
+        let issues: Vec<Value> = v
+            .issues
+            .iter()
+            .take(200)
+            .map(|i| json!({"issue": i.issue, "path": format!("/{}", i.path), "detail": i.detail}))
+            .collect();
+        let mut status = json!({
+            "cursor": cursor, "state": state, "issues": issues,
+            "pending": {"count": v.progress.up + v.progress.down, "bytes": v.progress.up_bytes + v.progress.down_bytes},
+        });
+        if !v.reason.is_empty() {
+            status["reason"] = v.reason.into();
+        }
+        self.report_at = now + Duration::from_secs(10);
+        if status == self.reported && now < self.reported_at + 60 * MINUTE {
+            return;
+        }
+        let mut body = status.clone();
+        if let Some(t) = v.synced_at {
+            body["synced_at"] = time::format(t).into();
+        }
+        let path = format!("/api/v1/folders/{}/status", self.folder.folder_id);
+        match self.net.call("PUT", &path, &body) {
+            Ok(_) => (self.reported, self.reported_at) = (status, now),
+            Err(_) => self.report_at = now + MINUTE,
+        }
+    }
+}
+
+impl Open {
+    fn quiet(&self) -> Result<bool> {
+        Ok(self.compared
+            && !self.pull
+            && self.marks.is_empty()
+            && self.sent.is_empty()
+            && self.touched.is_empty()
+            && self.wire.disk.queued() == 0
+            && self.wire.progress() == Progress::default()
+            && self.client.saved.outbox()?.is_none()
+            && self.client.saved.pending()?.iter().all(|id| self.later.get(id).is_some_and(|l| l.0 > 0)))
+    }
+    fn issues(&self) -> Vec<Issue> {
+        let mut all: Vec<Issue> = self.found.values().cloned().collect();
+        all.extend(self.later.values().filter(|l| l.0 > 0).map(|l| l.2.clone()));
+        all.extend(self.refused.values().map(|r| r.2.clone()));
+        all.extend(self.wire.issues());
+        all.sort_by(|a, b| a.path.cmp(&b.path));
+        all.dedup_by(|a, b| a.path == b.path && a.issue == b.issue);
+        all
+    }
+}
+
+/// Files that were set aside go after 30 days. Their name starts with when that was.
+fn clean_kept(disk: &Disk) {
+    for n in disk.names(KEPT).unwrap_or_default() {
+        let at = n.split('-').next().and_then(|t| t.parse::<i64>().ok()).unwrap_or(0);
+        if now_ms() - at > 30 * 86_400_000 {
+            let _ = disk.remove(&join(KEPT, &n));
+        }
+    }
+}

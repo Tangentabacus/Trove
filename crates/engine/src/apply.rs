@@ -56,6 +56,8 @@ pub struct Selection {
     pub look: Marks,
     /// Contents that are not here yet.
     pub wanted: Vec<(EntryId, Hash)>,
+    /// Entries whose name this computer cannot store, with their path as far as it is known.
+    pub unstorable: Vec<(EntryId, String)>,
 }
 
 /// Chooses what can be done now. Whatever is left out is handled by a later round.
@@ -99,6 +101,11 @@ pub fn select<F: Fs, S: State>(
                 Some(From { path, base: b })
             }
         };
+        if !r.deleted && !fs.storable(&r.name) {
+            let dir = st.base_path(r.parent.as_deref())?.unwrap_or_default();
+            sel.unstorable.push((id, join(&dir, &r.name)));
+            continue;
+        }
         let mut src = None;
         if !r.deleted
             && let Some(c) = r.content

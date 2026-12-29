@@ -82,7 +82,7 @@ The `admin` scope manages keys, devices, folders and settings. Reading or changi
 Rolling replaces a key's secret. Its devices hold their own tokens and keep syncing, so routine rolling costs nothing. If the key leaked, `revoke_devices: true` cuts all of them off as well, because an attacker may have registered one. The roll response lists the devices so an unfamiliar one stands out. *Simple, secure.*
 
 ### D12. Device tokens carry no scopes by default
-A laptop paired with an admin key can sync files and cannot administer the server. Only a dashboard login gets the key's scopes, and it expires. *Secure.*
+A laptop paired with an admin key can sync files and cannot administer the server. Only a dashboard login gets the key's scopes, and it expires. The one exception is `folders.create`, so that a person can add their Documents from the computer without having the key at hand. All a stolen laptop gains is new, empty folders. *Secure.*
 
 ### D13. First-run setup needs a code
 **Adds** to the brief. Until the first key exists, anyone on the network could claim a new server. The wizard asks for a code printed in the container log, or set in advance in the `docker run` line. *Secure.*
