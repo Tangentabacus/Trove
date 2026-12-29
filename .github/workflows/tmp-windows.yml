@@ -4,55 +4,28 @@ on:
     branches: [claude/project-thread-fwoua3]
 permissions:
   contents: read
+  actions: read
 jobs:
-  server:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: x86_64
-      - run: deploy/build.sh x86_64
-      - uses: actions/upload-artifact@v7
-        with:
-          name: server
-          path: dist/
-  build:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked -p trove-app -p trove-client
-      - run: |
-          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
-          & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' /Qp "/DVersion=$v" deploy\windows\trove.iss
-          exit $LASTEXITCODE
-      - uses: actions/upload-artifact@v7
-        with:
-          name: installer
-          path: dist/
-  tests:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --locked -p trove-core -p trove-engine -p trove-client -p trove-app --all-targets -- -D warnings
-      - run: cargo test --locked -p trove-core -p trove-engine -p trove-client --no-fail-fast
   install:
-    needs: [server, build]
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: got
+          run-id: 52559667102
+          github-token: ${{ github.token }}
       - run: wsl --install -d Ubuntu --no-launch
       - run: deploy\windows\test.ps1 -Setup (Get-Item got\installer\*.exe).FullName -Server (Get-Item got\server\trove-server*).FullName
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: pictures
-          path: |
-            pictures
-            ~\AppData\Local\Trove\engine.log
+      - if: always()
+        run: |
+          Get-Content "$env:LOCALAPPDATA\Trove\engine.log" -ErrorAction SilentlyContinue | Select-Object -Last 60
+          Add-Type -AssemblyName System.Drawing
+          $jpeg = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
+          $q = New-Object Drawing.Imaging.EncoderParameters 1
+          $q.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality, [long]70)
+          foreach ($f in Get-ChildItem pictures\*.png) {
+            $i = [Drawing.Image]::FromFile($f.FullName); $j = "$env:TEMP\$($f.BaseName).jpg"; $i.Save($j, $jpeg, $q)
+            Write-Host "PIC $($f.BaseName) $([Convert]::ToBase64String([IO.File]::ReadAllBytes($j)))"
+          }
