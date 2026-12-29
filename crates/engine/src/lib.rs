@@ -13,11 +13,12 @@ pub mod client;
 pub mod fs;
 pub mod memfs;
 pub mod plan;
-#[cfg(unix)]
+#[cfg_attr(windows, path = "realfs_windows.rs")]
 pub mod realfs;
 pub mod record;
 pub mod scan;
 pub mod state;
+pub mod touched;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;

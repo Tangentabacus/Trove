@@ -19,7 +19,7 @@ These come from failures of existing products and are as binding as the invarian
 | **Engine** | A headless binary that needs only libc | All syncing |
 | **Tray app** | The signed-in user | Setup, status, pause, recent events. Holds no sync logic |
 
-Closing the tray app does not stop syncing. They talk over a local socket or named pipe, which the operating system restricts to users of this computer.
+Closing the tray app does not stop syncing. They talk over a connection that never leaves the computer. Its port and a secret are in a file only this user can read, and each side has to prove that it knows the secret.
 
 The same engine runs in two ways, and one computer can use both:
 
@@ -73,9 +73,9 @@ Another disk can be chosen, which suits large media libraries.
 
 | Problem | The engine |
 |---|---|
-| No network, server down, any unexpected error | Retries after 1 second, doubling to 5 minutes, with jitter. Retries at once when the network changes or the computer wakes. `Retry-After` wins if present |
-| `unauthorized` | Tells the user, and keeps trying every 15 minutes, then hourly after a day |
-| Server identity changed | Tells the user, sends nothing, and checks every 15 minutes |
+| No network, server down, any unexpected error | Retries after 1 second, doubling to 1 minute, with jitter. Retries at once when the network changes or the computer wakes. `Retry-After` wins if present |
+| `unauthorized` | Tells the user, and keeps trying every 5 minutes |
+| Server identity changed | Tells the user, sends nothing, and checks every minute |
 | Role removed or folder removed | Tells the user; resumes by itself if it is given back |
 | Server address changed | Tries every address it has used, and looks on the local network for the server with the same pinned key |
 
@@ -93,7 +93,7 @@ It never deletes its token, state or local files because of an error.
 
 ## 5. Desktop, Documents and other personal folders
 
-The tray app offers Desktop, Documents and Pictures as checkboxes. **By default they are the same on all of a person's computers**: the first computer creates server folders such as `Documents (Sam)`, and later computers using that key join them. Sit down at another of your computers and your files are there. "Keep separate for this computer" makes a folder of its own instead, named like `Desktop (sam-laptop)`, for anyone who only wants a backup. The key needs the `folders.create` scope.
+The tray app offers Desktop, Documents and Pictures as checkboxes. **By default they are the same on all of a person's computers**: the first computer creates server folders such as `Documents (Sam)`, and later computers using that key join them. Sit down at another of your computers and your files are there. "Keep separate for this computer" makes a folder of its own instead, named like `Desktop (sam-laptop)`, for anyone who only wants a backup. The key needs the `folders.create` scope, which its sync devices then have as well. On a server before 0.2.0 they do not, and the app asks for the key itself once.
 
 - **In place.** Folders stay where the operating system put them. Trove never redirects or moves them, so pausing or uninstalling it leaves every file where it was.
 - **Joining never deletes.** Connecting a folder with files to a server folder with files merges them. Files that differ are both kept.
@@ -179,3 +179,23 @@ This does not work if Nextcloud's server-side encryption was turned on, or if it
 | A Windows disk filled to the threshold by other programs | Space is freed without anyone acting, no file waiting to upload is touched, and freed files open normally |
 | Storage Sense run by hand with a short limit | Unopened Trove files become online only; "always keep" files do not |
 | Engine disabled | `device.silent` appears on time |
+
+## 10. What is there so far
+
+Version 0.2.0 has the personal engine for Windows, with its window, tray icon and installer.
+
+| Part | How |
+|---|---|
+| Programs | `%LOCALAPPDATA%\Programs\Trove`: `Trove.exe` is the window and icon, `trove-engine.exe` does the syncing |
+| Settings, state, log | `%LOCALAPPDATA%\Trove`. `engine.log` is the place to look when something is odd |
+| Starting | A scheduled task for the user, at sign-in and every 5 minutes if it is not running. The tray icon starts it too |
+| Command line | `trove-engine` without arguments lists what it can do |
+
+Not there yet, and described above as if it were:
+
+- Shared computers (§3): until then, each Windows user connects their own copy.
+- On-demand files and Storage Sense (§7): everything in a synced folder takes disk space.
+- Skipping subfolders (§7), "keep separate for this computer" (§5), bandwidth caps and finding a moved server on the network (§4).
+- macOS and Linux. The engine runs on Linux, where the tests use it, but has no autostart there.
+- Changing one block of a large file fetches the whole file again on the other computers. Sending it transfers only what changed.
+- A signed installer ([platforms.md](platforms.md)).

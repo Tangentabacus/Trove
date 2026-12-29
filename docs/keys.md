@@ -45,7 +45,7 @@ Two independent parts.
 | `admin` | Everything except file contents: keys, devices, folders, access, settings. Includes the others |
 | `audit.read` | Read-only view of the whole server: every event, key, device, folder and setting. No file contents, no secrets |
 | `config.write` | Change settings |
-| `folders.create` | Create folders, which the key then owns. For people who sync their own Desktop and Documents |
+| `folders.create` | Create folders, which the key then owns. For people who sync their own Desktop and Documents. Their sync devices can do so too |
 
 Any key can always see itself, its own devices and its own events. An admin who needs a file grants itself a role, which is logged ([D10](decisions.md#d10-admin-does-not-mean-can-read-files)).
 

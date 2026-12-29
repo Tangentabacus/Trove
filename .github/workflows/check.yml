@@ -97,3 +97,45 @@ jobs:
           docker tag trove ghcr.io/tangentabacus/trove:latest
           docker compose -f deploy/compose.yaml up -d --pull never
           deploy/healthy.sh
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked -p trove-core -p trove-engine -p trove-client -p trove-app --all-targets -- -D warnings
+      - run: cargo test --locked -p trove-core -p trove-engine -p trove-client --no-fail-fast
+
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: deploy\windows\build.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: trove-setup
+          path: dist/
+
+  # Installs it, syncs with a real server, updates it and removes it.
+  install:
+    needs: [programs, installer]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: trove-setup
+          path: got
+      - uses: actions/download-artifact@v8
+        with:
+          name: trove-server-linux-x86_64
+          path: got
+      - run: wsl --install -d Ubuntu --no-launch
+      - run: deploy\windows\test.ps1 -Setup (Get-Item got\Trove-Setup*).FullName -Server (Get-Item got\trove-server*).FullName
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures
+          path: pictures/

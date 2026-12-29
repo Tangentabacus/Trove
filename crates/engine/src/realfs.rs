@@ -24,6 +24,16 @@ pub struct RealFs {
 
 const DIR: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
 
+/// What tells one directory from another, even if it is mounted in the same place: disk and file.
+pub fn identity(dir: &Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(dir)?;
+    Ok((m.dev(), m.ino()))
+}
+
+/// The name already hides it.
+pub fn hide(_: &Path) {}
+
 impl RealFs {
     pub fn open(root: &Path) -> io::Result<RealFs> {
         let dir = rfs::open(root, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;

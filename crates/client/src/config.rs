@@ -1,0 +1,94 @@
+//! What this computer remembers about its server and folders. The token is in here too, in a place that
+//! only this user can read (docs/client.md §4).
+
+use crate::{Result, trust::Trust};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub server: Option<Server>,
+    pub folders: Vec<Folder>,
+    /// Pause until then, in ms since 1970. The largest number means until somebody resumes.
+    pub paused_until: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Server {
+    pub name: String,
+    /// Every address that worked, the latest first.
+    pub addresses: Vec<String>,
+    pub trust: Trust,
+    pub device_id: String,
+    pub token: String,
+    /// The label of the key.
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folder {
+    pub folder_id: String,
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// Where Trove keeps its own data on this computer.
+pub fn home() -> PathBuf {
+    if let Some(p) = std::env::var_os("TROVE_HOME") {
+        return p.into();
+    }
+    let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(windows) {
+        return var("LOCALAPPDATA").unwrap_or_else(std::env::temp_dir).join("Trove");
+    }
+    let user = var("HOME").unwrap_or_else(|| "/".into());
+    if cfg!(target_os = "macos") {
+        return user.join("Library/Application Support/Trove");
+    }
+    var("XDG_DATA_HOME").unwrap_or_else(|| user.join(".local/share")).join("trove")
+}
+
+/// Makes a directory that only this user can read. On Windows, the one it is in sees to that.
+pub fn private_dir(p: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(p)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(p, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Replaces a file as a whole, so that a power cut leaves the old one or the new one.
+pub fn write_whole(p: &Path, data: &[u8]) -> std::io::Result<()> {
+    let tmp = p.with_extension("new");
+    let mut f = fs::File::create(&tmp)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    drop(f);
+    fs::rename(tmp, p)
+}
+
+impl Config {
+    fn path(home: &Path) -> PathBuf {
+        home.join("config.json")
+    }
+    pub fn load(home: &Path) -> Result<Config> {
+        match fs::read(Config::path(home)) {
+            Ok(b) => Ok(serde_json::from_slice(&b)
+                .map_err(|e| format!("{} is damaged: {e}", Config::path(home).display()))?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+    pub fn save(&self, home: &Path) -> Result<()> {
+        private_dir(home)?;
+        Ok(write_whole(&Config::path(home), &serde_json::to_vec_pretty(self)?)?)
+    }
+}

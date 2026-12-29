@@ -1,0 +1,26 @@
+[package]
+name = "trove-app"
+description = "The Trove window and the icon next to the clock"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "Trove"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.17", default-features = false }
+serde_json.workspace = true
+tao = "0.38"
+tray-icon = "0.29"
+trove-client.workspace = true
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Threading",
+    "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+wry = "0.58"
+
+[build-dependencies]
+winresource = "0.1"
