@@ -192,6 +192,8 @@ struct Open {
     /// The same for changes that could not be sent, by path.
     refused: HashMap<String, (u32, i64, Issue)>,
     found: BTreeMap<String, Issue>,
+    /// Files that another program had locked: how often, and when to look again. Nothing tells when that ends.
+    locked: HashMap<String, (u32, Instant)>,
     /// Since when files have been changing all the time.
     restless: HashMap<String, i64>,
     strikes: u32,
@@ -305,6 +307,7 @@ impl Worker {
                 t = t.min(o.sent_at);
             }
             t = o.touched.due().map_or(t, |d| t.min(d));
+            t = o.locked.values().map(|l| l.1.max(o.push_at)).fold(t, Instant::min);
         }
         t.max(now)
     }
@@ -439,6 +442,7 @@ impl Worker {
             later: HashMap::new(),
             refused: HashMap::new(),
             found: BTreeMap::new(),
+            locked: HashMap::new(),
             restless: HashMap::new(),
             strikes: 0,
             most: MOST,
@@ -638,6 +642,10 @@ impl Worker {
             let m = o.touched.sort(&o.client.fs, &o.client.saved)?;
             o.marks.merge(m);
         }
+        for (p, _) in o.locked.iter().filter(|(_, l)| l.1 <= now) {
+            let parent = nearest(&o.client.saved, split(p).0)?.0;
+            o.marks.dirs.insert(parent);
+        }
         if !o.sent.is_empty() && now >= o.sent_at {
             for p in std::mem::take(&mut o.sent) {
                 let parent = nearest(&o.client.saved, split(&p).0)?.0;
@@ -681,6 +689,20 @@ impl Worker {
         }
         o.found.retain(|p, _| !dirs.iter().any(|d| d == split(p).0));
         o.found.extend(found.issues.into_iter().map(|i| (i.path.clone(), i)));
+
+        let found_locked = o.found.values().filter(|i| i.issue == "file_busy").map(|i| i.path.clone());
+        let mut locked = HashMap::new();
+        for p in found_locked.take(1000) {
+            let next = match o.locked.get(&p) {
+                Some(l) if l.1 > now => *l,
+                before => {
+                    let n = before.map_or(0, |l| l.0 + 1);
+                    (n, now + Duration::from_secs(15 << n.min(5)))
+                }
+            };
+            locked.insert(p, next);
+        }
+        o.locked = locked;
 
         let t = now_ms();
         if whole {
