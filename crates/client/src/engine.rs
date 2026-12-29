@@ -1,7 +1,7 @@
 //! The whole background program: the connection to the server, the folders, and what the window asks for.
 
 use crate::{
-    Result, VERSION,
+    Result, VERSION, cloud,
     config::{self, Config, Folder, Server},
     folder::{self, Handle, Msg},
     lock,
@@ -172,6 +172,9 @@ impl Engine {
             done: (Mutex::new(false), Condvar::new()),
             alone,
         });
+        // What was removed while something went wrong.
+        let ours: Vec<String> = lock(&e.shared.config).folders.iter().map(|f| f.folder_id.clone()).collect();
+        cloud::detach_others(&ours);
         e.connect()?;
         crate::control::serve(&e, home)?;
         let w = Arc::downgrade(&e);
@@ -613,7 +616,7 @@ impl Engine {
         self.forget_state(&id);
         folder::claim(&path, &id, &device)
             .map_err(|e| ("place", format!("Trove cannot write there: {e}")))?;
-        let f = Folder { folder_id: id, name, path };
+        let f = Folder { folder_id: id, name, path, on_demand: true };
         self.shared.save(|c| c.folders.push(f.clone())).map_err(wrong)?;
         self.shared.log(format_args!("added {} at {}", f.name, f.path.display()));
         self.open_folder(f, net).map_err(wrong)?;
@@ -646,7 +649,10 @@ impl Engine {
         drop(handle);
         if let Some(f) = folder {
             self.shared.save(|c| c.folders.retain(|f| f.folder_id != id)).map_err(wrong)?;
+            // Only now, because this takes files away that are online only, and nobody may take that for a
+            // deletion.
             self.forget_state(id);
+            self.detach(&f);
             if folder::owner(&f.path).is_some_and(|o| o.0 == id) {
                 unclaim(&f.path);
             }
@@ -655,7 +661,13 @@ impl Engine {
         Ok(self.status())
     }
 
-    /// Forgets the server. All files stay.
+    fn detach(&self, f: &Folder) {
+        if let Err(e) = cloud::detach(&f.path, &f.folder_id) {
+            self.shared.log(format_args!("{} stays an on-demand folder: {e}", f.name));
+        }
+    }
+
+    /// Forgets the server. All files stay, except those that are online only.
     fn disconnect(&self) -> Reply {
         let ids: Vec<String> =
             lock(&self.shared.config).folders.iter().map(|f| f.folder_id.clone()).collect();

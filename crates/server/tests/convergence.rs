@@ -18,7 +18,8 @@ use trove_core::{
 };
 use trove_engine::{
     Issue,
-    client::{Api, Client, Saved},
+    apply::{Get, Source},
+    client::{Api, Client, Saved, Tended},
     fs::{Fs, STAGING, join},
     memfs::MemFs,
     scan::{Marks, Options},
@@ -263,6 +264,11 @@ impl Sim {
         shelf.grace_ms = 0;
         let clients: Vec<_> =
             (0..n).map(|_| Client::new(MemFs::new(r.chance(0.7)), Saved::default())).collect();
+        for c in &clients {
+            if r.chance(0.5) {
+                c.fs.set_on_demand();
+            }
+        }
         if trace {
             shelf.fs.trace("lib");
             clients.iter().enumerate().for_each(|(i, c)| c.fs.trace(&format!("d{i}")));
@@ -364,8 +370,9 @@ impl Sim {
             if step == 1 || step == 9 {
                 let cell = RefCell::new(&mut net);
                 let hold: RefCell<HashSet<String>> = RefCell::default();
+                let dead: RefCell<Vec<String>> = RefCell::default();
                 let opt = Options { settle_ms: 0, ..Options::new(now) };
-                c.prepare(
+                let found = c.prepare(
                     &Marks::everything(),
                     &opt,
                     1000,
@@ -383,9 +390,26 @@ impl Sim {
                         if n.w.poison.contains(&data) || (n.lossy && n.rng.chance(0.2)) {
                             return false;
                         }
-                        upload(n.db, shelf_fs, content, &data, n.now)
+                        let online = matches!(fs.stat(path), Ok(Some(m)) if m.cloud.online);
+                        let ok = upload(n.db, shelf_fs, content, (!online).then_some(&data), n.now);
+                        if !ok && online && !n.lossy {
+                            // Somebody deleted the only copy on the server's disk. The app says that this file
+                            // cannot be opened any more, and its user deletes it.
+                            dead.borrow_mut().push(path.to_string());
+                        }
+                        ok
                     },
                 )?;
+                for p in dead.into_inner() {
+                    c.fs.outside(|| c.fs.remove(&p)).unwrap();
+                }
+                for p in &found.incomplete {
+                    c.fs.open(p);
+                }
+                for id in &found.tend {
+                    let t = c.tend(id, false)?;
+                    fill(&c.fs, t);
+                }
             }
             if step == 2 || step == 9 {
                 if let (true, Some(b)) = (net.w.trace, c.outgoing()?) {
@@ -412,28 +436,49 @@ impl Sim {
                 let applied = c.apply(
                     now,
                     |_| false,
-                    |fs, hash, to| {
+                    |fs, want| {
                         if lossy && rng.chance(0.2) {
-                            return false;
+                            return if rng.chance(0.5) { Get::Later } else { Get::Missing };
+                        }
+                        let here = |to: &str| Get::Here(Source::Take(to.into()));
+                        let (hash, to) = (want.hash, &want.part);
+                        if fs.on_demand() && (want.old.is_none() || rng.chance(0.5)) {
+                            let new = format!("{STAGING}/new-{}", want.entry.id);
+                            fs.know(hash, &w.contents[hash]);
+                            let _ = fs.remove(&new);
+                            let size = want.size.expect("the server said it");
+                            return match fs.make_online(&new, size, want.entry.mtime, hash) {
+                                Ok(()) => here(&new),
+                                Err(_) => Get::Missing,
+                            };
                         }
                         if matches!(fs.stat(to), Ok(Some(_))) {
-                            return true;
+                            return here(to);
                         }
                         // Served from wherever the server has it now, as `get_content` does.
                         let Some(place) =
                             db.read(|c| trove_server::shelf::locate(shelf_fs, c, FOLDER, hash)).unwrap()
                         else {
-                            return false;
+                            return Get::Missing;
                         };
                         match shelf_fs.data(&place.path) {
-                            Ok(d) if Content::of(&d).hash == *hash => {
-                                fs.write(to, &w.contents[hash], 0).is_ok()
+                            Ok(d)
+                                if Content::of(&d).hash == *hash
+                                    && fs.write(to, &w.contents[hash], 0).is_ok() =>
+                            {
+                                here(to)
                             }
-                            _ => false,
+                            _ => Get::Missing,
                         }
                     },
                 )?;
                 self.failed[i] = applied.failed;
+                for (id, new) in applied.settled {
+                    if !lossy || rng.chance(0.8) {
+                        let t = c.tend(&id, new)?;
+                        fill(&c.fs, t);
+                    }
+                }
             }
             Ok(())
         })();
@@ -494,11 +539,15 @@ impl Sim {
     }
 }
 
-fn upload(db: &Db, fs: &MemFs, content: &Content, data: &[u8], now: i64) -> bool {
+/// `data` is `None` if sending it would mean downloading it first.
+fn upload(db: &Db, fs: &MemFs, content: &Content, data: Option<&Vec<u8>>, now: i64) -> bool {
     db.write_at(now, Actor::none(), |tx| {
         if index::available(tx.c, FOLDER, &content.hash)? {
             return Ok(());
         }
+        let Some(data) = data else {
+            return Err(trove_server::error::ApiError::invalid("it is not here"));
+        };
         index::put_content(tx.c, &content.hash, content.size, &content.blocks)?;
         fs.write(&part(&content.hash), data, 0)?;
         tx.c.execute(
@@ -508,6 +557,12 @@ fn upload(db: &Db, fs: &MemFs, content: &Content, data: &[u8], now: i64) -> bool
         Ok(())
     })
     .is_ok()
+}
+
+fn fill(fs: &MemFs, t: Tended) {
+    if let Tended::Fill(path, _) = t {
+        fs.open(&path);
+    }
 }
 
 fn show(t: &[(String, Option<Vec<u8>>)]) -> String {
@@ -548,7 +603,23 @@ fn run(seed: u64, trace: bool) -> Result<(), Failure> {
             0..50 => {
                 s.say(&format!("d{who}"));
                 let now = s.t + s.skew[who];
-                act(&s.clients[who].fs, &mut s.r, &mut s.w, now);
+                let fs = &s.clients[who].fs;
+                act(fs, &mut s.r, &mut s.w, now);
+                if fs.on_demand() {
+                    // The system frees some files, and people open and right-click others.
+                    let r = &mut s.r;
+                    if r.chance(0.3) {
+                        fs.free_some(|| r.chance(0.5));
+                    }
+                    for (p, _) in fs.tree() {
+                        match r.below(20) {
+                            0 | 1 => fs.open(&p),
+                            2 => fs.wish(&p, true),
+                            3 => fs.wish(&p, false),
+                            _ => {}
+                        }
+                    }
+                }
             }
             50..62 => s.device(who, 0, true, crash)?,
             62..74 => s.device(who, 1, true, crash)?,
@@ -636,6 +707,25 @@ fn run(seed: u64, trace: bool) -> Result<(), Failure> {
         let t = c.fs.tree();
         if t != index {
             return Err(format!("d{i} differs{}\n issues {:?}", compare(&index, &t), s.failed[i]));
+        }
+        // Everything in an on-demand folder ends up marked, with the user's wishes fulfilled.
+        for (p, _) in t.iter().filter(|_| c.fs.on_demand()) {
+            let m = c.fs.stat(p).unwrap().unwrap().cloud;
+            if !m.is_settled() {
+                return Err(format!("d{i} has not tended to {p}: {m:?}"));
+            }
+        }
+        // Freeing everything looks like nothing at all.
+        if c.fs.on_demand() {
+            c.fs.free_some(|| true);
+            let opt = Options { settle_ms: 0, ..Options::new(s.t) };
+            let d = trove_engine::scan::scan(&c.fs, &c.saved, &Marks::everything(), &opt).unwrap();
+            if !d.is_clean() || !d.issues.is_empty() || !d.unsettled.is_empty() {
+                return Err(format!(
+                    "d{i} sees changes after freeing: {:?} {:?} {:?}",
+                    d.gone, d.modified, d.issues
+                ));
+            }
         }
     }
     let t = s.shelf.fs.tree();

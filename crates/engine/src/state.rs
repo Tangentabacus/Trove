@@ -3,7 +3,12 @@
 
 use crate::{Result, fs::Stat};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use trove_core::{hash::Hash, id::EntryId, name, proto::Kind};
+use trove_core::{
+    hash::{Content, Hash},
+    id::EntryId,
+    name,
+    proto::Kind,
+};
 
 pub type Parent = Option<EntryId>;
 
@@ -41,6 +46,10 @@ pub trait State {
     fn base_child_count(&self, parent: Option<&str>) -> Result<usize>;
     fn base_by_file_id(&self, file_id: &[u8]) -> Result<Vec<Base>>;
     fn remote(&self, id: &str) -> Result<Option<Remote>>;
+    /// The blocks of a content that the server has.
+    fn content(&self, _hash: &Hash) -> Result<Option<Content>> {
+        Ok(None)
+    }
     fn put_base(&mut self, b: Base) -> Result<()>;
     fn del_base(&mut self, id: &str) -> Result<()>;
 

@@ -3209,6 +3209,7 @@ dependencies = [
  "trove-core",
  "trove-engine",
  "trove-server",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

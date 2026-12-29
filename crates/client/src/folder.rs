@@ -2,8 +2,9 @@
 //! a thread and a database of its own, so that trouble in one is no trouble for the others.
 
 use crate::{
-    Result,
+    Result, cloud,
     config::{self, Folder},
+    demand::Demand,
     disk::Disk,
     engine::Shared,
     lock,
@@ -15,7 +16,7 @@ use crate::{
 use bytes::Bytes;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs,
     path::Path,
     sync::{
@@ -33,7 +34,8 @@ use trove_core::{
 };
 use trove_engine::{
     Issue,
-    client::{Api, Client, KEPT, Store},
+    apply::{Get, Source},
+    client::{Api, Client, KEPT, Store, Tended, Want},
     fs::{Fs, STAGING, join, split},
     realfs::{self, RealFs},
     scan::{Marks, Options},
@@ -202,6 +204,15 @@ struct Open {
     synced_at: Option<i64>,
     count: (u64, u64),
     tidy_at: Instant,
+    /// Only in on-demand folders.
+    demand: Option<Demand>,
+    /// Items whose mark may have to change, and whether they are new here.
+    tend: VecDeque<(EntryId, bool)>,
+    /// The same, for those that another program had open: how often, and when to try again.
+    tend_later: HashMap<EntryId, (u32, Instant)>,
+    room_at: Instant,
+    /// Whether everything the server had to say was heard since the start.
+    informed: bool,
 }
 
 const MOST: usize = 1000;
@@ -307,6 +318,13 @@ impl Worker {
                 t = t.min(o.sent_at);
             }
             t = o.touched.due().map_or(t, |d| t.min(d));
+            if o.compared && !o.tend.is_empty() {
+                t = now;
+            }
+            t = o.tend_later.values().map(|l| l.1).fold(t, Instant::min);
+            if o.demand.is_some() {
+                t = t.min(o.room_at);
+            }
             t = o.locked.values().map(|l| l.1.max(o.push_at)).fold(t, Instant::min);
         }
         t.max(now)
@@ -354,6 +372,9 @@ impl Worker {
                 o.later.values_mut().for_each(|l| l.1 = 0);
                 o.refused.clear();
                 o.wire.retry(true);
+                if let Some(d) = &o.demand {
+                    d.retry(true);
+                }
                 (o.pull, o.apply) = (true, true);
                 (o.compare_at, o.push_at) = (Instant::now(), Instant::now());
                 o.look_at = Instant::now();
@@ -393,8 +414,9 @@ impl Worker {
         let real = Arc::new(RealFs::open(dir)?);
         real.set_readers(2);
         let _ = real.mkdir(STAGING);
-        let store = Sql::open(&self.shared.state_file(&self.folder.folder_id))?;
+        let mut store = Sql::open(&self.shared.state_file(&self.folder.folder_id))?;
         let disk = Arc::new(Disk::new(real));
+        let demand = self.on_demand(dir, &mut store, &disk)?;
         for (p, s, c) in store.reads()? {
             disk.remember(p, s, c);
         }
@@ -449,7 +471,49 @@ impl Worker {
             synced_at: None,
             count,
             tidy_at: now + 10 * MINUTE,
+            demand,
+            tend: VecDeque::new(),
+            tend_later: HashMap::new(),
+            room_at: now + Duration::from_secs(20),
+            informed: false,
         })
+    }
+
+    /// Makes the folder an on-demand folder, if this system can do that (docs/client.md §7).
+    fn on_demand(&self, dir: &Path, store: &mut Sql, disk: &Arc<Disk>) -> Result<Option<Demand>> {
+        let (was, id) = (store.was_on_demand()?, &self.folder.folder_id);
+        if was && !self.folder.on_demand {
+            cloud::detach(dir, id)?;
+        }
+        if was && !cloud::registered(dir) {
+            // Windows deletes files that are online only when a folder stops being an on-demand folder.
+            // Nobody may take that for a deletion, so everything is compared from the start.
+            self.log("Windows forgot that this is an on-demand folder, so everything is compared again");
+            store.begin()?;
+            store.reset()?;
+            store.set_on_demand(false)?;
+            store.commit()?;
+        }
+        if !self.folder.on_demand {
+            return Ok(None);
+        }
+        match Demand::start(&self.shared, &self.net, disk, (dir, id, &self.folder.name), &self.tell) {
+            Ok(d) => {
+                store.set_on_demand(true)?;
+                disk.real.set_on_demand(true);
+                Ok(Some(d))
+            }
+            // Files that are online only would look like somebody else's.
+            Err(e) if store.was_on_demand()? => Err(e.into()),
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::Unsupported {
+                    self.log(format_args!(
+                        "every file is kept here, because on-demand files do not work: {e}"
+                    ));
+                }
+                Ok(None)
+            }
+        }
     }
 
     fn watch(&self, dir: &Path) -> Option<Watcher> {
@@ -476,6 +540,13 @@ impl Worker {
         let now = Instant::now();
         let o = self.open.as_mut().expect("it was just looked at");
         o.wire.retry(false);
+        if let Some(d) = &o.demand {
+            d.retry(false);
+            if now >= o.room_at {
+                o.room_at = now + MINUTE;
+                d.keep_room();
+            }
+        }
         if o.pull || now >= o.pull_at {
             return self.pull();
         }
@@ -492,6 +563,9 @@ impl Worker {
         let due = o.later.values().any(|l| l.1 <= now_ms());
         if o.compared && now >= o.apply_at && (o.apply || due) {
             return self.apply();
+        }
+        if o.compared && (!o.tend.is_empty() || o.tend_later.values().any(|l| l.1 <= now)) {
+            return self.tend();
         }
         if now >= o.tidy_at {
             o.tidy_at = now + Duration::from_secs(86_400);
@@ -533,6 +607,7 @@ impl Worker {
         let every = if self.shared.streaming.load(Ordering::Relaxed) { 5 * MINUTE } else { MINUTE };
         let o = self.open.as_mut().expect("it is open");
         o.pull = !end && fail.is_none();
+        o.informed |= end && fail.is_none();
         o.pull_at = Instant::now() + every;
         match fail {
             Some(f) if f.code() == "cursor_invalid" => {
@@ -542,6 +617,8 @@ impl Worker {
                 o.client.saved.reset()?;
                 o.client.saved.commit()?;
                 (o.pull, o.compared, o.compare_at) = (true, false, Instant::now());
+                o.informed = false;
+                o.tend.clear();
                 o.later.clear();
             }
             Some(f) => {
@@ -704,8 +781,25 @@ impl Worker {
         }
         o.locked = locked;
 
+        o.tend.extend(found.tend.into_iter().map(|id| (id, false)));
+        if let Some(d) = &o.demand {
+            found.incomplete.into_iter().for_each(|p| d.fill(p, 0));
+        }
+        for p in found.stale {
+            if !o.informed {
+                // The server may still tell.
+                o.compare_at = o.compare_at.min(now + MINUTE);
+            } else if let Err(e) = o.wire.disk.remove(&p) {
+                o.found.insert(p.clone(), Issue::from_io(&p, &e));
+            }
+        }
+
         let t = now_ms();
         if whole {
+            // What was asked for the folder as a whole was asked for everything in it.
+            if o.demand.is_some() && matches!(o.wire.disk.stat(""), Ok(Some(m)) if m.cloud.free) {
+                let _ = o.wire.disk.free("");
+            }
             o.restless.retain(|p, _| found.unsettled.contains(p));
         }
         for p in found.unsettled {
@@ -744,16 +838,28 @@ impl Worker {
     fn apply(&mut self) -> Result<()> {
         let started = Instant::now();
         let now = now_ms();
+        let mut cut = false;
         let (applied, _) = self.within(|o, _| {
             let mut used = Vec::new();
+            let mut trouble = None;
             let (wire, waiting, later) = (o.wire.clone(), &o.waiting, &o.later);
             let skip = |id: &str| waiting.contains_key(id) || later.get(id).is_some_and(|l| l.1 > now);
-            let mut a = o.client.apply(now, skip, |_, h, _| {
-                let has = wire.has(h);
-                if has {
-                    used.push(*h);
+            let mut a = o.client.apply(now, skip, |disk, w| {
+                if cut || started.elapsed() > Duration::from_secs(5) {
+                    // Show what is done so far, and look at the news.
+                    cut = true;
+                    return Get::Later;
                 }
-                has
+                match online(disk, w) {
+                    Ok(Some(path)) => return Get::Here(Source::Take(path)),
+                    Ok(None) => {}
+                    Err(e) => trouble = Some(e),
+                }
+                if wire.has(w.hash) {
+                    used.push(*w.hash);
+                    return Get::Here(Source::Take(w.part.clone()));
+                }
+                Get::Missing
             })?;
             for h in used {
                 if !matches!(o.wire.disk.stat(&part(&h)), Ok(Some(_))) {
@@ -778,9 +884,12 @@ impl Worker {
                     ask.push((c, path));
                 }
             }
-            Ok((a, ask))
+            Ok((a, ask, trouble))
         })?;
-        let (a, ask) = applied;
+        let (a, ask, trouble) = applied;
+        if let Some(e) = trouble {
+            self.log(format_args!("downloading files, because they cannot be online only: {e}"));
+        }
         let o = self.open.as_mut().expect("it is open");
         for (c, path) in ask {
             if o.wire.has(&c.hash) {
@@ -801,14 +910,46 @@ impl Worker {
             self.shared.news.add(&self.folder, what, path);
         }
         o.marks.merge(a.look);
+        o.tend.extend(a.settled);
         // One round can make room for the next.
-        o.apply = a.done > 0;
+        o.apply = a.done > 0 || cut;
         let took = started.elapsed();
         let calm = o.wire.progress() == Progress::default();
         o.apply_at = Instant::now() + if calm { took / 2 } else { (took * 4).max(Duration::from_secs(1)) };
         if a.done > 0 {
             o.count = o.client.saved.count()?;
         }
+        Ok(())
+    }
+
+    /// Tells the system about items that are as the server has them, for a moment at a time.
+    fn tend(&mut self) -> Result<()> {
+        let started = Instant::now();
+        self.within(|o, _| {
+            let due: Vec<EntryId> =
+                o.tend_later.iter().filter(|l| l.1.1 <= started).map(|l| l.0.clone()).collect();
+            o.tend.extend(due.into_iter().map(|id| (id, false)));
+            while started.elapsed() < Duration::from_secs(1)
+                && let Some((id, new)) = o.tend.pop_front()
+            {
+                match o.client.tend(&id, new)? {
+                    Tended::Busy => {
+                        let n = o.tend_later.get(&id).map_or(0, |l| l.0);
+                        let wait = Duration::from_secs(30 << n.min(7));
+                        o.tend_later.insert(id, (n + 1, started + wait));
+                        continue;
+                    }
+                    Tended::Fill(path, size) => {
+                        if let Some(d) = &o.demand {
+                            d.fill(path, size);
+                        }
+                    }
+                    Tended::Done => {}
+                }
+                o.tend_later.remove(&id);
+            }
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -832,6 +973,11 @@ impl Worker {
             v.issues = o.issues();
             v.progress = o.wire.progress();
             v.reading = o.wire.disk.queued() as u64;
+            if let Some(d) = &o.demand {
+                let (n, bytes) = d.filling();
+                v.progress.down += n;
+                v.progress.down_bytes += bytes;
+            }
             (v.files, v.bytes) = o.count;
             v.synced_at = o.synced_at;
         }
@@ -902,6 +1048,8 @@ impl Open {
             && self.marks.is_empty()
             && self.sent.is_empty()
             && self.touched.is_empty()
+            && self.tend.is_empty()
+            && self.demand.as_ref().is_none_or(|d| d.filling().0 == 0)
             && self.wire.disk.queued() == 0
             && self.wire.progress() == Progress::default()
             && self.client.saved.outbox()?.is_none()
@@ -912,10 +1060,35 @@ impl Open {
         all.extend(self.later.values().filter(|l| l.0 > 0).map(|l| l.2.clone()));
         all.extend(self.refused.values().map(|r| r.2.clone()));
         all.extend(self.wire.issues());
+        all.extend(self.demand.iter().flat_map(Demand::issues));
         all.sort_by(|a, b| a.path.cmp(&b.path));
         all.dedup_by(|a, b| a.path == b.path && a.issue == b.issue);
         all
     }
+}
+
+/// In an on-demand folder, puts a file into staging that is online only, if that will do. Files that are
+/// here stay here when a new version comes, and so do the ones that the user wants here.
+fn online(disk: &Disk, w: &Want) -> std::io::Result<Option<String>> {
+    let Some(size) = w.size.filter(|s| *s > 0 && disk.on_demand()) else { return Ok(None) };
+    let there = match (w.old, &w.to) {
+        (Some(f), _) => disk.stat(&f.path)?.is_some_and(|m| !m.cloud.online || m.cloud.keep),
+        // It may be the very one, and was not compared yet.
+        (None, Some(to)) => disk.stat(to)?.is_some(),
+        (None, None) => true,
+    };
+    if there {
+        return Ok(None);
+    }
+    let path = join(STAGING, &format!("new-{}", w.entry.id));
+    if disk.stat(&path)?.is_some() {
+        if disk.stands_for(&path)?.is_some_and(|(_, h)| h == *w.hash) {
+            return Ok(Some(path));
+        }
+        disk.remove(&path)?;
+    }
+    disk.make_online(&path, size, w.entry.mtime, w.hash)?;
+    Ok(Some(path))
 }
 
 /// Files that were set aside go after 30 days. Their name starts with when that was.

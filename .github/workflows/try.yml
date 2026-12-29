@@ -1,0 +1,16 @@
+name: Try
+on:
+  push:
+    branches: [claude/project-thread-pjn6f1]
+permissions:
+  contents: read
+concurrency:
+  group: try
+  cancel-in-progress: true
+jobs:
+  cloud:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p trove-engine -p trove-client --no-fail-fast -- --nocapture

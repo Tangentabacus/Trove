@@ -7,10 +7,10 @@ use std::{
     io,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicI64, AtomicU64, Ordering},
     },
 };
-use trove_core::hash::Content;
+use trove_core::hash::{Content, Hash};
 use trove_engine::{
     fs::{Fs, Listed, Meta, Stat},
     realfs::RealFs,
@@ -23,6 +23,8 @@ pub struct Disk {
     known: Mutex<HashMap<String, (Stat, Content)>>,
     queue: Mutex<Queue>,
     news: Condvar,
+    /// Nothing could be freed the last time, so it waits until then, in ms.
+    full_until: AtomicI64,
     /// How many files were read, to tell progress from standstill.
     pub reads: AtomicU64,
 }
@@ -41,6 +43,7 @@ impl Disk {
             known: Mutex::default(),
             queue: Mutex::default(),
             news: Condvar::new(),
+            full_until: AtomicI64::new(0),
             reads: AtomicU64::new(0),
         }
     }
@@ -58,6 +61,35 @@ impl Disk {
     }
     pub fn is_large(size: u64) -> bool {
         size > LARGE
+    }
+
+    /// Frees files that the server has, the ones that were not used for the longest time first, until this many
+    /// bytes are free. Does nothing in ordinary folders.
+    pub fn make_room(&self, want: u64) {
+        /// Folders on one disk must not free space for the same reason twice.
+        static ONE: Mutex<()> = Mutex::new(());
+        let free = || self.real.free_bytes().map_or(u64::MAX, |f| f.0);
+        let now = trove_core::time::now_ms();
+        if !self.real.on_demand() || free() >= want || now < self.full_until.load(Ordering::Relaxed) {
+            return;
+        }
+        let _one = lock(&ONE);
+        let mut all = self.real.freeable();
+        // What is in use would only have to come back. Tiny files give no space.
+        all.retain(|(used, size, _)| *used < now - 600_000 && *size >= 64 << 10);
+        all.sort_unstable();
+        let mut gained = 0;
+        for (_, size, path) in all {
+            if free() >= want {
+                return;
+            }
+            if self.real.free(&path).is_ok() {
+                gained += size;
+            }
+        }
+        if gained == 0 {
+            self.full_until.store(now + 1_800_000, Ordering::Relaxed);
+        }
     }
 
     /// Whether a file waits to be read in the background, or is being read.
@@ -178,5 +210,23 @@ impl Fs for Disk {
     }
     fn readers(&self) -> usize {
         self.real.readers()
+    }
+    fn on_demand(&self) -> bool {
+        self.real.on_demand()
+    }
+    fn stands_for(&self, path: &str) -> io::Result<Option<(Stat, Hash)>> {
+        self.real.stands_for(path)
+    }
+    fn make_online(&self, path: &str, size: u64, mtime_ms: i64, content: &Hash) -> io::Result<()> {
+        self.real.make_online(path, size, mtime_ms, content)
+    }
+    fn mark(&self, path: &str, stat: &Stat, content: Option<&Hash>, keep: bool) -> io::Result<Stat> {
+        self.real.mark(path, stat, content, keep)
+    }
+    fn free(&self, path: &str) -> io::Result<Stat> {
+        self.real.free(path)
+    }
+    fn unmark(&self, path: &str) {
+        self.real.unmark(path);
     }
 }

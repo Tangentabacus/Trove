@@ -141,12 +141,15 @@ end;
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
   if Step = usUninstall then begin
-    if SuppressibleMsgBox('Should Trove also forget your server and which folders it synced? Your files stay in any case.',
+    if SuppressibleMsgBox('Should Trove also forget your server and which folders it synced? Your files stay in any case. Files that are online only stay on your server.',
       mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then begin
       Hidden(ExpandConstant('{app}\trove-engine.exe'), 'disconnect');
       StopTrove;
+      Hidden(ExpandConstant('{app}\trove-engine.exe'), 'detach');
       DelTree(ExpandConstant('{localappdata}\Trove'), True, True, True);
-    end else
+    end else begin
       StopTrove;
+      Hidden(ExpandConstant('{app}\trove-engine.exe'), 'detach');
+    end;
   end;
 end;
