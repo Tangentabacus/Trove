@@ -84,6 +84,7 @@ CREATE TABLE block (                              -- where a folder already has 
   position     INTEGER NOT NULL,
   PRIMARY KEY (folder_id, hash)
 ) WITHOUT ROWID;
+CREATE INDEX block_content ON block (content_hash);
 
 CREATE TABLE entry (                              -- the index; rows stay as tombstones while the folder exists
   entry_id     TEXT PRIMARY KEY,

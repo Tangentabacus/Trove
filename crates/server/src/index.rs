@@ -135,7 +135,7 @@ pub fn content(c: &Connection, hash: &Hash) -> Result<Option<(u64, Vec<Hash>)>> 
     let mut q = c.prepare_cached("SELECT size, blocks FROM content WHERE content_hash=?1")?;
     Ok(q.query_row([hash.as_bytes()], |r| {
         let b = r.get_ref(1)?.as_blob()?;
-        Ok((r.get::<_, i64>(0)? as u64, b.chunks_exact(32).filter_map(Hash::from_slice).collect()))
+        Ok((r.get::<_, i64>(0)? as u64, b.as_chunks::<32>().0.iter().map(|h| Hash(*h)).collect()))
     })
     .optional()?)
 }

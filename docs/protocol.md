@@ -73,7 +73,7 @@ An empty list means the content is ready to use in a batch. The server fills in 
  n bytes   data
 ```
 
-In a response, length `0xFFFFFFFF` with no data means that content is unavailable. An empty file is one frame with position 0 and length 0. In an upload, a length of 0 or above 4 MiB fails the request with `invalid_request`. This parser is the first fuzz target.
+In a response, length `0xFFFFFFFF` with no data means that content is unavailable. An empty file is one frame with position 0 and length 0. In an upload, a length of 0 or above 4 MiB fails the request with `invalid_request`. The server checks blocks as they arrive and keeps no more than a few in memory, so a request may be of any length. A request that fails may leave some of its blocks unrecorded; `begin_uploads` says which.
 
 **No compression.** Large files are mostly compressed already, and a LAN outruns the compressor.
 

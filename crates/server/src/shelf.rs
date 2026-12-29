@@ -277,7 +277,7 @@ impl<F: Fs> Shelf<F> {
     }
 
     /// Times, damage and verification.
-    fn note(&self, tx: &mut Tx, diff: &Diff) -> Result<()> {
+    pub fn note(&self, tx: &mut Tx, diff: &Diff) -> Result<()> {
         let mut st = LibState { c: tx.c, folder: &self.folder.id };
         for b in &diff.restat {
             st.put_base(b.clone())?;
@@ -502,7 +502,8 @@ impl<F: Fs> Shelf<F> {
     }
 }
 
-fn store<F: Fs>(fs: &F, c: &Connection, folder: &str, path: &str, hash: &Hash, now: i64) -> Result<()> {
+/// Moves a file into staging as a finished upload.
+pub fn store<F: Fs>(fs: &F, c: &Connection, folder: &str, path: &str, hash: &Hash, now: i64) -> Result<()> {
     if exists(fs, &part(hash)) {
         fs.remove(&part(hash))?;
     }

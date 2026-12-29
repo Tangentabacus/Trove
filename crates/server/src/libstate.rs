@@ -77,9 +77,10 @@ impl State for LibState<'_> {
         self.c
             .prepare_cached(
                 "INSERT INTO library (entry_id, folder_id, parent_id, name, name_key, type, content_hash, size, mtime_ns,
-                 change_ns, file_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+                 change_ns, file_id, verified_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
                  ON CONFLICT (entry_id) DO UPDATE SET parent_id=?3, name=?4, name_key=?5,
                  damaged=CASE WHEN content_hash IS ?7 AND change_ns=?10 THEN damaged ELSE 0 END,
+                 verified_at=CASE WHEN content_hash IS ?7 AND change_ns=?10 THEN verified_at ELSE ?12 END,
                  content_hash=?7, size=?8, mtime_ns=?9, change_ns=?10, file_id=?11",
             )?
             .execute(params![
@@ -94,6 +95,7 @@ impl State for LibState<'_> {
                 b.stat.mtime_ns,
                 b.stat.change_ns,
                 b.stat.file_id,
+                trove_core::time::now_ms(),
             ])?;
         Ok(())
     }

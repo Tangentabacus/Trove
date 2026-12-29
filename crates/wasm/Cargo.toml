@@ -1,4 +1,13 @@
 [package]
-name="trove-wasm"
-version="0.1.0"
-edition="2024"
+name = "trove-wasm"
+description = "Hashing and QR codes for the browser app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+blake3 = { version = "1.8", default-features = false, features = ["wasm32_simd"] }
+qrcodegen = "1.8"

@@ -1,0 +1,470 @@
+//! Keys and devices (docs/keys.md §3, §4; docs/api.md §4).
+
+use crate::{
+    app::{Handoff, lock},
+    auth::{BROWSER_IDLE, Via},
+    db::{SERVER_KEY, Tx},
+    error::{ApiError, Code, Result},
+    event::Event,
+    ops::Call,
+};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::{Map, Value, json};
+use trove_core::{id, secret, time};
+
+pub fn at(ms: Option<i64>) -> Value {
+    ms.map_or(Value::Null, |m| time::format(m).into())
+}
+
+pub fn clean_label(what: &str, s: &str) -> Result<String> {
+    let s = s.trim();
+    if s.is_empty() || s.chars().count() > 100 || s.contains(char::is_control) {
+        return Err(ApiError::invalid(format!("{what} must be 1 to 100 characters on one line")));
+    }
+    Ok(s.into())
+}
+
+fn access_of(c: &Connection, key: &str) -> Result<Value> {
+    let mut q = c.prepare_cached(
+        "SELECT folder_id, name, role FROM access JOIN folder USING (folder_id) WHERE key_id=?1 AND removed_at IS NULL ORDER BY name",
+    )?;
+    let rows = q.query_map([key], |r| {
+        Ok(json!({"folder_id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "role": r.get::<_, String>(2)?}))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into())
+}
+
+struct Key {
+    id: String,
+    label: String,
+    scopes: Vec<String>,
+    created_at: i64,
+    revoked_at: Option<i64>,
+}
+
+fn key_row(r: &Row) -> rusqlite::Result<Key> {
+    Ok(Key {
+        id: r.get(0)?,
+        label: r.get(1)?,
+        scopes: serde_json::from_str(r.get_ref(2)?.as_str()?).unwrap_or_default(),
+        created_at: r.get(3)?,
+        revoked_at: r.get(4)?,
+    })
+}
+
+fn find_key(c: &Connection, id: &str) -> Result<Key> {
+    c.query_row("SELECT key_id, label, scopes, created_at, revoked_at FROM key WHERE key_id=?1", [id], key_row)
+        .optional()?
+        .filter(|k| k.id != SERVER_KEY)
+        .ok_or_else(|| ApiError::not_found("key"))
+}
+fn live_key(c: &Connection, id: &str) -> Result<Key> {
+    let k = find_key(c, id)?;
+    if k.revoked_at.is_some() {
+        return Err(ApiError::invalid("This key is revoked. Create a new one instead."));
+    }
+    Ok(k)
+}
+
+fn key_json(c: &Connection, k: &Key) -> Result<Value> {
+    let (seen, devices): (Option<i64>, i64) = c.query_row(
+        "SELECT max(last_seen_at), sum(kind IN ('sync','browser') AND revoked_at IS NULL) FROM device WHERE key_id=?1",
+        [&k.id],
+        |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0))),
+    )?;
+    let grace: Option<i64> = c
+        .query_row("SELECT max(expires_at) FROM key_secret WHERE key_id=?1 AND expires_at>?2", params![k.id, time::now_ms()], |r| r.get(0))
+        .optional()?
+        .flatten();
+    Ok(json!({
+        "key_id": k.id, "label": k.label, "scopes": k.scopes, "created_at": at(Some(k.created_at)),
+        "revoked_at": at(k.revoked_at), "last_used_at": at(seen), "device_count": devices,
+        "old_secret_until": at(grace), "access": access_of(c, &k.id)?,
+    }))
+}
+
+pub fn get_self(call: &Call, c: &Connection) -> Result<Value> {
+    let w = call.who();
+    let device = c.query_row(&format!("SELECT {DEVICE_COLS} FROM device WHERE device_id=?1"), [&w.device_id], device_row)?;
+    Ok(json!({
+        "key_id": w.key_id, "label": w.key_label, "scopes": w.scopes, "access": access_of(c, &w.key_id)?,
+        "device": device, "server_name": call.app.config().server_name, "version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+pub fn list_keys(_: &Call, c: &Connection) -> Result<Value> {
+    let mut q = c.prepare("SELECT key_id, label, scopes, created_at, revoked_at FROM key WHERE key_id<>?1 ORDER BY key_id")?;
+    let keys: Vec<Key> = q.query_map([SERVER_KEY], key_row)?.collect::<rusqlite::Result<_>>()?;
+    let items = keys.iter().map(|k| key_json(c, k)).collect::<Result<Vec<_>>>()?;
+    Ok(json!({"items": items, "next": null}))
+}
+
+pub fn get_key(call: &Call, c: &Connection) -> Result<Value> {
+    let k = find_key(c, call.need("key_id"))?;
+    let mut v = key_json(c, &k)?;
+    v["devices"] = devices(c, "WHERE key_id=?1 ORDER BY created_at DESC", [&k.id])?.into();
+    Ok(v)
+}
+
+/// A new secret for a key, stored as its hash.
+fn new_secret(c: &Connection, key: &str, now: i64) -> Result<String> {
+    let s = secret::new(secret::KEY);
+    c.execute("INSERT INTO key_secret VALUES (?1,?2,?3,NULL)", params![secret::stored(&s).as_bytes(), key, now])?;
+    Ok(s)
+}
+
+pub fn key_json_by_id(c: &Connection, id: &str) -> Result<Value> {
+    key_json(c, &find_key(c, id)?)
+}
+
+pub fn with_secret(app: &crate::app::App, mut v: Value, s: &str) -> Value {
+    v["pairing_link"] = app.pairing_link(s).into();
+    v["secret"] = s.into();
+    v
+}
+
+/// Creates a key with its `direct` device. The new key acts itself when nobody else is there to act.
+pub fn insert_key(
+    tx: &mut Tx,
+    label: &str,
+    scopes: &[String],
+    access: &[(String, String)],
+) -> Result<(String, String)> {
+    let key = id::new("key_", tx.now);
+    tx.c.execute("INSERT INTO key (key_id, label, scopes, created_at) VALUES (?1,?2,?3,?4)", params![
+        key,
+        label,
+        serde_json::to_string(scopes)?,
+        tx.now
+    ])?;
+    let device = id::new("dev_", tx.now);
+    tx.c.execute("INSERT INTO device (device_id, key_id, kind, name, created_at) VALUES (?1,?2,'direct',?3,?4)", params![
+        device, key, label, tx.now
+    ])?;
+    let s = new_secret(tx.c, &key, tx.now)?;
+    if tx.who.key_id.is_none() {
+        tx.who.key_id = Some(key.clone());
+        tx.who.key_label = Some(label.into());
+        tx.who.device_id = Some(device);
+        tx.who.device_name = Some(label.into());
+    }
+    let mut names = Vec::new();
+    for (f, role) in access {
+        let name: String = tx
+            .c
+            .query_row("SELECT name FROM folder WHERE folder_id=?1 AND removed_at IS NULL", [f], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| ApiError::not_found("folder"))?;
+        let n = tx.c.execute("INSERT OR IGNORE INTO access VALUES (?1,?2,?3)", params![f, key, role])?;
+        if n == 0 {
+            return Err(ApiError::invalid("access names the same folder twice"));
+        }
+        names.push(json!({"folder_id": f, "name": name, "role": role}));
+    }
+    let msg = format!("{} created the key {label}", tx.who.label());
+    tx.event(Event::new("key.created", msg).data(json!({"target_key_id": key, "scopes": scopes, "access": names})))?;
+    Ok((key, s))
+}
+
+pub fn create_key(call: &Call, tx: &mut Tx) -> Result<Value> {
+    let label = clean_label("label", call.need("label"))?;
+    let mut scopes: Vec<String> = call.texts("scopes").into_iter().map(String::from).collect();
+    scopes.sort();
+    scopes.dedup();
+    let access: Vec<(String, String)> = call
+        .args
+        .get("access")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|a| (a["folder_id"].as_str().unwrap_or("").into(), a["role"].as_str().unwrap_or("").into()))
+        .collect();
+    let (key, s) = insert_key(tx, &label, &scopes, &access)?;
+    Ok(with_secret(&call.app, key_json(tx.c, &find_key(tx.c, &key)?)?, &s))
+}
+
+/// Refuses a change that would leave nobody able to manage the server.
+fn keep_an_admin(c: &Connection, except: &str) -> Result<()> {
+    let mut q = c.prepare("SELECT key_id, label, scopes, created_at, revoked_at FROM key WHERE revoked_at IS NULL")?;
+    let keys: Vec<Key> = q.query_map([], key_row)?.collect::<rusqlite::Result<_>>()?;
+    if keys.iter().any(|k| k.id != except && k.scopes.iter().any(|s| s == "admin")) {
+        return Ok(());
+    }
+    Err(ApiError::of(Code::LastAdmin).hint("Give another key the admin scope first."))
+}
+
+pub fn update_key(call: &Call, tx: &mut Tx) -> Result<Value> {
+    let k = live_key(tx.c, call.need("key_id"))?;
+    let (mut before, mut after) = (Map::new(), Map::new());
+    if let Some(l) = call.text("label") {
+        let l = clean_label("label", l)?;
+        if l != k.label {
+            before.insert("label".into(), k.label.clone().into());
+            after.insert("label".into(), l.clone().into());
+            tx.c.execute("UPDATE key SET label=?2 WHERE key_id=?1", [&k.id, &l])?;
+            tx.c.execute("UPDATE device SET name=?2 WHERE key_id=?1 AND kind='direct'", [&k.id, &l])?;
+        }
+    }
+    if call.has("scopes") {
+        let mut s: Vec<String> = call.texts("scopes").into_iter().map(String::from).collect();
+        s.sort();
+        s.dedup();
+        let admin = |l: &[String]| l.iter().any(|s| s == "admin");
+        if admin(&k.scopes) && !admin(&s) {
+            keep_an_admin(tx.c, &k.id)?;
+        }
+        if s != k.scopes {
+            before.insert("scopes".into(), json!(k.scopes));
+            after.insert("scopes".into(), json!(s));
+            tx.c.execute("UPDATE key SET scopes=?2 WHERE key_id=?1", [&k.id, &serde_json::to_string(&s)?])?;
+            tx.fx.access.insert(k.id.clone());
+        }
+    }
+    if !after.is_empty() {
+        let msg = format!("{} changed the key {}", tx.who.label(), k.label);
+        tx.event(Event::new("key.updated", msg).data(json!({"target_key_id": k.id, "before": before, "after": after})))?;
+    }
+    key_json(tx.c, &find_key(tx.c, &k.id)?)
+}
+
+pub fn roll_key(call: &Call, tx: &mut Tx) -> Result<Value> {
+    let k = live_key(tx.c, call.need("key_id"))?;
+    let (grace, revoke) = (call.whole("grace_seconds").unwrap_or(0), call.flag("revoke_devices"));
+    if grace > 0 && revoke {
+        return Err(ApiError::invalid("revoke_devices cannot be combined with grace_seconds: a leaked key must stop now"));
+    }
+    let until = tx.now + grace * 1000;
+    // An older secret that was still in its grace period ends here.
+    tx.c.execute("UPDATE key_secret SET expires_at=?2 WHERE key_id=?1 AND expires_at>?2", params![k.id, tx.now])?;
+    tx.c.execute("UPDATE key_secret SET expires_at=?2 WHERE key_id=?1 AND expires_at IS NULL", params![k.id, until])?;
+    let s = new_secret(tx.c, &k.id, tx.now)?;
+    let gone = if revoke { revoke_devices(tx, "WHERE key_id=?1 AND kind IN ('sync','browser')", [&k.id], "key_rolled")? } else { vec![] };
+    let grace_until = at((grace > 0).then_some(until));
+    let msg = format!("{} replaced the secret of the key {}", tx.who.label(), k.label);
+    tx.event(Event::new("key.rolled", msg).data(json!({"target_key_id": k.id, "grace_until": grace_until, "devices_revoked": gone})))?;
+    let mut v = key_json(tx.c, &k)?;
+    v["devices"] = devices(tx.c, "WHERE key_id=?1 AND revoked_at IS NULL AND kind<>'direct' ORDER BY name", [&k.id])?.into();
+    Ok(with_secret(&call.app, v, &s))
+}
+
+pub fn revoke_key(call: &Call, tx: &mut Tx) -> Result<Value> {
+    let k = find_key(tx.c, call.need("key_id"))?;
+    if k.revoked_at.is_none() {
+        if k.scopes.iter().any(|s| s == "admin") {
+            keep_an_admin(tx.c, &k.id)?;
+        }
+        tx.c.execute("UPDATE key SET revoked_at=?2 WHERE key_id=?1", params![k.id, tx.now])?;
+        tx.c.execute("UPDATE key_secret SET expires_at=?2 WHERE key_id=?1 AND (expires_at IS NULL OR expires_at>?2)", params![k.id, tx.now])?;
+        let gone = revoke_devices(tx, "WHERE key_id=?1", [&k.id], "key_revoked")?;
+        tx.fx.access.insert(k.id.clone());
+        let msg = format!("{} revoked the key {}", tx.who.label(), k.label);
+        tx.event(Event::new("key.revoked", msg).data(json!({"target_key_id": k.id, "devices_revoked": gone})))?;
+    }
+    key_json(tx.c, &find_key(tx.c, &k.id)?)
+}
+
+const DEVICE_COLS: &str = "device_id, key_id, kind, name, added_by, shared, platform, app_version, created_at, last_seen_at, last_ip,
+    expires_at, revoked_at, (SELECT label FROM key WHERE key_id=device.key_id)";
+
+fn device_row(r: &Row) -> rusqlite::Result<Value> {
+    let text = |i| r.get::<_, Option<String>>(i);
+    Ok(json!({
+        "device_id": text(0)?, "key_id": text(1)?, "kind": text(2)?, "name": text(3)?, "added_by": text(4)?,
+        "shared": r.get::<_, bool>(5)?, "platform": text(6)?, "app_version": text(7)?, "created_at": at(r.get(8)?),
+        "last_seen_at": at(r.get(9)?), "last_ip": text(10)?, "expires_at": at(r.get(11)?), "revoked_at": at(r.get(12)?),
+        "key_label": text(13)?,
+    }))
+}
+
+pub fn devices(c: &Connection, tail: &str, p: impl rusqlite::Params) -> Result<Vec<Value>> {
+    let mut q = c.prepare(&format!("SELECT {DEVICE_COLS} FROM device {tail}"))?;
+    let mut list: Vec<Value> = q.query_map(p, device_row)?.collect::<rusqlite::Result<_>>()?;
+    for d in &mut list {
+        d["folders"] = device_folders(c, d["device_id"].as_str().unwrap_or(""))?;
+    }
+    Ok(list)
+}
+
+/// What a device last said about each folder, and how far behind it is.
+fn device_folders(c: &Connection, device: &str) -> Result<Value> {
+    let mut q = c.prepare_cached(
+        "SELECT f.folder_id, f.name, d.cursor, d.status, d.reported_at FROM device_folder d JOIN folder f USING (folder_id)
+         WHERE d.device_id=?1 AND f.removed_at IS NULL AND d.reported_at IS NOT NULL ORDER BY f.name",
+    )?;
+    type Line = (String, String, String, String, i64);
+    let rows: Vec<Line> = q
+        .query_map([device], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::new();
+    for (folder, name, cursor, status, reported) in rows {
+        let mut v: Value = serde_json::from_str(&status).unwrap_or_else(|_| json!({}));
+        let seq: i64 = cursor.split('-').next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let behind: i64 =
+            c.query_row("SELECT count(*) FROM entry WHERE folder_id=?1 AND rev>?2", params![folder, seq], |r| r.get(0))?;
+        v["folder_id"] = folder.into();
+        v["name"] = name.into();
+        v["behind"] = behind.into();
+        v["reported_at"] = at(Some(reported));
+        out.push(v);
+    }
+    Ok(out.into())
+}
+
+pub fn list_devices(call: &Call, c: &Connection) -> Result<Value> {
+    let w = call.who();
+    let key = call.text("key_id");
+    if key.is_some_and(|k| k != w.key_id) && !w.has("audit.read") {
+        return Err(ApiError::not_found("key"));
+    }
+    let key = if w.has("audit.read") { key.map(String::from) } else { Some(w.key_id.clone()) };
+    let items = devices(
+        c,
+        "WHERE kind<>'library' AND (?1 IS NULL OR key_id=?1) AND (kind<>'browser' OR (revoked_at IS NULL AND expires_at>?3))
+         AND (?2 IS NULL OR EXISTS (SELECT 1 FROM device_folder f WHERE f.device_id=device.device_id AND f.folder_id=?2))
+         ORDER BY revoked_at IS NOT NULL, name",
+        params![key, call.text("folder_id"), call.now],
+    )?;
+    Ok(json!({"items": items, "next": null}))
+}
+
+/// A device that the caller may see, or change when `change` is set.
+fn device_for(call: &Call, c: &Connection, change: bool) -> Result<Value> {
+    let w = call.who();
+    let mut list = devices(c, "WHERE device_id=?1 AND kind<>'library'", [call.need("device_id")])?;
+    let all = if change { w.admin() } else { w.has("audit.read") };
+    list.pop()
+        .filter(|d| all || d["key_id"] == w.key_id.as_str())
+        .ok_or_else(|| ApiError::not_found("device"))
+}
+
+pub fn get_device(call: &Call, c: &Connection) -> Result<Value> {
+    let mut d = device_for(call, c, false)?;
+    d["added"] = devices(c, "WHERE added_by=?1 ORDER BY created_at", [call.need("device_id")])?.into();
+    Ok(d)
+}
+
+pub fn update_device(call: &Call, tx: &mut Tx) -> Result<Value> {
+    let d = device_for(call, tx.c, true)?;
+    let name = clean_label("name", call.need("name"))?;
+    if d["kind"] == "direct" {
+        return Err(ApiError::invalid("This is the key itself. Rename it with update_key."));
+    }
+    if d["name"] != name.as_str() {
+        tx.c.execute("UPDATE device SET name=?2 WHERE device_id=?1", [call.need("device_id"), &name])?;
+        let msg = format!("{} renamed the device {} to {name}", tx.who.label(), d["name"].as_str().unwrap_or(""));
+        tx.event(Event::new("device.updated", msg).data(json!({
+            "target_device_id": d["device_id"], "before": {"name": d["name"]}, "after": {"name": name}
+        })))?;
+    }
+    device_for(call, tx.c, true)
+}
+
+/// Ends devices, with an event for each. Returns their IDs.
+fn revoke_devices(tx: &mut Tx, which: &str, p: impl rusqlite::Params, cause: &str) -> Result<Vec<String>> {
+    let rows: Vec<(String, String)> = tx
+        .c
+        .prepare(&format!("SELECT device_id, name FROM device {which} AND revoked_at IS NULL"))?
+        .query_map(p, |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, name) in &rows {
+        tx.c.execute("UPDATE device SET revoked_at=?2 WHERE device_id=?1", params![id, tx.now])?;
+        let msg = format!("{} cut off the device {name}", tx.who.label());
+        tx.event(Event::new("device.revoked", msg).data(json!({"target_device_id": id, "cause": cause})))?;
+        tx.fx.revoked_devices.insert(id.clone());
+    }
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+pub fn revoke_device(call: &Call, tx: &mut Tx) -> Result<Value> {
+    let w = call.who();
+    let d = device_for(call, tx.c, true)?;
+    let id = call.need("device_id");
+    if d["kind"] == "direct" {
+        return Err(ApiError::invalid("This is the key itself. Use roll_key to replace its secret."));
+    }
+    // A stolen computer must not be able to cut off the rest.
+    if w.kind == "sync" && id != w.device_id {
+        return Err(crate::auth::denied("scope", "a key or browser", "A computer can only cut off itself.".into()));
+    }
+    let mut gone = revoke_devices(tx, "WHERE device_id=?1", [id], "request")?;
+    if !call.flag("keep_added") {
+        let mut todo = vec![id.to_string()];
+        while let Some(by) = todo.pop() {
+            let next = revoke_devices(tx, "WHERE added_by=?1", [&by], "added_by_revoked")?;
+            todo.extend(next.iter().cloned());
+            gone.extend(next);
+        }
+    }
+    Ok(json!({"revoked": gone}))
+}
+
+pub fn register_device(call: &Call, tx: &mut Tx) -> Result<Value> {
+    let w = call.who();
+    if w.via == Via::Device {
+        return Err(ApiError::new(Code::Forbidden, "Registering a device needs the key itself or a handoff code.")
+            .hint("Use create_handoff to add a device from this one."));
+    }
+    let kind = call.need("kind");
+    let mut added_by = None;
+    if let Some((by, made_for, _)) = &w.handoff {
+        if *made_for != kind {
+            return Err(ApiError::invalid(format!("This code is for a {made_for} device")));
+        }
+        added_by.clone_from(by);
+    }
+    let name = clean_label("name", call.need("name"))?;
+    let token = secret::new(secret::DEVICE);
+    let id = id::new("dev_", tx.now);
+    let expires = (kind == "browser").then_some(tx.now + BROWSER_IDLE);
+    tx.c.execute(
+        "INSERT INTO device (device_id, key_id, kind, name, token_hash, added_by, shared, platform, app_version, created_at,
+         last_seen_at, last_ip, expires_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11,?12)",
+        params![
+            id,
+            w.key_id,
+            kind,
+            name,
+            secret::stored(&token).as_bytes(),
+            added_by,
+            call.flag("shared"),
+            call.text("platform"),
+            call.text("app_version"),
+            tx.now,
+            tx.who.ip,
+            expires
+        ],
+    )?;
+    // One use, also when two arrive at once: this transaction is the only one running.
+    if let Some((_, _, code)) = &w.handoff
+        && lock(&call.app.handoffs).remove(code).is_none()
+    {
+        return Err(ApiError::of(Code::Unauthorized));
+    }
+    let msg = format!("{} added the {} {name}", tx.who.label(), if kind == "sync" { "computer" } else { "browser" });
+    (tx.who.device_id, tx.who.device_name) = (Some(id.clone()), Some(name));
+    tx.event(Event::new("device.registered", msg).data(json!({
+        "added_by": added_by, "kind": kind, "shared": call.flag("shared"), "platform": call.text("platform"),
+        "app_version": call.text("app_version"),
+    })))?;
+    let mut v = tx.c.query_row(&format!("SELECT {DEVICE_COLS} FROM device WHERE device_id=?1"), [&id], device_row)?;
+    v["token"] = token.into();
+    Ok(v)
+}
+
+pub fn create_handoff(call: &Call, tx: &mut Tx) -> Result<Value> {
+    let w = call.who();
+    let (kind, life) = if call.need("kind") == "browser" { ("browser", 60_000) } else { ("sync", 600_000) };
+    let code = secret::new(secret::HANDOFF);
+    let expires = tx.now + life;
+    // Made with the key itself, there is no device that vouches for the new one.
+    let by = (w.via == Via::Device).then(|| w.device_id.clone());
+    let h = Handoff { key_id: w.key_id.clone(), device_id: by, kind, expires };
+    let mut all = lock(&call.app.handoffs);
+    all.retain(|_, h| h.expires > tx.now);
+    all.insert(secret::stored(&code), h);
+    let link = match kind {
+        "browser" => format!("{}/#code={code}", call.app.origin()),
+        _ => call.app.pairing_link(&code),
+    };
+    Ok(json!({"link": link, "code": code, "expires_at": at(Some(expires))}))
+}

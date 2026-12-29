@@ -30,6 +30,8 @@ pub struct Effects {
     pub heads: BTreeSet<String>,
     /// Changed entries by folder, for the library.
     pub changed: Vec<(String, String)>,
+    /// Versions whose files can go, by folder.
+    pub purged: Vec<(String, String)>,
     pub revoked_devices: HashSet<String>,
     /// Keys whose folders or roles changed.
     pub access: HashSet<String>,
@@ -114,6 +116,15 @@ impl Db {
             pool.push(Mutex::new(r));
         }
         Ok(Db { writer: Mutex::new(w), readers: pool, path: path.into() })
+    }
+
+    /// Sets the page cache of every connection, in KiB.
+    pub fn tune(&self, kib: i64) -> Result<()> {
+        for c in std::iter::once(&self.writer).chain(&self.readers) {
+            let c = c.lock().unwrap_or_else(|e| e.into_inner());
+            c.execute_batch(&format!("PRAGMA cache_size=-{kib}"))?;
+        }
+        Ok(())
     }
 
     /// Everything on one connection, for tests.

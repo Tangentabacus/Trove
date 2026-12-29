@@ -141,15 +141,15 @@ For people, scripts and agents:
 | `restore_entry` | `POST /api/v1/folders/{folder_id}/entries/{entry_id}/restore` | editor | low | yes | `file.restored` |
 | `purge_entry` | `DELETE /api/v1/folders/{folder_id}/entries/{entry_id}/trash` | owner | high | yes | `file.purged` |
 
-- `list_entries` lists one directory, given by `parent_id` or `path`; the default is the top level. `recursive=true` includes everything below, `deleted=true` lists the trash, and `q` matches names.
+- `list_entries` lists one directory, given by `parent_id` or `path`; the default is the top level. `recursive=true` includes everything below, `deleted=true` lists the trash, where a deleted directory appears once, and `q` matches names.
 - `download_file` accepts `Range` and `version_id`.
 - `create_content_link` returns an address that works without a header for 1 hour, for this one entry, so that a browser can open, play or save it. For a directory it gives a zip. It takes `version_id` and `inline`. It stops working if the device that made it is revoked. This is not a sharing feature.
 - `open_link` serves inline only the safe types in [platforms.md §3](platforms.md#3-browser), sandboxed; anything else is a download.
-- `create_directory` takes `path`, and creates missing parents.
+- `create_directory` takes `path`, and creates missing parents. If the directory is there already, it is returned.
 - `upload_file` takes the raw bytes as the body and the location as `?path=`, creating missing directories. To replace a file, pass its current hash as `base_content`. Without it, or if the file has changed since, the rules for `create` in [protocol.md §6.3](protocol.md#63-commit-rules) apply with the current time as `mtime`, so the old content is kept as a conflict copy.
 - `move_entry` takes `parent_id`, `name` or both. If the name is taken, it answers `name_taken`.
 - `delete_entry` on a directory that is not empty needs `recursive=true`, and then logs one event per entry.
-- `restore_entry` brings back a deleted entry, and for a directory everything deleted with it. With `version_id` it makes an old version current. If the original name is taken, a conflict name is used. After retention it answers `gone`.
+- `restore_entry` brings back a deleted entry, and for a directory everything deleted with it. "With it" means within the two minutes before, because a device can need several batches. With `version_id` it makes an old version current. If the original name is taken, a conflict name is used. After retention it answers `gone`.
 - `purge_entry` permanently removes a deleted entry's content before retention ends.
 
 For sync clients, as specified in [protocol.md](protocol.md):
@@ -185,6 +185,7 @@ Filters, paging and visibility are in [events.md](events.md#4-who-sees-what).
 | Setting | Default | Meaning |
 |---|---|---|
 | `server_name` | `Trove` | Shown to users and on the network |
+| `address` | from setup | The name or address other computers use, with a port if it is not 8443. Pairing links carry it, and the certificate covers it |
 | `retention_days` | 30 | How long old versions and deleted files are kept; 1 to 3650 |
 | `event_retention_days` | null | Null keeps events forever; otherwise at least 30 |
 | `min_free_bytes` | 10 GiB, or 5% of a disk under 200 GiB | Below this much free space, purge the oldest versions, then refuse uploads |
@@ -221,6 +222,7 @@ Changes apply at once. A few things are needed before the API is up, so they are
 | `unsupported_version` | 426 | The client is too old or too new |
 | `rate_limited` | 429 | See `Retry-After` |
 | `internal` | 500 | Logged as `server.error` with this `request_id` |
+| `folder_missing` | 503 | The folder's disk is not there at the moment |
 | `setup_required` | 503 | Finish first-run setup |
 | `disk_full` | 507 | Uploads are refused until space is freed |
 
