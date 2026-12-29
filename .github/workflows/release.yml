@@ -1,4 +1,4 @@
-# Publishes a release. Runs only when somebody pushes a tag such as v0.1.0.
+# Publishes a release. Runs when a tag such as v0.1.0 appears: pushed, or made on GitHub with a new release.
 name: Release
 on:
   push:
@@ -29,6 +29,10 @@ jobs:
           tags: |
             ghcr.io/tangentabacus/trove:latest
             ghcr.io/tangentabacus/trove:${{ github.ref_name }}
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --title "Trove ${GITHUB_REF_NAME#v}" --generate-notes
+      - name: Make the release, unless it was made on GitHub, and add the programs to it
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --title "Trove ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
         env:
           GH_TOKEN: ${{ github.token }}
