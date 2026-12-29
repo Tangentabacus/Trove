@@ -80,7 +80,7 @@ At most two secrets are valid at once. Rolling again during a grace period ends 
 
 **Revoke.** `revoke_key` ends every secret and every device of the key at once and closes their streams. It cannot be undone. The row stays so that old events keep their meaning. The last active admin key cannot be revoked or lose `admin` (`last_admin`).
 
-**Lost every admin key?** `trove-server new-admin-key` creates one. It needs access to the data directory, which already implies full control. This and `trove-server restore` are the only actions outside the API.
+**Lost every admin key?** `trove-server new-admin-key` creates one. It needs access to the data directory, which already implies full control. This, `trove-server restore` and `trove-server add-library` are the only actions outside the API.
 
 ## 4. Lifecycle of a device
 
@@ -109,14 +109,15 @@ The user pastes a key, and the page registers a `browser` device and drops the k
 
 ## 6. First run
 
-While no key exists, the server is in setup mode. Everything answers `setup_required` except `get_health`, `run_setup` and static files.
+While no key exists, the server is in setup mode. Everything answers `setup_required` except `get_health`, `check_setup`, `run_setup` and static files.
 
-1. The server prints a setup code to its log: 8 characters, new at each start. `TROVE_SETUP_CODE` sets it in advance.
-2. The wizard asks for the code and calls `run_setup`, which creates an admin key and optionally a first folder owned by it.
-3. The address the browser used is added to `tls_names` (§7).
-4. Setup mode ends for good. Later calls get `setup_done`.
+1. The server prints a setup code to its log: 8 characters, new at each start. `TROVE_SETUP_CODE` sets it in advance. A native install shows it on screen.
+2. The wizard ([platforms.md §1](platforms.md#setup)) sends the code to `check_setup`, which reports what the server found and suggests an answer for each step.
+3. `run_setup` applies the answers, creates an admin key and the first folder, owned by that key, and returns the key.
+4. The address given for other computers is added to `tls_names` (§7).
+5. Setup mode ends for good. Later calls get `setup_done`.
 
-Five wrong codes generate a new one, which is printed to the log.
+Nothing is changed until `run_setup`, so leaving the wizard halfway is harmless. Five wrong codes generate a new one, which is printed to the log.
 
 ## 7. TLS and trust
 

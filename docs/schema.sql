@@ -45,7 +45,7 @@ CREATE UNIQUE INDEX device_direct ON device (key_id) WHERE kind = 'direct';
 CREATE TABLE folder (
   folder_id  TEXT PRIMARY KEY,
   name       TEXT NOT NULL,
-  directory  TEXT NOT NULL,                       -- under /data/files; does not change when renamed
+  directory  TEXT NOT NULL,                       -- absolute, inside the library; does not change when renamed
   created_at INTEGER NOT NULL,
   removed_at INTEGER                              -- no longer synced; its files stay on disk
 ) WITHOUT ROWID;
