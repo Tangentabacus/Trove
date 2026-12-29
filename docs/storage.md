@@ -10,6 +10,7 @@ Tables are defined in [schema.sql](schema.sql). This document covers everything 
 /data                         Trove's own state; best on an SSD
 ├── trove.db                  live database (also trove.db-wal, trove.db-shm)
 ├── backup/trove.db           latest consistent snapshot
+├── backup/paths.txt          every directory a full backup needs
 ├── tls/                      cert.pem and key.pem
 └── files/                    the library
     ├── Family/               a synced folder: plain files
@@ -29,6 +30,8 @@ docker run -d --name trove -p 8443:8443 \
   -v /mnt/user/media:/data/files/Media \
   ghcr.io/tangentabacus/trove
 ```
+
+A native server on Windows or macOS has no mounts, so setup can place the library in any directory. That choice, and any added later with `trove-server add-library <path>`, can only be made on the server itself. An admin key cannot point Trove at the rest of the machine.
 
 `/data` must be on a local disk that supports file locking properly. On Unraid that means a pool path such as `/mnt/cache`, not `/mnt/user`. The files can be on anything.
 
@@ -71,7 +74,7 @@ When a device replaces or deletes a file, the server moves the old one into `ver
 
 When something else on the server overwrites or deletes a file directly, the old content is gone from the server before Trove sees it. The index records the change as `lost_at`, and any device holding a copy from before it moves that copy to its own `.trove/kept/` for the same period, instead of discarding it ([protocol.md §7.4](protocol.md#74-apply)). A snapshot feature of the server's file system is the full answer for people who edit heavily there.
 
-**Space comes first.** If free space falls below `min_free_bytes` (default 10 GiB), the oldest versions are purged early, which logs `file.purged` with cause `space`. If that is not enough, the server logs `server.disk_low` and refuses new uploads to that disk with `disk_full`. Everything else keeps working.
+**Space comes first.** If free space falls below `min_free_bytes` (default 10 GiB, or 5% of a disk under 200 GiB), the oldest versions are purged early, which logs `file.purged` with cause `space`. If that is not enough, the server logs `server.disk_low` and refuses new uploads to that disk with `disk_full`. Everything else keeps working.
 
 The `entry` row of a deleted file stays forever as a tombstone, so a device returning after a year deletes its copy instead of bringing the file back.
 
@@ -87,9 +90,9 @@ Every `scrub_interval_days` (default 30) the server reads each library file and 
 
 A snapshot of the database is written nightly, before migrations, and on `create_snapshot`. It uses `VACUUM INTO` a temporary file, which then replaces `backup/trove.db`.
 
-**To back up**, copy `/data` and any directories mounted into it, with any tool, while the server runs. The live `trove.db` may be unusable in the copy, and `backup/trove.db` is always sound.
+**To back up**, copy `/data` and every directory that holds synced files outside it, with any tool, while the server runs. Those are directories mounted into it and, on a native server, libraries chosen in setup or with `add-library`. Include the hidden `.trove` directories, which hold old versions. Each snapshot also writes the full list of paths to `backup/paths.txt`, and the settings page shows it. The live `trove.db` may be unusable in the copy, and `backup/trove.db` is always sound.
 
-**To restore**, put everything in place and run `trove-server restore`, which replaces `trove.db` with the snapshot. The engine then compares the library with the older index and commits what differs. Devices notice that their cursors no longer match and reconcile ([protocol.md §8](protocol.md#8-reconcile)). Events since the snapshot are lost.
+**To restore**, put everything in place and run `trove-server restore`, which replaces `trove.db` with the snapshot. If a library is now at a different path, name it with `--library <path>`: folders are recognised by `.trove/root`, not by where they are. A folder that cannot be found is marked unavailable, and nothing in it is treated as deleted. The engine then compares the library with the older index and commits what differs. Devices notice that their cursors no longer match and reconcile ([protocol.md §8](protocol.md#8-reconcile)). Events since the snapshot are lost.
 
 **If the database is lost entirely**, the files are not. Start fresh, adopt the directories, and pair devices again. Their files merge with what is there.
 
@@ -97,11 +100,12 @@ The directory contains the TLS private key, so protect the backup like the serve
 
 ## 9. Performance targets
 
-Measured in Phase 1, on the kind of disk people have:
+Measured in Phase 1 on an ordinary home server from the last ten years. How Trove fits smaller and larger machines is in [platforms.md §1](platforms.md#any-hardware).
 
 | Case | Target |
 |---|---|
 | One large file over a gigabit network | At least 100 MB/s |
+| One large file over 10 gigabit, on a fast machine with NVMe | At least 1 GB/s |
 | 100,000 files of 20 KiB to a hard disk | Under 10 minutes |
 | Opening a directory of 10,000 files in the browser | Under 1 second |
 | Hourly comparison of a library of one million files | Under 5 minutes, without slowing transfers |
