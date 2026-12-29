@@ -39,7 +39,7 @@ RestartApplications=no
 
 [Messages]
 WelcomeLabel1=Welcome to Trove
-WelcomeLabel2=This installs Trove [ver] for you on this computer. It keeps your folders the same as on your Trove server.%n%nAfterwards, Trove asks for the link from your server and lets you choose what to sync. It then runs in the background and starts by itself whenever you sign in.
+WelcomeLabel2=This installs Trove {#Version} for you on this computer. It keeps your folders the same as on your Trove server.%n%nAfterwards, Trove asks for the link from your server and lets you choose what to sync. It then runs in the background and starts by itself whenever you sign in.
 FinishedHeadingLabel=Trove is installed
 FinishedLabelNoIcons=You find Trove next to the clock and in the Start menu.
 FinishedLabel=You find Trove next to the clock and in the Start menu.
