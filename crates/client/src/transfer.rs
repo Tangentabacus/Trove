@@ -261,9 +261,10 @@ impl Wire {
     pub fn forget_download(&self, h: &Hash) {
         lock(&self.items).remove(&(Way::Down, *h));
     }
-    /// Drops downloads that nobody waits for any more.
-    pub fn keep_downloads(&self, still: impl Fn(&Hash) -> bool) {
-        lock(&self.items).retain(|(w, h), _| *w == Way::Up || still(h));
+    /// Drops unfinished downloads that are not in the set, because nobody waits for them any more.
+    pub fn keep_downloads(&self, still: &HashSet<Hash>) {
+        lock(&self.items)
+            .retain(|(w, h), i| *w == Way::Up || matches!(i.flow, Flow::Done) || still.contains(h));
     }
 
     /// Starts again what is due, and says when the next one is.
@@ -597,7 +598,8 @@ impl Wire {
             }
             have += 1;
         }
-        let start = have as u64 * BLOCK_SIZE as u64;
+        // The last block is shorter than the others.
+        let start = (have as u64 * BLOCK_SIZE as u64).min(c.size);
         f.set_len(start).and_then(|()| f.seek(SeekFrom::Start(start))).map_err(local)?;
         self.moved(Way::Down, h, start);
         if have < c.blocks.len() {

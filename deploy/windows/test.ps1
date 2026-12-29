@@ -132,6 +132,18 @@ Start-Sleep 1
 Picture '7-syncing'
 $hash = (Get-FileHash "$files\film.mov").Hash
 Until 'the large file arrived whole' 180 { (wsl -u root -- sh -c 'sha256sum /root/trove/files/Files/film.mov 2>/dev/null').Split(' ')[0] -eq $hash }
+# The server gets a newer version of a file that is open here. It has to wait, and nothing else does.
+Set-Content "$files\open.txt" 'old' -NoNewline
+Until 'the file is there' 60 { (There 'Files/open.txt') -match 'old' }
+$open = [IO.File]::Open("$files\open.txt", 'Open', 'Read', 'Read')
+wsl -u root -- sh -c "echo newer > /root/trove/files/Files/open.txt"
+Until 'the open file is reported' 60 { (Status).folders.issues | Where-Object path -eq 'open.txt' }
+wsl -u root -- sh -c "echo meanwhile > /root/trove/files/Files/other.txt"
+Until 'other files still arrive' 60 { Test-Path "$files\other.txt" }
+Set-Content "$files\mine.txt" 'from here' -NoNewline
+Until 'and still leave' 60 { (There 'Files/mine.txt') -match 'from here' }
+$open.Close()
+Until 'the newer version followed once the file was closed' 150 { (Get-Content "$files\open.txt" -Raw) -match 'newer' }
 $lock.Close()
 Until 'the locked file followed once it was free' 120 { (There 'Files/locked.txt') -match 'locked' }
 
