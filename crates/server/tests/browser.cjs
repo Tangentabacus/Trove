@@ -360,7 +360,7 @@ let failed = 0;
     });
     await step('lost key', async () => {
       const c3 = await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 800 } });
-      const q = await c3.newPage();
+      let q = await c3.newPage();
       q.setDefaultTimeout(8000);
       q.on('pageerror', e => console.log('LOST', e.message));
       await q.goto('https://localhost:8499/');
@@ -373,6 +373,9 @@ let failed = 0;
       // It is still there after coming back.
       await q.reload();
       await q.waitForSelector('.code');
+      const other = await c3.newPage();
+      await other.goto('https://localhost:8499/');
+      await other.waitForSelector('.code');
       await p.reload();
       await p.waitForSelector('.side .tag:text-is("1")');
       await shot(p, 'lost-request');
@@ -383,7 +386,11 @@ let failed = 0;
       await p.fill('dialog [name=code]', code);
       await shot(p, 'lost-approve');
       await p.click('dialog button[type=submit]');
-      await q.waitForSelector('.secret');
+      // Two tabs wait for the same key. One gets it, and the other must not end it by asking again.
+      const seen = await Promise.race([q, other].map(t => t.waitForSelector('.secret').then(() => t)));
+      const rest = seen === q ? other : q;
+      await rest.waitForSelector('h1:text-is("This goes on in another tab")');
+      q = seen;
       await shot(q, 'lost-new');
       if ((await call(vera, 'GET', 'self')).status !== 401) throw Error('the old key still works');
       vera = (await q.textContent('.secret')).trim();
