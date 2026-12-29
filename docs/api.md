@@ -54,6 +54,7 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | Operation | Request | Who | Danger | Tool | Event |
 |---|---|---|---|---|---|
 | `get_health` | `GET /api/v1/health` | public | read | no | none |
+| `check_setup` | `POST /api/v1/setup/check` | public, with setup code | read | no | none |
 | `run_setup` | `POST /api/v1/setup` | public, with setup code | high | no | `key.created` |
 | `get_openapi` | `GET /api/v1/openapi.json` | public | read | no | none |
 | `get_ai_guide` | `GET /ai-guide` | public | read | no | none |
@@ -65,7 +66,8 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `create_snapshot` | `POST /api/v1/snapshot` | admin | low | yes | `server.snapshot` |
 
 - `get_health` returns `{"status": "ok" | "setup_required", "version", "api": ["v1"]}`.
-- `run_setup` takes `code`, `label`, and optional `folder_name`. It returns the same as `create_key`.
+- `check_setup` takes `code`. It returns the checks with their results, the places files could live with their free space, and a suggested value for every answer `run_setup` takes.
+- `run_setup` takes `code`, `label`, and optionally `server_name`, `address`, `library`, `folder` (a new name, or a `directory` to adopt), `retention_days` and `min_free_bytes`. Anything left out gets the suggested value. It returns the same as `create_key`.
 - `get_status` returns uptime, disk use and free space, counts of keys, devices, folders and files, space used by old versions, the last snapshot and scrub, damaged files, missing folders, silent devices, open issues, and the number of `denied` and `failed` events in the last 24 hours.
 - `update_config` is `high` because shortening a retention period destroys data.
 
@@ -115,7 +117,7 @@ The dashboard, the client and official tools must always send it. Scripts may le
 
 - `list_folders` returns folders the key has a role on, or all of them with `audit.read`.
 - `get_folder` returns size, file count, health (devices behind, open issues, damaged files, whether its disk is present) and each device's lag.
-- `list_directories` lists directories under `files/` that are not synced yet.
+- `list_directories` lists directories in the library that are not synced yet.
 - `create_folder` takes `name` and makes the caller its owner. With `directory`, it adopts an existing directory in place. That needs `admin`, because it gives access to files already there.
 - `remove_folder` stops syncing a folder. All files stay where they are, on the server and on every device. Old versions and trash go after `retention_days`. Adding it back means adopting the directory, after which devices join it again.
 - `set_access` takes `role`.
@@ -185,7 +187,7 @@ Filters, paging and visibility are in [events.md](events.md#4-who-sees-what).
 | `server_name` | `Trove` | Shown to users and on the network |
 | `retention_days` | 30 | How long old versions and deleted files are kept; 1 to 3650 |
 | `event_retention_days` | null | Null keeps events forever; otherwise at least 30 |
-| `min_free_bytes` | 10737418240 | Below this much free space, purge the oldest versions, then refuse uploads |
+| `min_free_bytes` | 10 GiB, or 5% of a disk under 200 GiB | Below this much free space, purge the oldest versions, then refuse uploads |
 | `scrub_interval_days` | 30 | How often every file is verified |
 | `silent_after_days` | 3 | Log `device.silent` for a device not heard from for this long |
 | `tls_names` | `[]` | Extra names and addresses for the certificate |

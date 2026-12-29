@@ -30,6 +30,8 @@ docker run -d --name trove -p 8443:8443 \
   ghcr.io/tangentabacus/trove
 ```
 
+A native server on Windows or macOS has no mounts, so setup can place the library in any directory. That choice, and any added later with `trove-server add-library <path>`, can only be made on the server itself. An admin key cannot point Trove at the rest of the machine.
+
 `/data` must be on a local disk that supports file locking properly. On Unraid that means a pool path such as `/mnt/cache`, not `/mnt/user`. The files can be on anything.
 
 ## 2. The library is a device
@@ -71,7 +73,7 @@ When a device replaces or deletes a file, the server moves the old one into `ver
 
 When something else on the server overwrites or deletes a file directly, the old content is gone from the server before Trove sees it. The index records the change as `lost_at`, and any device holding a copy from before it moves that copy to its own `.trove/kept/` for the same period, instead of discarding it ([protocol.md §7.4](protocol.md#74-apply)). A snapshot feature of the server's file system is the full answer for people who edit heavily there.
 
-**Space comes first.** If free space falls below `min_free_bytes` (default 10 GiB), the oldest versions are purged early, which logs `file.purged` with cause `space`. If that is not enough, the server logs `server.disk_low` and refuses new uploads to that disk with `disk_full`. Everything else keeps working.
+**Space comes first.** If free space falls below `min_free_bytes` (default 10 GiB, or 5% of a disk under 200 GiB), the oldest versions are purged early, which logs `file.purged` with cause `space`. If that is not enough, the server logs `server.disk_low` and refuses new uploads to that disk with `disk_full`. Everything else keeps working.
 
 The `entry` row of a deleted file stays forever as a tombstone, so a device returning after a year deletes its copy instead of bringing the file back.
 
@@ -97,11 +99,12 @@ The directory contains the TLS private key, so protect the backup like the serve
 
 ## 9. Performance targets
 
-Measured in Phase 1, on the kind of disk people have:
+Measured in Phase 1 on an ordinary home server from the last ten years. How Trove fits smaller and larger machines is in [platforms.md §1](platforms.md#any-hardware).
 
 | Case | Target |
 |---|---|
 | One large file over a gigabit network | At least 100 MB/s |
+| One large file over 10 gigabit, on a fast machine with NVMe | At least 1 GB/s |
 | 100,000 files of 20 KiB to a hard disk | Under 10 minutes |
 | Opening a directory of 10,000 files in the browser | Under 1 second |
 | Hourly comparison of a library of one million files | Under 5 minutes, without slowing transfers |
