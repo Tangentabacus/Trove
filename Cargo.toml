@@ -1,14 +1,15 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/engine", "crates/server", "crates/wasm"]
-default-members = ["crates/core", "crates/engine", "crates/server"]
+members = ["crates/app", "crates/client", "crates/core", "crates/engine", "crates/server", "crates/wasm"]
+default-members = ["crates/client", "crates/core", "crates/engine", "crates/server"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 
 [workspace.dependencies]
+trove-client = { path = "crates/client" }
 trove-core = { path = "crates/core" }
 trove-engine = { path = "crates/engine" }
 serde = { version = "1", features = ["derive"] }

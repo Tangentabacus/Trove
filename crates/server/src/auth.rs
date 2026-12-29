@@ -126,12 +126,19 @@ pub fn authenticate(
         let row = q
             .query_row([hash.as_bytes()], |r| {
                 let kind: String = r.get(8)?;
-                // A sync device never has scopes, and neither does a browser opened from the tray.
+                // A browser opened from the tray has no scopes. A sync device can only make folders, so that
+                // people can add their own Documents without having the key at hand.
                 let full = kind == "browser" && r.get::<_, Option<String>>(9)?.is_none();
+                let mut scopes = scopes_of(r.get_ref(2)?.as_str()?);
+                if !full {
+                    let makes =
+                        kind == "sync" && scopes.iter().any(|s| s == "admin" || s == "folders.create");
+                    scopes = if makes { vec!["folders.create".into()] } else { vec![] };
+                }
                 let caller = Caller {
                     key_id: r.get(0)?,
                     key_label: r.get(1)?,
-                    scopes: if full { scopes_of(r.get_ref(2)?.as_str()?) } else { vec![] },
+                    scopes,
                     device_id: r.get(6)?,
                     device_name: r.get(7)?,
                     kind,
@@ -310,7 +317,11 @@ impl Who {
             });
         }
         let need = self.parts().next().unwrap_or("admin");
-        let tail = if who.kind == "sync" { " A sync device has no scopes; use the key itself." } else { "" };
+        let tail = if who.kind == "sync" {
+            " A sync device can only create folders; use the key itself."
+        } else {
+            ""
+        };
         Err(denied("scope", need, format!("This key needs the {need} scope.{tail}")))
     }
 }

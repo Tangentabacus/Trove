@@ -14,7 +14,7 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     fs,
     io::{self, Read, Write},
     os::unix::fs::MetadataExt,
@@ -33,10 +33,11 @@ use trove_core::{
 };
 use trove_engine::{
     Issue,
-    fs::{FileKind, Fs, STAGING, Stat, VERSIONS, join, split},
+    fs::{Fs, STAGING, Stat, VERSIONS, join},
     realfs::RealFs,
     scan::{Diff, Marks, Options},
     state::State,
+    touched::Touched,
 };
 
 pub enum Msg {
@@ -168,7 +169,6 @@ pub fn owner(dir: &Path) -> Option<String> {
 }
 
 const QUIET: Duration = Duration::from_secs(2);
-const PATIENCE: Duration = Duration::from_secs(30);
 
 struct Worker {
     app: Arc<App>,
@@ -177,8 +177,7 @@ struct Worker {
     shelf: Option<Shelf<Arc<RealFs>>>,
     place: (u64, u64),
     marks: Marks,
-    /// Paths with news from the watcher: when it began, and the latest.
-    touched: HashMap<String, (Instant, Instant)>,
+    touched: Touched,
     watcher: Option<RecommendedWatcher>,
     sees: Option<Arc<AtomicBool>>,
     compare_at: Instant,
@@ -200,7 +199,7 @@ impl Worker {
             shelf: None,
             place: (0, 0),
             marks: Marks::default(),
-            touched: HashMap::new(),
+            touched: Touched::default(),
             watcher: None,
             sees: None,
             compare_at: now,
@@ -251,7 +250,7 @@ impl Worker {
             if self.apply || !self.marks.is_empty() {
                 t = Instant::now();
             }
-            if let Some(due) = self.touched.values().map(|(a, b)| (*b + QUIET).min(*a + PATIENCE)).min() {
+            if let Some(due) = self.touched.due() {
                 t = t.min(due);
             }
             if let Some(due) = self.shelf.as_ref().and_then(Shelf::next_retry) {
@@ -270,11 +269,8 @@ impl Worker {
                 }
             }
             Msg::Touched(path) => {
-                let now = Instant::now();
-                self.touched.entry(path).or_insert((now, now)).1 = now;
-                if self.touched.len() > 100_000 {
-                    self.touched.clear();
-                    self.compare_at = now + QUIET;
+                if !self.touched.add(path) {
+                    self.compare_at = Instant::now() + QUIET;
                 }
             }
             Msg::Compare => self.compare_at = self.compare_at.min(Instant::now() + QUIET),
@@ -427,53 +423,13 @@ impl Worker {
 
     /// Turns paths that have gone quiet into directories to look at.
     fn sort_touched(&mut self) -> Result<()> {
-        let now = Instant::now();
-        let due: Vec<String> = self
-            .touched
-            .iter()
-            .filter(|(_, (a, b))| now >= (*b + QUIET).min(*a + PATIENCE))
-            .map(|(p, _)| p.clone())
-            .collect();
-        if due.is_empty() {
+        if self.touched.due().is_none_or(|t| t > Instant::now()) {
             return Ok(());
         }
         let Some(shelf) = &self.shelf else { return Ok(()) };
         let c = self.app.db.reader();
         let st = crate::libstate::LibState { c: &c, folder: &self.folder.id };
-        for path in due {
-            self.touched.remove(&path);
-            // The nearest directory that is known, and the item itself if that is known too.
-            let (dir, name) = split(&path);
-            let mut parent: Option<EntryId> = None;
-            let mut whole = true;
-            for part in dir.split('/').filter(|p| !p.is_empty()) {
-                match st.base_child(parent.as_deref(), &trove_core::name::key(part))? {
-                    Some(b) if b.kind.is_dir() => parent = Some(b.id),
-                    _ => {
-                        whole = false;
-                        break;
-                    }
-                }
-            }
-            if whole {
-                let known = st.base_child(parent.as_deref(), &trove_core::name::key(name))?;
-                let there = shelf.fs.stat(&path).unwrap_or(None);
-                let same = match (&known, &there) {
-                    (None, None) => true,
-                    (Some(b), Some(m)) if b.name == name => match m.kind {
-                        // What the server itself just wrote.
-                        FileKind::File => !b.kind.is_dir() && m.stat.unchanged(&b.stat),
-                        FileKind::Dir => b.kind.is_dir() && m.stat.file_id == b.stat.file_id,
-                        FileKind::Other => false,
-                    },
-                    _ => false,
-                };
-                if same {
-                    continue;
-                }
-            }
-            self.marks.dirs.insert(parent);
-        }
+        self.marks.merge(self.touched.sort(&*shelf.fs, &st)?);
         Ok(())
     }
 
@@ -497,7 +453,7 @@ impl Worker {
         }
         let now = Instant::now();
         for p in done.unsettled {
-            self.touched.entry(p).or_insert((now, now));
+            self.touched.again(p);
         }
         if marks.all && !done.again.all {
             self.compare_took = took;

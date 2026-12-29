@@ -1,21 +1,23 @@
 //! One folder on a device that reaches the index through an API (docs/protocol.md §7.2).
 //!
-//! Transfers, timers and storage of the state come with the client in Phase 2. This is the loop itself.
+//! This is the loop itself, in four steps: pull, prepare, push and apply. Transfers, timers and the
+//! storage of the state are the business of the caller.
 
 use crate::{
     Issue, Result,
     apply::{self, Outcome, Source},
-    fs::{Fs, STAGING, join},
+    fs::{Fs, STAGING, Stat, join},
     plan::plan,
     record::{fix, record},
-    scan::{Diff, Marks, Options, scan},
-    state::{MemState, Remote, State},
+    scan::{Diff, Marks, Options, Seen, scan},
+    state::{Base, MemState, Remote, State},
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use trove_core::{
     hash::{Content, Hash},
     id::EntryId,
-    proto::{Batch, BatchResponse, ChangePage, Op},
+    proto::{Batch, BatchResponse, Change, ChangePage, Kind, Op},
 };
 
 /// The server, as far as the loop is concerned. `None` means no answer arrived.
@@ -24,186 +26,442 @@ pub trait Api {
     fn submit(&mut self, batch: &Batch) -> Option<BatchResponse>;
 }
 
-/// A batch that was sent, and what it was made from.
-#[derive(Clone)]
-struct Outbox {
-    batch: Batch,
-    diff: Diff,
-}
-
-/// What survives a restart. In Phase 2 this lives in SQLite.
-#[derive(Clone)]
-pub struct Saved {
-    pub st: MemState,
+/// How far a folder has come.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Position {
     pub cursor: String,
+    /// `remote` has to reach this before anything is applied.
     pub need: i64,
     pub batch: u64,
+}
+
+impl Default for Position {
+    fn default() -> Position {
+        Position { cursor: "0".into(), need: 0, batch: 0 }
+    }
+}
+
+/// A batch that was sent, and what is needed to understand the answer.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Outbox {
+    pub batch: Batch,
+    pub seen: HashMap<EntryId, Seen>,
+    pub gone: Vec<EntryId>,
+}
+
+/// What survives a restart. Everything between two calls of [`Client`] has to be saved as one.
+pub trait Store: State {
+    fn position(&self) -> Result<Position>;
+    fn set_position(&mut self, p: &Position) -> Result<()>;
+    fn outbox(&self) -> Result<Option<Outbox>>;
+    fn set_outbox(&mut self, o: Option<&Outbox>) -> Result<()>;
+    /// Entries whose disk state may differ from `remote`.
+    fn pending(&self) -> Result<Vec<EntryId>>;
+    fn add_pending(&mut self, id: &str) -> Result<()>;
+    fn del_pending(&mut self, id: &str) -> Result<()>;
+    fn put_change(&mut self, c: Change) -> Result<()>;
+    /// Whether `remote` has this content anywhere.
+    fn on_server(&self, hash: &Hash) -> Result<bool>;
+    /// Whether the server may have lost the content that this entry has here.
+    fn precious(&self, id: &str) -> Result<bool>;
+}
+
+/// Everything in memory, for tests.
+#[derive(Clone, Default)]
+pub struct Saved {
+    pub st: MemState,
+    pub position: Position,
     pub pending: BTreeSet<EntryId>,
     outbox: Option<Outbox>,
 }
 
-pub struct Client<F: Fs> {
-    pub fs: F,
-    pub saved: Saved,
-    pub issues: Vec<Issue>,
+impl State for Saved {
+    fn base(&self, id: &str) -> Result<Option<Base>> {
+        self.st.base(id)
+    }
+    fn base_children(&self, parent: Option<&str>) -> Result<Vec<Base>> {
+        self.st.base_children(parent)
+    }
+    fn base_child(&self, parent: Option<&str>, name_key: &str) -> Result<Option<Base>> {
+        self.st.base_child(parent, name_key)
+    }
+    fn base_child_count(&self, parent: Option<&str>) -> Result<usize> {
+        self.st.base_child_count(parent)
+    }
+    fn base_by_file_id(&self, file_id: &[u8]) -> Result<Vec<Base>> {
+        self.st.base_by_file_id(file_id)
+    }
+    fn remote(&self, id: &str) -> Result<Option<Remote>> {
+        self.st.remote(id)
+    }
+    fn put_base(&mut self, b: Base) -> Result<()> {
+        self.st.put_base(b)
+    }
+    fn del_base(&mut self, id: &str) -> Result<()> {
+        self.st.del_base(id)
+    }
 }
 
-fn seq(cursor: &str) -> i64 {
+impl Store for Saved {
+    fn position(&self) -> Result<Position> {
+        Ok(self.position.clone())
+    }
+    fn set_position(&mut self, p: &Position) -> Result<()> {
+        self.position = p.clone();
+        Ok(())
+    }
+    fn outbox(&self) -> Result<Option<Outbox>> {
+        Ok(self.outbox.clone())
+    }
+    fn set_outbox(&mut self, o: Option<&Outbox>) -> Result<()> {
+        self.outbox = o.cloned();
+        Ok(())
+    }
+    fn pending(&self) -> Result<Vec<EntryId>> {
+        Ok(self.pending.iter().cloned().collect())
+    }
+    fn add_pending(&mut self, id: &str) -> Result<()> {
+        self.pending.insert(id.into());
+        Ok(())
+    }
+    fn del_pending(&mut self, id: &str) -> Result<()> {
+        self.pending.remove(id);
+        Ok(())
+    }
+    fn put_change(&mut self, c: Change) -> Result<()> {
+        self.st.remote.insert(c.entry_id.clone(), remote_of(c));
+        Ok(())
+    }
+    fn on_server(&self, hash: &Hash) -> Result<bool> {
+        Ok(self.st.remote.values().any(|r| r.content == Some(*hash)))
+    }
+    fn precious(&self, _: &str) -> Result<bool> {
+        Ok(false)
+    }
+}
+
+pub fn remote_of(c: Change) -> Remote {
+    Remote {
+        id: c.entry_id,
+        parent: c.parent_id,
+        name: c.name,
+        kind: c.kind,
+        content: c.content_hash,
+        mtime: c.mtime.unwrap_or(0),
+        deleted: c.deleted,
+    }
+}
+
+/// What a look at the disk left to do.
+#[derive(Default)]
+pub struct Found {
+    pub issues: Vec<Issue>,
+    /// To look at again soon.
+    pub again: Marks,
+    /// Files that are still being written.
+    pub unsettled: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct Applied {
+    /// How many entries were brought up to date.
+    pub done: usize,
+    /// Directories where the disk is not as expected.
+    pub look: Marks,
+    /// Contents that are not here yet.
+    pub wanted: Vec<(EntryId, Hash)>,
+    pub failed: Vec<(EntryId, Issue)>,
+    /// What happened to which files, for people to read.
+    pub news: Vec<(&'static str, String)>,
+}
+
+pub struct Client<F: Fs, S: Store = Saved> {
+    pub fs: F,
+    pub saved: S,
+}
+
+pub fn seq(cursor: &str) -> i64 {
     cursor.split('-').next().and_then(|s| s.parse().ok()).unwrap_or(0)
 }
 
-impl<F: Fs> Client<F> {
-    pub fn new(fs: F) -> Client<F> {
-        let saved = Saved {
-            st: MemState::default(),
-            cursor: "0".into(),
-            need: 0,
-            batch: 0,
-            pending: BTreeSet::new(),
-            outbox: None,
-        };
-        Client { fs, saved, issues: vec![] }
+/// Where replaced files go that the server may not have.
+pub const KEPT: &str = ".trove/kept";
+
+impl<F: Fs, S: Store> Client<F, S> {
+    pub fn new(fs: F, saved: S) -> Client<F, S> {
+        Client { fs, saved }
     }
 
-    pub fn idle(&self) -> bool {
-        self.saved.outbox.is_none() && self.saved.pending.is_empty()
+    pub fn idle(&self) -> Result<bool> {
+        Ok(self.saved.outbox()?.is_none() && self.saved.pending()?.is_empty())
     }
 
-    /// After a crash.
+    /// Puts the disk in order after a start, clean or not.
     pub fn restart(&mut self) -> Result<()> {
-        let st = &self.saved.st;
-        let fs = &self.fs;
+        let (st, fs) = (&self.saved, &self.fs);
         let forget = apply::recover(fs, st, |id, path, hash| {
             // The server has every content that `remote` or `base` ever named.
-            let known = st.remote.values().any(|r| r.content == Some(*hash))
-                || st.base(id)?.is_some_and(|b| b.content == Some(*hash));
+            let known = st.on_server(hash)? || st.base(id)?.is_some_and(|b| b.content == Some(*hash));
             if known {
                 fs.remove(path)?;
             }
             Ok(known)
         })?;
         for id in forget {
-            self.saved.st.del_base(&id)?;
-            self.saved.pending.insert(id);
+            self.saved.del_base(&id)?;
+            self.saved.add_pending(&id)?;
         }
         Ok(())
     }
 
-    pub fn pull(&mut self, api: &mut impl Api, pages: usize) -> bool {
+    /// Reads news from the server. Returns whether it got to the end.
+    pub fn pull(&mut self, api: &mut impl Api, pages: usize) -> Result<bool> {
+        let mut at = self.saved.position()?;
         for _ in 0..pages {
-            let Some(page) = api.list_changes(&self.saved.cursor) else { return false };
+            let Some(page) = api.list_changes(&at.cursor) else { return Ok(false) };
             for c in page.changes {
-                self.saved.pending.insert(c.entry_id.clone());
-                let r = Remote {
-                    id: c.entry_id.clone(),
-                    parent: c.parent_id,
-                    name: c.name,
-                    kind: c.kind,
-                    content: c.content_hash,
-                    mtime: c.mtime.unwrap_or(0),
-                    deleted: c.deleted,
-                };
-                self.saved.st.remote.insert(c.entry_id, r);
+                self.saved.add_pending(&c.entry_id)?;
+                self.saved.put_change(c)?;
             }
-            self.saved.cursor = page.cursor;
+            at.cursor = page.cursor;
+            self.saved.set_position(&at)?;
             if !page.has_more {
-                return true;
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 
-    /// Scans, plans a batch and saves it, unless one is still waiting for its answer. `upload` says
-    /// whether the server has the content of a file by now.
+    /// Scans, plans a batch and saves it, unless one is still waiting for its answer. `stuck` holds back
+    /// items that failed before, by path. `upload` says whether the server has the content of a file by now.
     pub fn prepare(
         &mut self,
-        now_ms: i64,
-        mut stuck: impl FnMut(&Op) -> bool,
+        marks: &Marks,
+        opt: &Options,
+        most: usize,
+        mut stuck: impl FnMut(&Op, &str) -> bool,
         mut upload: impl FnMut(&F, &Content, &str) -> bool,
-    ) -> Result<()> {
-        if self.saved.outbox.is_some() {
-            return Ok(());
+    ) -> Result<Found> {
+        if self.saved.outbox()?.is_some() {
+            return Ok(Found { again: marks.clone(), ..Found::default() });
         }
-        let opt = Options { settle_ms: 0, ..Options::new(now_ms) };
-        let diff = scan(&self.fs, &self.saved.st, &Marks::everything(), &opt)?;
-        self.issues = diff.issues.clone();
+        let mut diff = scan(&self.fs, &self.saved, marks, opt)?;
         for b in &diff.restat {
             // Restats of moved files keep the old place until the move is recorded.
-            self.saved.st.put_base(b.clone())?;
+            self.saved.put_base(b.clone())?;
+        }
+        let mut found = Found {
+            issues: std::mem::take(&mut diff.issues),
+            again: std::mem::take(&mut diff.retry),
+            unsettled: std::mem::take(&mut diff.unsettled),
+        };
+        if diff.is_clean() {
+            return Ok(found);
         }
         let mut ready: HashMap<Hash, bool> = HashMap::new();
-        let mut ops = plan(&self.saved.st, &diff, |op| {
-            if stuck(op) {
+        let mut ops = plan(&self.saved, &diff, |op| {
+            let path = diff.seen.get(op.entry_id()).map_or("", |s| &s.path);
+            if stuck(op, path) {
                 return true;
             }
             let Some(d) = op.data() else { return false };
-            let path = &diff.seen[op.entry_id()].path;
             let c = Content { hash: d.content_hash, size: d.size, blocks: d.blocks.clone() };
             !*ready.entry(d.content_hash).or_insert_with(|| upload(&self.fs, &c, path))
         })?;
-        ops.truncate(1000);
-        if !ops.is_empty() {
-            self.saved.batch += 1;
-            self.saved.outbox = Some(Outbox { batch: Batch { batch: self.saved.batch, ops }, diff });
+        if ops.len() > most {
+            ops.truncate(most);
+            found.again.merge(marks.clone());
         }
-        Ok(())
+        if !ops.is_empty() {
+            let mut at = self.saved.position()?;
+            // Rises even if the saved state is an old one that was brought back.
+            at.batch = (at.batch + 1).max(opt.now_ms.max(0) as u64);
+            self.saved.set_position(&at)?;
+            let about: BTreeSet<&EntryId> =
+                ops.iter().map(Op::entry_id).chain(diff.moved.iter().map(|m| &m.id)).collect();
+            let seen = about.into_iter().filter_map(|id| Some((id.clone(), diff.seen.get(id)?.clone())));
+            let seen = seen.collect();
+            self.saved.set_outbox(Some(&Outbox {
+                batch: Batch { batch: at.batch, ops },
+                seen,
+                gone: diff.gone,
+            }))?;
+        }
+        Ok(found)
     }
 
-    pub fn outgoing(&self) -> Option<&Batch> {
-        self.saved.outbox.as_ref().map(|o| &o.batch)
+    pub fn outgoing(&self) -> Result<Option<Batch>> {
+        Ok(self.saved.outbox()?.map(|o| o.batch))
     }
 
-    pub fn push(&mut self, api: &mut impl Api) -> Result<()> {
-        let Some(o) = &self.saved.outbox else { return Ok(()) };
-        let Some(answer) = api.submit(&o.batch) else { return Ok(()) };
-        let o = self.saved.outbox.take().expect("checked above");
-        let st = &mut self.saved.st;
-        let rec = record(st, &o.diff, &o.batch.ops, &answer.results, &mut HashMap::new())?;
-        self.saved.pending.extend(rec.touched);
-        self.saved.need = self.saved.need.max(seq(&answer.cursor));
+    /// Forgets a batch that the server did not and will not commit. What was in it is found again.
+    pub fn discard(&mut self) -> Result<()> {
+        self.saved.set_outbox(None)
+    }
+
+    /// Sends the batch, if there is one. Returns whether an answer arrived, with items that were refused
+    /// and contents that the server turned out not to have.
+    pub fn push(&mut self, api: &mut impl Api) -> Result<Option<(Vec<Issue>, Vec<Hash>)>> {
+        let Some(o) = self.saved.outbox()? else { return Ok(None) };
+        let Some(answer) = api.submit(&o.batch) else { return Ok(None) };
+        self.saved.set_outbox(None)?;
+        let diff = Diff { seen: o.seen, gone: o.gone, ..Diff::default() };
+        let st = &mut self.saved;
+        let rec = record(st, &diff, &o.batch.ops, &answer.results, &mut HashMap::new())?;
+        for id in &rec.touched {
+            st.add_pending(id)?;
+        }
+        let mut at = st.position()?;
+        at.need = at.need.max(seq(&answer.cursor));
+        st.set_position(&at)?;
         let fs = &self.fs;
         // The server has the content, so the duplicate can go.
-        for id in fix(fs, st, &o.diff, rec.fixes, |path, _| Ok(fs.remove(path)?))? {
+        for id in fix(fs, st, &diff, rec.fixes, |path, _| Ok(fs.remove(path)?))? {
             st.del_base(&id)?;
-            self.saved.pending.insert(id);
+            st.add_pending(&id)?;
         }
-        Ok(())
+        Ok(Some((rec.issues.into_iter().map(|(_, i)| i).collect(), rec.missing)))
     }
 
-    /// Applies what is ready. `fetch` puts a content into staging and says whether it could.
-    pub fn apply(&mut self, mut fetch: impl FnMut(&F, &Hash, &str) -> bool) -> Result<()> {
-        if self.saved.outbox.is_some() || seq(&self.saved.cursor) < self.saved.need {
-            return Ok(());
+    /// Applies what is ready. `skip` leaves out entries that cannot be done yet. `fetch` puts a content
+    /// into staging and says whether it could.
+    pub fn apply(
+        &mut self,
+        now_ms: i64,
+        mut skip: impl FnMut(&str) -> bool,
+        mut fetch: impl FnMut(&F, &Hash, &str) -> bool,
+    ) -> Result<Applied> {
+        let at = self.saved.position()?;
+        if self.saved.outbox()?.is_some() || seq(&at.cursor) < at.need {
+            return Ok(Applied::default());
         }
-        let fs = &self.fs;
-        let sel = apply::select(fs, &self.saved.st, self.saved.pending.iter().cloned(), |hash| {
+        let (fs, st) = (&self.fs, &mut self.saved);
+        let mut pending = st.pending()?;
+        pending.retain(|id| !skip(id));
+        let sel = apply::select(fs, st, pending, |hash| {
             let part = join(STAGING, &format!("{hash}.part"));
             Ok(fetch(fs, hash, &part).then_some(Source::Take(part)))
         })?;
         for id in &sel.settled {
-            self.saved.pending.remove(id);
+            st.del_pending(id)?;
         }
         for id in &sel.forget {
-            self.saved.st.del_base(id)?;
+            st.del_base(id)?;
+        }
+        let mut out = Applied {
+            done: sel.settled.len() + sel.forget.len(),
+            look: sel.look,
+            wanted: sel.wanted,
+            failed: vec![],
+            news: vec![],
+        };
+        for (id, path) in sel.unstorable {
+            let why = "This computer cannot store a file with this name";
+            out.failed.push((id, Issue::new("name_unsupported", &path, why)));
         }
         for Outcome { action, result, retired, strayed } in apply::execute(fs, sel.actions) {
+            let precious = retired.is_some() && st.precious(&action.id)?;
             match result {
-                Ok(Some(b)) => self.saved.st.put_base(b)?,
-                Ok(None) => self.saved.st.del_base(&action.id)?,
+                Ok(b) => {
+                    match b {
+                        Some(b) => st.put_base(b)?,
+                        None => st.del_base(&action.id)?,
+                    }
+                    out.done += 1;
+                    if action.kind == Kind::File {
+                        let what = match (&action.from, &action.to) {
+                            (None, Some(t)) => Some(("arrived", &t.path)),
+                            (Some(_), Some(t)) if action.source.is_some() => Some(("updated", &t.path)),
+                            (Some(_), Some(t)) => Some(("moved", &t.path)),
+                            (Some(f), None) => Some(("removed", &f.path)),
+                            (None, None) => None,
+                        };
+                        out.news.extend(what.map(|(w, p)| (w, p.clone())));
+                    }
+                }
                 Err(i) => {
+                    if let Some(f) = &action.from {
+                        out.look.dirs.insert(f.base.parent.clone());
+                    }
                     if retired.is_some() {
                         // It got as far as replacing the file, so a scan has to find what is there now.
-                        self.saved.st.del_base(&action.id)?;
+                        st.del_base(&action.id)?;
                     } else if let Some(b) = strayed {
-                        self.saved.st.put_base(b)?;
+                        st.put_base(b)?;
                     }
-                    self.issues.push(i);
+                    out.failed.push((action.id.clone(), i));
                 }
             }
             if let Some(r) = retired {
-                fs.remove(&r.path)?;
+                let name = action.from.as_ref().map_or("file", |f| &f.base.name);
+                // The file may have become impossible to delete. It is in staging, and goes at the next start.
+                let kept = precious && {
+                    let _ = fs.mkdir(KEPT);
+                    fs.rename(&r.path, &format!("{KEPT}/{now_ms}-{}-{name}", action.id)).is_ok()
+                };
+                if !kept {
+                    let _ = fs.remove(&r.path);
+                }
             }
+        }
+        Ok(out)
+    }
+
+    /// For someone who may only read: puts back what was changed here, and keeps the change beside it
+    /// under another name (docs/protocol.md §7.5). Files that were added are left alone.
+    pub fn revert(&mut self, marks: &Marks, opt: &Options) -> Result<Found> {
+        let mut diff = scan(&self.fs, &self.saved, marks, opt)?;
+        for b in &diff.restat {
+            self.saved.put_base(b.clone())?;
+        }
+        let mut found = Found {
+            issues: std::mem::take(&mut diff.issues),
+            again: std::mem::take(&mut diff.retry),
+            unsettled: std::mem::take(&mut diff.unsettled),
+        };
+        let why = "You can read this folder but not change it, so this stays on this computer only";
+        for n in &diff.new {
+            if n.kind == Kind::File {
+                found.issues.push(Issue::new("read_only", &diff.seen[&n.id].path, why));
+            }
+        }
+        for m in &diff.modified {
+            // Under a new name it is a file that was added here.
+            let path = &diff.seen[&m.id].path;
+            let (dir, name) = crate::fs::split(path);
+            let taken: BTreeSet<String> =
+                self.fs.names(dir)?.iter().map(|n| trove_core::name::key(n)).collect();
+            let free = trove_core::name::free_conflict(name, false, |c| {
+                Ok::<_, crate::Error>(taken.contains(&trove_core::name::key(c)))
+            })?;
+            match self.fs.rename(path, &join(dir, &free)) {
+                Ok(()) => {
+                    self.forget(&m.id)?;
+                    found.issues.push(Issue::new("read_only", &join(dir, &free), why));
+                }
+                Err(e) => found.issues.push(Issue::from_io(path, &e)),
+            }
+        }
+        // Where they went, they count as added.
+        for id in diff.moved.iter().map(|m| &m.id).chain(&diff.gone) {
+            self.forget(id)?;
+        }
+        Ok(found)
+    }
+
+    fn forget(&mut self, id: &str) -> Result<()> {
+        // What is in a directory goes with it, or `base` would have it at no place that exists.
+        let mut todo = vec![id.to_string()];
+        while let Some(id) = todo.pop() {
+            todo.extend(self.saved.base_children(Some(&id))?.into_iter().map(|b| b.id));
+            self.saved.del_base(&id)?;
+            self.saved.add_pending(&id)?;
         }
         Ok(())
     }
+}
+
+/// Whether a file is as it was.
+pub fn untouched<F: Fs>(fs: &F, path: &str, stat: &Stat) -> bool {
+    matches!(fs.stat(path), Ok(Some(m)) if m.stat.same_times(stat))
 }
