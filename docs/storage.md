@@ -109,3 +109,15 @@ Measured in Phase 1 on an ordinary home server from the last ten years. How Trov
 | 100,000 files of 20 KiB to a hard disk | Under 10 minutes |
 | Opening a directory of 10,000 files in the browser | Under 1 second |
 | Hourly comparison of a library of one million files | Under 5 minutes, without slowing transfers |
+
+Measured on 2026-12-29 on a rented 4-core virtual machine, with the client on the same machine, so without a network and with a fast disk:
+
+| Case | 4 cores | 1 core, 512 MB |
+|---|---|---|
+| One large file, up and down | 714 and 1,035 MB/s | 542 and 781 MB/s |
+| 100,000 files of 20 KiB | | 39 seconds |
+| Directory of 10,000 files in Chromium | First rows after 0.13 s, all after 1 s | |
+| Comparing 400,000 files | 10 seconds | 19 seconds |
+| Most memory used, with 400,000 files | 243 MB | 141 MB |
+
+Not measured yet: hard disks, 10 gigabit networks, machines with many cores, and a million files.

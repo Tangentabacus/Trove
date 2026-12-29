@@ -982,7 +982,7 @@ pub fn open_link(call: Call, body: Body) -> Later<Response> {
         let now = call.now;
         let (f, e, path, content) = blocking(move || {
             let key = l.actor.key_id.clone().unwrap_or_default();
-            app.db.read(|c| {
+            let (f, e, path, hash) = app.db.read(|c| {
                 // The one who made it must still be allowed to read.
                 if !auth::alive(c, &l.device_id, now)? || !auth::roles(c, &key)?.contains_key(&l.folder) {
                     return Err(gone());
@@ -997,8 +997,10 @@ pub fn open_link(call: Call, body: Body) -> Later<Response> {
                     return Ok((f, e, path, None));
                 }
                 let h = chosen(c, &e, l.version.as_deref()).map_err(|_| gone())?;
-                Ok((f, e, path, Some((h, open(&app, &l.folder, &h)?))))
-            })
+                Ok((f, e, path, Some(h)))
+            })?;
+            let content = hash.map(|h| Ok::<_, ApiError>((h, open(&app, &l.folder, &h)?))).transpose()?;
+            Ok((f, e, path, content))
         })
         .await?;
         let Some((h, ready)) = content else {

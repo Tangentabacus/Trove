@@ -6,6 +6,7 @@ use crate::{
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, functions::FunctionFlags, params};
 use std::{
+    cell::Cell,
     collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
@@ -87,6 +88,37 @@ pub fn create(c: &Connection, now: i64) -> Result<()> {
     Ok(())
 }
 
+/// A connection for reading, until it is dropped.
+pub struct Reader<'a> {
+    c: MutexGuard<'a, Connection>,
+    _once: Once,
+}
+impl std::ops::Deref for Reader<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.c
+    }
+}
+
+thread_local!(static HOLDS: Cell<bool> = const { Cell::new(false) });
+
+/// A thread that holds one connection must not wait for another. Enough of them at the same time would wait
+/// for each other for ever. That is rare enough to pass every test, so tests look for the cause instead.
+struct Once;
+impl Once {
+    fn new() -> Once {
+        if cfg!(debug_assertions) {
+            assert!(!HOLDS.replace(true), "this thread already holds a database connection");
+        }
+        Once
+    }
+}
+impl Drop for Once {
+    fn drop(&mut self) {
+        HOLDS.set(false);
+    }
+}
+
 impl Db {
     pub fn open(path: &Path, readers: usize) -> Result<Db> {
         let w = Connection::open(path)?;
@@ -136,15 +168,15 @@ impl Db {
     }
 
     /// Any free reader. None of them ever sees half a transaction.
-    pub fn reader(&self) -> MutexGuard<'_, Connection> {
-        for r in &self.readers {
-            if let Ok(c) = r.try_lock() {
-                return c;
-            }
-        }
-        let n = self.readers.len();
-        let m = if n == 0 { &self.writer } else { &self.readers[now_ms() as usize % n] };
-        m.lock().unwrap_or_else(|e| e.into_inner())
+    pub fn reader(&self) -> Reader<'_> {
+        let once = Once::new();
+        let free = self.readers.iter().find_map(|r| r.try_lock().ok());
+        let c = free.unwrap_or_else(|| {
+            let n = self.readers.len();
+            let m = if n == 0 { &self.writer } else { &self.readers[now_ms() as usize % n] };
+            m.lock().unwrap_or_else(|e| e.into_inner())
+        });
+        Reader { c, _once: once }
     }
 
     pub fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -162,6 +194,7 @@ impl Db {
         who: Actor,
         f: impl FnOnce(&mut Tx) -> Result<T>,
     ) -> Result<(T, Effects)> {
+        let _once = Once::new();
         let mut c = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         // Rolls back when dropped, also if `f` panics.
         let t = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -174,6 +207,7 @@ impl Db {
 
     /// Outside a transaction, for `VACUUM INTO`.
     pub fn raw<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let _once = Once::new();
         f(&self.writer.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }

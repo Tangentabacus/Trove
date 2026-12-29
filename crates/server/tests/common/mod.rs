@@ -266,7 +266,10 @@ impl Client {
 
 pub async fn send(conn: &mut Conn, r: Request<Full<Bytes>>) -> Answer {
     conn.ready().await.unwrap();
-    let r = conn.send_request(r).await.unwrap();
+    // When the body fails at once, that can arrive before the head does.
+    let Ok(r) = conn.send_request(r).await else {
+        return Answer { status: 0, headers: Default::default(), body: Bytes::new() };
+    };
     let (head, body) = r.into_parts();
     let body = body.collect().await.map(|b| b.to_bytes()).unwrap_or_default();
     Answer { status: head.status.as_u16(), headers: head.headers, body }

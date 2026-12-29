@@ -31,7 +31,7 @@ impl Machine {
 
     /// Bytes of file data held in memory for uploads at any one time.
     pub fn transfer_bytes(&self) -> usize {
-        (self.memory / 8).clamp(40 << 20, 2 << 30).min(usize::MAX as u64 / 4) as usize
+        (self.memory / 8).clamp(40 << 20, 2 << 30).min(usize::MAX as u64 / 16) as usize
     }
     /// Blocks read ahead of each download.
     pub fn read_ahead(&self) -> usize {

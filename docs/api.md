@@ -143,8 +143,8 @@ For people, scripts and agents:
 
 - `list_entries` lists one directory, given by `parent_id` or `path`; the default is the top level. `recursive=true` includes everything below, `deleted=true` lists the trash, where a deleted directory appears once, and `q` matches names.
 - `download_file` accepts `Range` and `version_id`.
-- `create_content_link` returns an address that works without a header for 1 hour, for this one entry, so that a browser can open, play or save it. For a directory it gives a zip. It takes `version_id` and `inline`. It stops working if the device that made it is revoked. This is not a sharing feature.
-- `open_link` serves inline only the safe types in [platforms.md §3](platforms.md#3-browser), sandboxed; anything else is a download.
+- `create_content_link` returns an address that works without a header for 1 hour, for this one entry, so that a browser can open, play or save it. For a directory it gives a zip. It takes `version_id` and `inline`. `url` uses the server's own address, and `path` is the same without it, for a page that came from the server. It stops working if the device that made it is revoked. This is not a sharing feature.
+- `open_link` serves inline only the safe types in [platforms.md §3](platforms.md#3-browser), sandboxed; anything else is a download. PDFs are the exception to the sandbox, because browsers do not show them in one; scripts are still blocked.
 - `create_directory` takes `path`, and creates missing parents. If the directory is there already, it is returned.
 - `upload_file` takes the raw bytes as the body and the location as `?path=`, creating missing directories. To replace a file, pass its current hash as `base_content`. Without it, or if the file has changed since, the rules for `create` in [protocol.md §6.3](protocol.md#63-commit-rules) apply with the current time as `mtime`, so the old content is kept as a conflict copy.
 - `move_entry` takes `parent_id`, `name` or both. If the name is taken, it answers `name_taken`.
