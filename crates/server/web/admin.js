@@ -74,7 +74,7 @@ export async function connect(main, me, name) {
   if (!name) {
     const box = h('div');
     add(main, h('div.card', h('h2', 'Another computer'),
-      h('ol', h('li', 'On that computer, ', getApp('install Trove for Windows'), ' and open it.'), h('li', 'Enter the address of this server: ', h('b.mono', location.host)), h('li', 'Sign in with your key in the browser that opens, and press the button there.')),
+      h('ol', h('li', 'On that computer, ', getApp('install Trove for Windows'), ' and open it.'), h('li', 'Enter the address of this server: ', h('b.mono', location.port ? location.host : location.origin)), h('li', 'Sign in with your key in the browser that opens, and press the button there.')),
       h('p', 'Is your key not at hand there? Make a link here and paste it into Trove instead.'), box,
       button('Make a link', async e => {
         const at = e.currentTarget, v = await link();

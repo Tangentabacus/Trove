@@ -111,6 +111,7 @@ const asked = {
   get now() { try { return JSON.parse(localStorage.getItem('trove-request')); } catch { return null; } },
   set now(v) { v ? localStorage.setItem('trove-request', JSON.stringify(v)) : localStorage.removeItem('trove-request'); },
 };
+const alone = f => navigator.locks ? navigator.locks.request('trove-request', f) : f();
 function lost(root, finished) {
   const back = () => signIn(root, finished, true);
   const show = (...parts) => root.replaceChildren(h('div.center', h('div.panel', h('img.logo', { src: '/icon.svg', alt: '' }), parts)));
@@ -143,8 +144,18 @@ function lost(root, finished) {
     const page = root.firstChild;
     while (page.isConnected) {
       try {
-        const v = await api('POST', 'key-requests/claim', { token: r.token }, { token: '', tries: 1 });
-        if (v.state === 'approved') { asked.now = null; return got(v); }
+        // Collecting twice would end the first new key, so only one tab at a time may ask, and only once.
+        const v = await alone(async () => {
+          if (asked.now?.token !== r.token) return null;
+          const v = await api('POST', 'key-requests/claim', { token: r.token }, { token: '', tries: 1 });
+          if (v.state === 'approved') asked.now = null;
+          return v;
+        });
+        if (!v) {
+          if (page.isConnected) show(h('h1', 'This goes on in another tab'), h('p', 'The request was answered or ended in another tab of this browser. If your new key is there, save it there.'), h('div.actions', button('Back to signing in', back)));
+          return;
+        }
+        if (v.state === 'approved') return got(v);
       } catch (e) {
         if (e.code === 'unauthorized') {
           asked.now = null;
