@@ -41,6 +41,7 @@ jobs:
         with:
           platforms: linux/amd64,linux/arm64
           push: true
+          provenance: false  # it would store GitHub's event data, with personal details, in the public image
           tags: |
             ghcr.io/tangentabacus/trove:latest
             ghcr.io/tangentabacus/trove:${{ github.ref_name }}
