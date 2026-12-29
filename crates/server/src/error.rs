@@ -10,6 +10,7 @@ macro_rules! codes {
         impl Code {
             pub fn as_str(self) -> &'static str { match self { $(Code::$name => $code),* } }
             pub fn status(self) -> u16 { match self { $(Code::$name => $status),* } }
+            pub fn from_str(s: &str) -> Code { $(if s == $code { return Code::$name; })* Code::Internal }
             pub fn meaning(self) -> &'static str { match self { $(Code::$name => $meaning),* } }
         }
     };

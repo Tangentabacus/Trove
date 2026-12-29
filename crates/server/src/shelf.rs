@@ -448,9 +448,15 @@ impl<F: Fs> Shelf<F> {
             let st = LibState { c, folder: fid };
             let mut v = Vec::new();
             for (id, entry, hash) in unplaced(c, fid)? {
+                let live = index::entry(c, &entry)?.filter(|e| e.deleted_at.is_none());
+                if live.is_some_and(|e| e.content == Some(hash)) {
+                    // It is the current content again.
+                    v.push((id, None));
+                    continue;
+                }
                 let waiting = st.base(&entry)?.is_some_and(|b| b.content == Some(hash));
                 if !waiting {
-                    v.push((id, hash));
+                    v.push((id, Some(hash)));
                 }
             }
             Ok(v)
@@ -460,6 +466,10 @@ impl<F: Fs> Shelf<F> {
         }
         db.write_at(now, Actor::none(), |tx| {
             for (id, hash) in &todo {
+                let Some(hash) = hash else {
+                    tx.c.execute("DELETE FROM version WHERE version_id=?1", [id])?;
+                    continue;
+                };
                 let to = version_path(id);
                 match source(&self.fs, tx.c, fid, hash)? {
                     Some(Source::Take(p)) => {

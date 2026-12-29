@@ -115,6 +115,7 @@ pub fn select<F: Fs, S: State>(
 
     let mut names: HashMap<EntryId, HashMap<String, String>> = HashMap::new();
     let mut top_names: Option<HashMap<String, String>> = None;
+    let mut checked = HashSet::new();
     loop {
         let mut bad = Vec::new();
         for (id, (r, from, _)) in &cand {
@@ -126,8 +127,17 @@ pub fn select<F: Fs, S: State>(
                         Some((r, ..)) => !r.deleted && r.parent.as_ref() == Some(id),
                         None => true,
                     };
-                    if st.base_children(Some(id))?.iter().any(stays) {
+                    let kids = st.base_children(Some(id))?;
+                    if kids.iter().any(stays) {
                         bad.push(id.clone());
+                    } else if !checked.contains(id) {
+                        // Something that does not sync keeps it alive too.
+                        let names = fs.names(&from.path).unwrap_or_default();
+                        if names.iter().any(|n| !name::ignored(n) && !kids.iter().any(|k| k.name == *n)) {
+                            sel.look.dirs.insert(Some(id.clone()));
+                            bad.push(id.clone());
+                        }
+                        checked.insert(id.clone());
                     }
                 }
                 continue;
@@ -486,9 +496,12 @@ fn back<F: Fs>(
     } else {
         None
     };
-    if n != from.base.name || parent != from.base.parent {
-        strayed.insert(from.base.id.clone(), Base { parent, name: n.into(), ..from.base.clone() });
-    }
+    // Its change time is new, though nothing else is. Without noting that, it would look edited.
+    let stat = match fs.stat(&at) {
+        Ok(Some(m)) if (m.stat.size, m.stat.mtime_ns) == (from.base.stat.size, from.base.stat.mtime_ns) => m.stat,
+        _ => from.base.stat.clone(),
+    };
+    strayed.insert(from.base.id.clone(), Base { parent, name: n.into(), stat, ..from.base.clone() });
     if from.base.kind == Kind::Dir {
         travels.0.insert(from.path, Some(at.clone()));
     }

@@ -92,3 +92,42 @@ pub const VERSIONS: &str = ".trove/versions";
 pub fn aside(id: &str) -> String {
     format!("{STAGING}/aside-{id}")
 }
+
+impl<T: Fs + Send> Fs for std::sync::Arc<T> {
+    fn stat(&self, path: &str) -> io::Result<Option<Meta>> {
+        (**self).stat(path)
+    }
+    fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
+        (**self).list(dir)
+    }
+    fn names(&self, dir: &str) -> io::Result<Vec<String>> {
+        (**self).names(dir)
+    }
+    fn read(&self, path: &str) -> io::Result<Content> {
+        (**self).read(path)
+    }
+    fn mkdir(&self, path: &str) -> io::Result<()> {
+        (**self).mkdir(path)
+    }
+    fn rmdir(&self, path: &str) -> io::Result<()> {
+        (**self).rmdir(path)
+    }
+    fn remove(&self, path: &str) -> io::Result<()> {
+        (**self).remove(path)
+    }
+    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        (**self).rename(from, to)
+    }
+    fn copy(&self, from: &str, to: &str) -> io::Result<()> {
+        (**self).copy(from, to)
+    }
+    fn prepare(&self, path: &str, mtime_ms: i64, dir: &str, like: Option<&str>) -> io::Result<()> {
+        (**self).prepare(path, mtime_ms, dir, like)
+    }
+    fn sync_dir(&self, dir: &str) -> io::Result<()> {
+        (**self).sync_dir(dir)
+    }
+    fn readers(&self) -> usize {
+        (**self).readers()
+    }
+}
