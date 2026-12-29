@@ -8,7 +8,6 @@ Each has a working default, already written into the spec. Silence means the def
 
 | # | Question | Default |
 |---|---|---|
-| Q1 | Should the server speak MCP directly? See [D15](#d15-mcp-endpoint). | Yes, as one thin route |
 | Q2 | Should rolling a key also cut off its devices? See [D11](#d11-rolling-keeps-devices). | No, but one flag does it |
 | Q3 | How long are deleted files and old versions kept? | 30 days, one setting for both |
 | Q4 | Must large libraries work on computers with small disks before Phase 3? See [D19](#d19-selective-sync-is-per-folder). | No; split the library into several folders until then |
@@ -62,7 +61,7 @@ A laptop paired with an admin key can sync files and cannot administer the serve
 ## AI integration
 
 ### D15. MCP endpoint
-**Adds** to the brief; pending Q1. The brief wants Hermes and Open WebUI to get tools "for free" from a manifest. In practice:
+**Adds** to the brief; approved by Travis on 2026-12-29. The brief wants Hermes and Open WebUI to get tools "for free" from a manifest. In practice:
 
 - Open WebUI imports an OpenAPI document directly, and [its docs](https://docs.openwebui.com/features/extensibility/mcp.md) prefer that route. Trove already serves one.
 - Hermes connects to outside tools over MCP ([config reference](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/reference/mcp-config-reference.md)). Its documentation describes no way to read a plain JSON manifest.

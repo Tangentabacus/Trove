@@ -114,7 +114,7 @@ Send `Authorization: Bearer <your key>` with each request. Start with get_self t
 
 ## 3. MCP
 
-Pending [Q1](decisions.md#open-questions). `POST /mcp` implements the Streamable HTTP transport with the least that works: stateless, JSON responses, no server-initiated messages.
+`POST /mcp` implements the Streamable HTTP transport with the least that works: stateless, JSON responses, no server-initiated messages.
 
 | Method | Does |
 |---|---|
