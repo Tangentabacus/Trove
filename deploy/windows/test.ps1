@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 New-Item -ItemType Directory -Force $Pictures | Out-Null
 $Pictures = (Resolve-Path $Pictures).Path
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $app = "$env:LOCALAPPDATA\Programs\Trove"
 $engine = "$app\trove-engine.exe"
 $at = 'https://localhost:18443'
@@ -47,28 +47,42 @@ $key = $made.secret
 if (-not $key) { throw "The server did not set itself up: $($made | ConvertTo-Json -Depth 5)" }
 wsl -u root -- sh -c "mkdir -p /root/trove/files/Files/Letters && echo from the server > '/root/trove/files/Files/Letters/Grüße.txt'"
 
+Get-Process wslsettings, msrdc -ErrorAction SilentlyContinue | Stop-Process -Force
+
 Say 'Installing with the wizard'
 $p = Start-Process $Setup -PassThru
-$root = [Windows.Automation.AutomationElement]::RootElement
-function Press($pattern) {
-    $button = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
-    foreach ($w in $root.FindAll('Children', [Windows.Automation.Condition]::TrueCondition)) {
-        if ($w.Current.Name -notlike 'Setup*Trove*') { continue }
-        foreach ($b in $w.FindAll('Descendants', $button)) {
-            if ($b.Current.Name -match $pattern -and $b.Current.IsEnabled) {
-                $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); return $true
-            }
-        }
+Add-Type @'
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class Win {
+    delegate bool Each(IntPtr w, IntPtr p);
+    [DllImport("user32")] static extern bool EnumWindows(Each f, IntPtr p);
+    [DllImport("user32")] static extern bool EnumChildWindows(IntPtr w, Each f, IntPtr p);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr w, StringBuilder s, int n);
+    [DllImport("user32")] static extern bool IsWindowVisible(IntPtr w);
+    [DllImport("user32")] static extern bool IsWindowEnabled(IntPtr w);
+    [DllImport("user32")] static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
+    static string Text(IntPtr w) { var s = new StringBuilder(300); GetWindowText(w, s, 300); return s.ToString(); }
+    // Clicks a button of a window, if both are there and it can be clicked.
+    public static bool Press(string window, string button) {
+        var done = false;
+        EnumWindows((w, _) => {
+            if (IsWindowVisible(w) && Text(w).StartsWith(window))
+                EnumChildWindows(w, (b, __) => {
+                    if (!done && Text(b).Replace("&", "") == button && IsWindowVisible(b) && IsWindowEnabled(b)) done = PostMessage(b, 0xF5, IntPtr.Zero, IntPtr.Zero);
+                    return !done;
+                }, IntPtr.Zero);
+            return !done;
+        }, IntPtr.Zero);
+        return done;
     }
-    $false
 }
+'@
 Start-Sleep 4
 Picture '1-wizard'
 $page = 2
-Write-Host "Windows: $(($root.FindAll('Children', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join ' | ')"
 for ($n = 0; $n -lt 90 -and -not $p.HasExited; $n++) {
-    if (Press '^(Next|Install)') { Start-Sleep 1; Picture "$page-wizard"; $page++ }
-    elseif (Press '^Finish') { break }
+    if ([Win]::Press('Setup - Trove', 'Next') -or [Win]::Press('Setup - Trove', 'Install')) { Start-Sleep 1; Picture "$page-wizard"; $page++ }
+    elseif ([Win]::Press('Setup - Trove', 'Finish')) { Picture "$page-wizard"; break }
     Start-Sleep 1
 }
 Until 'the wizard is done' 60 { $p.HasExited }
