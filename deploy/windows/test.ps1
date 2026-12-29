@@ -24,7 +24,7 @@ function Picture($name) {
 function Until($what, $seconds, [scriptblock] $true_) {
     $end = (Get-Date).AddSeconds($seconds)
     while (-not (& $true_)) {
-        if ((Get-Date) -gt $end) { Picture 'failed'; Status | ConvertTo-Json -Depth 9 | Write-Host; throw "Waited $seconds seconds until $what" }
+        if ((Get-Date) -gt $end) { Picture 'failed'; Status | ConvertTo-Json -Depth 9 | Write-Host; if ('Win' -as [type]) { [Win]::Seen() | Write-Host }; throw "Waited $seconds seconds until $what" }
         Start-Sleep -Milliseconds 300
     }
     Say $what
@@ -69,6 +69,19 @@ public static class Win {
     [DllImport("user32")] static extern bool IsWindowEnabled(IntPtr w);
     [DllImport("user32")] static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
     static string Text(IntPtr w) { var s = new StringBuilder(300); GetWindowText(w, s, 300); return s.ToString(); }
+    [DllImport("shell32")] static extern int SHQueryUserNotificationState(out int s);
+    // What is on the screen, to find out why something was not.
+    public static string Seen() {
+        int state; SHQueryUserNotificationState(out state);
+        var s = new StringBuilder("Notification state " + state + "\n");
+        EnumWindows((w, _) => {
+            if (!IsWindowVisible(w) || Text(w) == "") return true;
+            s.AppendLine("window: " + Text(w));
+            if (Text(w).StartsWith("Trove")) EnumChildWindows(w, (b, __) => { s.AppendLine("  part: " + Text(b)); return true; }, IntPtr.Zero);
+            return true;
+        }, IntPtr.Zero);
+        return s.ToString();
+    }
     // Clicks a button of a window, if both are there and it can be clicked.
     public static bool Press(string window, string button) {
         var done = false;
