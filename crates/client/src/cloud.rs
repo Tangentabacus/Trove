@@ -87,6 +87,7 @@ mod windows_side {
         },
         Storage::{CloudFilters as cf, FileSystem as win},
         System::Threading::{GetCurrentProcess, OpenProcessToken},
+        UI::Shell::{SHCNE_UPDATEDIR, SHCNE_UPDATEITEM, SHCNF_FLUSH, SHCNF_PATHW, SHChangeNotify},
     };
 
     /// Tells Trove's folders from those of other programs.
@@ -237,6 +238,7 @@ mod windows_side {
             }
         }
         in_sync(dir);
+        tell_explorer(dir);
         let desk: &'static Desk = Box::leak(Box::new(Desk(Mutex::new(Some(source)))));
         let calls = [
             cf::CF_CALLBACK_REGISTRATION {
@@ -251,6 +253,15 @@ mod windows_side {
         let ctx = std::ptr::from_ref(desk).cast();
         hr(unsafe { cf::CfConnectSyncRoot(p.as_ptr(), calls.as_ptr(), ctx, flags, &mut key) })?;
         Ok(Root { key, desk })
+    }
+
+    /// Explorer remembers which folders have a Status column. Without this, a new one gets it only after
+    /// Explorer was started again.
+    fn tell_explorer(dir: &Path) {
+        let p = wide(dir);
+        for what in [SHCNE_UPDATEDIR, SHCNE_UPDATEITEM] {
+            unsafe { SHChangeNotify(what as i32, SHCNF_PATHW | SHCNF_FLUSH, p.as_ptr().cast(), null()) };
+        }
     }
 
     /// The icon of the folder itself. Nothing depends on it.
@@ -274,6 +285,7 @@ mod windows_side {
             let p = wide(dir);
             hr(unsafe { cf::CfUnregisterSyncRoot(p.as_ptr()) })?;
         }
+        tell_explorer(dir);
         Ok(())
     }
 
