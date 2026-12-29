@@ -144,12 +144,12 @@ Device tokens never expire, are kept in a plain protected file, and survive ever
 ### D27. Native servers for Windows and macOS
 Docker on those systems hides file events, which ordinary files on the server depend on. The engine already runs there as part of the client, so a native build is cheap. *Simple.*
 
+### D28. Fit the machine, do not ask
+From Travis, 2026-12-29: the same server for a 2004 PC and a 64-core workstation. Trove measures the machine and adapts, so there are no performance settings, and setup asks only about things that are a matter of preference: names, places, how long to keep old files. A 32-bit x86 build is included because the oldest machines need it. It costs a build target and a test run. *Simple, fast.*
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.
-
-### D28. Fit the machine, do not ask
-From Travis, 2026-12-29: the same server for a 2004 PC and a 64-core workstation. Trove measures the machine and adapts, so there are no performance settings, and setup asks only about things that are a matter of preference: names, places, how long to keep old files. A 32-bit x86 build is included because the oldest machines need it. It costs a build target and a test run. *Simple, fast.*
 
 ## How the sync rules were checked
 
