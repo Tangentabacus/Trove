@@ -20,15 +20,6 @@ function Picture($name) {
     [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
     $i.Save("$Pictures\$name.png")
 }
-# Temporary: puts a picture in the log.
-function Small($name) {
-    $i = [Drawing.Image]::FromFile("$Pictures\$name.png")
-    $m = New-Object IO.MemoryStream
-    $i.Save($m, [Drawing.Imaging.ImageFormat]::Jpeg)
-    $i.Dispose()
-    $b = [Convert]::ToBase64String($m.ToArray())
-    for ($n = 0; $n -lt $b.Length; $n += 4000) { Write-Host "PIC $name $($b.Substring($n, [math]::Min(4000, $b.Length - $n)))" }
-}
 function Until($what, $seconds, [scriptblock] $true_) {
     $end = (Get-Date).AddSeconds($seconds)
     while (-not (& $true_)) {
@@ -186,7 +177,6 @@ Until 'the file arrived under its new name' 60 { Test-Path "$files\aux_.txt" }
 Until 'nothing is wrong any more' 60 { (Health).state -eq 'ok' }
 Until 'the notification is gone' 20 { (Notes) -eq 0 }
 Picture '8-all-good'
-Small '8-all-good'
 Set-Content "$files\plan.txt" 'first' -NoNewline
 Until 'a plan is on the server' 60 { (There 'Files/plan.txt') -match 'first' }
 Until 'it is in step' 60 { (Health).state -eq 'ok' }
@@ -203,7 +193,6 @@ Start-Process 'trove:show'
 Until 'its button opens the window' 20 { Get-Process Trove | Where-Object MainWindowTitle }
 Start-Sleep 4
 Picture '8-conflict'
-Small '8-notification'; Small '8-conflict'
 Press ((Health).problems[0].versions | Where-Object path -like '*conflict copy*').keep
 Until 'the conflict is settled' 60 { (Health).state -eq 'ok' }
 Until 'on the server too' 60 { (wsl -u root -- sh -c 'ls /root/trove/files/Files | grep -c plan').Trim() -eq '1' }
