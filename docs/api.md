@@ -29,9 +29,9 @@ If the response to a change is lost, sending it again could undo what someone di
 - A repeat by the same key returns the stored outcome and changes nothing. That holds for recursive deletes as a whole.
 - The same ULID with a different method, path, query or body gets `request_reused`.
 - A ULID whose built-in time is more than 7 days old gets `request_expired`, so even a very late repeat cannot run.
-- Secrets are never stored. A repeated `create_key`, `roll_key`, `register_device` or `create_browser_link` returns the result without its secret; if the first response was lost, roll the key or register again.
+- Secrets are never stored. A repeated `create_key`, `roll_key`, `register_device` or `create_handoff` returns the result without its secret; if the first response was lost, roll the key or register again.
 
-The dashboard, the client and official tools must always send it. Scripts may leave it out, and must then check the current state before retrying. `submit_ops` has its own protection ([protocol.md §6.1](protocol.md#61-batches)), and repeating `upload_chunks` or `report_status` is harmless, so these three ignore the header.
+The dashboard, the client and official tools must always send it. Scripts may leave it out, and must then check the current state before retrying. `submit_ops` has its own protection ([protocol.md §6.1](protocol.md#61-batches)), and repeating `begin_uploads`, `upload_blocks` or `report_status` is harmless, so these ignore the header.
 
 ## 2. Reading the tables
 
@@ -66,7 +66,7 @@ The dashboard, the client and official tools must always send it. Scripts may le
 
 - `get_health` returns `{"status": "ok" | "setup_required", "version", "api": ["v1"]}`.
 - `run_setup` takes `code`, `label`, and optional `folder_name`. It returns the same as `create_key`.
-- `get_status` returns uptime, disk use and free space, counts of keys, devices, folders and files, dedup savings, the last snapshot, garbage collection and scrub, corrupt chunks, silent devices, open issues, and the number of `denied` and `failed` events in the last 24 hours.
+- `get_status` returns uptime, disk use and free space, counts of keys, devices, folders and files, space used by old versions, the last snapshot and scrub, damaged files, missing folders, silent devices, open issues, and the number of `denied` and `failed` events in the last 24 hours.
 - `update_config` is `high` because shortening a retention period destroys data.
 
 ## 4. Self, keys and devices
@@ -85,11 +85,13 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `get_device` | `GET /api/v1/devices/{device_id}` | any | read | yes | `api.called` |
 | `update_device` | `PATCH /api/v1/devices/{device_id}` | any | low | yes | `device.updated` |
 | `revoke_device` | `DELETE /api/v1/devices/{device_id}` | any | high | yes | `device.revoked` |
-| `create_browser_link` | `POST /api/v1/browser-link` | any | low | no | `api.called` |
+| `create_handoff` | `POST /api/v1/handoff` | any | low | no | `api.called` |
 
 - `get_self` returns the key's ID, label and scopes, its folders with roles, and the calling device.
 - `create_key` takes `label`, `scopes` (default none) and `access`, a list of `{folder_id, role}`. It returns the key, its `secret` and a `pairing_link`. This and `roll_key` are the only times the secret is shown.
 - `update_key` takes `label` and `scopes`.
+- `create_handoff` takes `kind` (`browser` or `sync`) and returns a one-time link ([keys.md §4](keys.md#4-lifecycle-of-a-device)).
+- `revoke_device` takes `keep_added` (default false): whether devices added through this one survive.
 - `roll_key` takes `grace_seconds` and `revoke_devices`; see [keys.md §3](keys.md#3-lifecycle-of-a-key).
 - `get_key` includes when the key was last used and its devices.
 - `register_device` takes `kind` (`sync` or `browser`), `name`, `shared` (default false), `platform` and `app_version`. It returns the device and its `token`.
@@ -103,17 +105,19 @@ The dashboard, the client and official tools must always send it. Scripts may le
 |---|---|---|---|---|---|
 | `list_folders` | `GET /api/v1/folders` | any | read | yes | `api.called` |
 | `get_folder` | `GET /api/v1/folders/{folder_id}` | viewer or audit.read | read | yes | `api.called` |
+| `list_directories` | `GET /api/v1/library` | admin | read | yes | `api.called` |
 | `create_folder` | `POST /api/v1/folders` | folders.create | low | yes | `folder.created`, `access.set` |
 | `update_folder` | `PATCH /api/v1/folders/{folder_id}` | owner or admin | low | yes | `folder.updated` |
-| `delete_folder` | `DELETE /api/v1/folders/{folder_id}` | owner or admin | high | yes | `folder.deleted` |
-| `restore_folder` | `POST /api/v1/folders/{folder_id}/restore` | admin | low | yes | `folder.restored` |
+| `remove_folder` | `DELETE /api/v1/folders/{folder_id}` | owner or admin | high | yes | `folder.removed` |
 | `list_access` | `GET /api/v1/folders/{folder_id}/access` | owner or audit.read | read | yes | `api.called` |
 | `set_access` | `PUT /api/v1/folders/{folder_id}/access/{key_id}` | owner or admin | high | yes | `access.set` |
 | `remove_access` | `DELETE /api/v1/folders/{folder_id}/access/{key_id}` | owner or admin | high | yes | `access.removed` |
 
-- `list_folders` returns folders the key has a role on, or all of them with `audit.read`. `?deleted=true` lists deleted ones.
-- `get_folder` returns size, file count, health (devices behind, open issues, corrupt files) and each device's lag.
-- `create_folder` takes `name` and makes the caller its owner.
+- `list_folders` returns folders the key has a role on, or all of them with `audit.read`.
+- `get_folder` returns size, file count, health (devices behind, open issues, damaged files, whether its disk is present) and each device's lag.
+- `list_directories` lists directories under `files/` that are not synced yet.
+- `create_folder` takes `name` and makes the caller its owner. With `directory`, it adopts an existing directory in place. That needs `admin`, because it gives access to files already there.
+- `remove_folder` stops syncing a folder. All files stay where they are, on the server and on every device. Old versions and trash go after `retention_days`. Adding it back means adopting the directory, after which devices join it again.
 - `set_access` takes `role`.
 
 ## 6. Files
@@ -125,7 +129,10 @@ For people, scripts and agents:
 | `list_entries` | `GET /api/v1/folders/{folder_id}/entries` | viewer | read | yes | `api.called` |
 | `get_entry` | `GET /api/v1/folders/{folder_id}/entries/{entry_id}` | viewer | read | yes | `api.called` |
 | `list_versions` | `GET /api/v1/folders/{folder_id}/entries/{entry_id}/versions` | viewer | read | yes | `api.called` |
+| `create_content_link` | `POST /api/v1/folders/{folder_id}/entries/{entry_id}/link` | viewer | read | yes | `api.called` |
+| `open_link` | `GET /c/{code}/{name}` | public, with a link code | read | no | `file.downloaded` |
 | `download_file` | `GET /api/v1/folders/{folder_id}/entries/{entry_id}/content` | viewer | read | yes | `file.downloaded` |
+| `create_directory` | `POST /api/v1/folders/{folder_id}/entries` | editor | low | yes | `file.created` |
 | `upload_file` | `PUT /api/v1/folders/{folder_id}/files` | editor | low | yes | `file.created` or `file.modified` |
 | `move_entry` | `PATCH /api/v1/folders/{folder_id}/entries/{entry_id}` | editor | low | yes | `file.moved` or `file.renamed` |
 | `delete_entry` | `DELETE /api/v1/folders/{folder_id}/entries/{entry_id}` | editor | high | yes | `file.deleted` |
@@ -134,6 +141,9 @@ For people, scripts and agents:
 
 - `list_entries` lists one directory, given by `parent_id` or `path`; the default is the top level. `recursive=true` includes everything below, `deleted=true` lists the trash, and `q` matches names.
 - `download_file` accepts `Range` and `version_id`.
+- `create_content_link` returns an address that works without a header for 1 hour, for this one entry, so that a browser can open, play or save it. For a directory it gives a zip. It takes `version_id` and `inline`. It stops working if the device that made it is revoked. This is not a sharing feature.
+- `open_link` serves inline only the safe types in [platforms.md §3](platforms.md#3-browser), sandboxed; anything else is a download.
+- `create_directory` takes `path`, and creates missing parents.
 - `upload_file` takes the raw bytes as the body and the location as `?path=`, creating missing directories. To replace a file, pass its current hash as `base_content`. Without it, or if the file has changed since, the rules for `create` in [protocol.md §6.3](protocol.md#63-commit-rules) apply with the current time as `mtime`, so the old content is kept as a conflict copy.
 - `move_entry` takes `parent_id`, `name` or both. If the name is taken, it answers `name_taken`.
 - `delete_entry` on a directory that is not empty needs `recursive=true`, and then logs one event per entry.
@@ -147,17 +157,17 @@ For sync clients, as specified in [protocol.md](protocol.md):
 | `stream_heads` | `GET /api/v1/stream` | any | read | no | none |
 | `list_changes` | `GET /api/v1/folders/{folder_id}/changes` | viewer | read | no | `sync.pulled` |
 | `submit_ops` | `POST /api/v1/folders/{folder_id}/ops` | editor, with a device token | high | no | `sync.pushed`, `file.*` |
-| `list_wanted_chunks` | `GET /api/v1/folders/{folder_id}/wanted` | editor | read | no | none |
+| `list_wanted_contents` | `GET /api/v1/folders/{folder_id}/wanted` | editor | read | no | none |
 | `report_status` | `PUT /api/v1/folders/{folder_id}/status` | viewer, with a device token | low | no | `device.issue` for new issues |
-| `find_missing_chunks` | `POST /api/v1/chunks/missing` | editor on any folder | read | no | none |
-| `upload_chunks` | `POST /api/v1/chunks` | editor on any folder | low | no | none |
-| `fetch_chunks` | `POST /api/v1/chunks/fetch` | viewer | read | no | `sync.pulled` |
-| `get_chunk` | `GET /api/v1/chunks/{hash}` | viewer | read | no | `sync.pulled` |
+| `begin_uploads` | `POST /api/v1/folders/{folder_id}/uploads` | editor | low | no | none |
+| `upload_blocks` | `POST /api/v1/folders/{folder_id}/blocks` | editor | low | no | none |
+| `get_content` | `GET /api/v1/folders/{folder_id}/contents/{content_hash}` | viewer | read | no | `sync.pulled` |
+| `fetch_contents` | `POST /api/v1/folders/{folder_id}/contents/fetch` | viewer | read | no | `sync.pulled` |
 
 - `list_changes` takes `since` and `limit`.
-- `list_wanted_chunks` returns hashes of corrupt chunks used in the folder.
+- `list_wanted_contents` returns the hashes of damaged files the server wants a good copy of.
 - `report_status` takes `cursor`, `state` (`ok`, `syncing`, `paused` or `stopped`), `reason` when stopped, `synced_at` (when it was last fully in step), `pending` (count and bytes) and `issues`, each with `issue`, `path` and `detail`.
-- `fetch_chunks` and `get_chunk` serve a chunk only if it is used in a folder the key can read.
+- `begin_uploads`, `upload_blocks`, `get_content` and `fetch_contents` are described in [protocol.md §4](protocol.md#4-moving-data).
 
 ## 7. Events and settings
 
@@ -175,21 +185,21 @@ Filters, paging and visibility are in [events.md](events.md#4-who-sees-what).
 | `server_name` | `Trove` | Shown to users and on the network |
 | `retention_days` | 30 | How long old versions and deleted files are kept; 1 to 3650 |
 | `event_retention_days` | null | Null keeps events forever; otherwise at least 30 |
-| `min_free_bytes` | 1073741824 | Refuse uploads below this much free space |
-| `scrub_interval_days` | 30 | How often every chunk is verified |
+| `min_free_bytes` | 10737418240 | Below this much free space, purge the oldest versions, then refuse uploads |
+| `scrub_interval_days` | 30 | How often every file is verified |
 | `silent_after_days` | 3 | Log `device.silent` for a device not heard from for this long |
 | `tls_names` | `[]` | Extra names and addresses for the certificate |
 | `trusted_proxies` | `[]` | Addresses whose forwarded headers are believed |
 | `mdns` | true | Announce the server on the local network |
 
-Changes apply at once. Three things are needed before the API is up, so they are environment variables: `TROVE_DATA` (`/data`), `TROVE_LISTEN` (`0.0.0.0:8443`) and `TROVE_SETUP_CODE`.
+Changes apply at once. A few things are needed before the API is up, so they are environment variables: `TROVE_DATA` (`/data`), `TROVE_LISTEN` (`0.0.0.0:8443`), `TROVE_SETUP_CODE` and `TROVE_PLAIN_HTTP` ([keys.md §7](keys.md#7-tls-and-trust)).
 
 ## 8. Error codes
 
 | Code | Status | Meaning |
 |---|---|---|
 | `invalid_request` | 400 | Malformed or out of range; `message` names the field |
-| `chunk_mismatch` | 400 | Chunk data does not match its hash |
+| `block_mismatch` | 400 | Block data does not match its hash |
 | `unauthorized` | 401 | Missing, unknown, expired or revoked credential |
 | `forbidden` | 403 | The credential is valid and lacks the scope or role |
 | `device_token_required` | 403 | This operation needs a device token, not a key secret |

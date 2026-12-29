@@ -46,9 +46,9 @@ Secrets never appear. Values under `data` only gain fields over time.
 ## 2. Guarantees
 
 - **Mutations and their events commit together.** If the event cannot be written, the mutation does not happen.
-- **Everything is attributed.** Each mutation carries key, device, time and result.
+- **Everything is attributed.** Each mutation carries key, device, time and result. A change made directly on the server's disk is attributed to the built-in key "Server" and device "Server disk", because the operating system does not say which program made it.
 - **Refusals are logged too**, as `auth.denied`.
-- **Sync traffic is summarised.** Calls to `find_missing_chunks`, `upload_chunks`, `fetch_chunks`, `get_chunk`, `list_changes`, `list_wanted_chunks`, `report_status` and `stream_heads` do not get an event each. What they achieve is logged as `file.*`, `sync.pushed` and `sync.pulled`.
+- **Sync traffic is summarised.** Calls to `begin_uploads`, `upload_blocks`, `get_content`, `fetch_contents`, `list_changes`, `list_wanted_contents`, `report_status` and `stream_heads` do not get an event each. What they achieve is logged as `file.*`, `sync.pushed` and `sync.pulled`.
 - **Every other authenticated call is logged**, either by its own event or as `api.called`.
 - **Append-only** is enforced by the server's code and by having no API to change or delete events. Someone with access to the data directory can alter the file; the log is not tamper-proof against them.
 
@@ -71,7 +71,7 @@ Secrets never appear. Values under `data` only gain fields over time.
 | `key.updated` | Label or scopes changed | `target_key_id`, `before`, `after` |
 | `key.rolled` | | `target_key_id`, `grace_until`, `devices_revoked` |
 | `key.revoked` | | `target_key_id`, `devices_revoked` |
-| `device.registered` | | `kind`, `shared`, `platform`, `app_version` |
+| `device.registered` | | `added_by` (a device, if a handoff was used), `kind`, `shared`, `platform`, `app_version` |
 | `device.updated` | Renamed | `target_device_id`, `before`, `after` |
 | `device.revoked` | One per device, also when caused by a key | `target_device_id`, `cause` |
 | `device.issue` | A device reported a new problem | `issue`, `detail` |
@@ -83,11 +83,11 @@ Secrets never appear. Values under `data` only gain fields over time.
 
 | Type | When | `data` |
 |---|---|---|
-| `folder.created` | | |
+| `folder.created` | | `directory`, `adopted` |
 | `folder.updated` | Renamed | `before`, `after` |
-| `folder.deleted` | | `recoverable_until` |
-| `folder.restored` | | |
-| `folder.purged` | Retention ended | `entries`, `bytes` |
+| `folder.removed` | No longer synced; files stay | |
+| `folder.missing` | The directory or its disk is not there, so the folder has stopped | `directory` |
+| `folder.found` | It is back | `directory` |
 | `access.set` | Role granted or changed | `target_key_id`, `before`, `after` |
 | `access.removed` | | `target_key_id`, `before` |
 
@@ -101,11 +101,11 @@ These cover directories too; `data.entry_type` says which. All carry `entry_type
 | `file.modified` | | `previous_hash`, `previous_size` |
 | `file.renamed` | Same directory | `from` |
 | `file.moved` | Different directory | `from` |
-| `file.deleted` | | `recoverable_until` |
+| `file.deleted` | | `recoverable_until`, null if deleted directly on the server's disk |
 | `file.restored` | From trash, from an old version, or by a newer edit | `cause` (`request`, `version`, `edit`, `child`) |
 | `file.conflict` | Two contents competed. Written in addition to the events for the files themselves | `winner`, `loser` (each `key_id`, `device_id`, `mtime`, `content_hash`), `copy_id`, `copy_path` |
-| `file.downloaded` | Through `download_file`, not by sync | `version_id` |
-| `file.purged` | Content permanently removed | `cause` (`retention`, `request`), `versions`, `bytes` |
+| `file.downloaded` | Through `download_file` or `open_link`, not by sync | `version_id` |
+| `file.purged` | Content permanently removed | `cause` (`retention`, `request`, `space`), `versions`, `bytes` |
 
 A `delete` or `move` that is superseded is logged under `file.deleted`, `file.moved` or `file.renamed` with result `superseded` and `data.reason`. A rejected operation is logged under the type it would have had, with result `failed`.
 
@@ -114,7 +114,7 @@ A `delete` or `move` that is superseded is logged under `file.deleted`, `file.mo
 | Type | When | `data` |
 |---|---|---|
 | `sync.pushed` | Each batch | `batch`, `counts` by result status |
-| `sync.pulled` | At most once a minute per device and folder, if anything was sent | `entries`, `chunks`, `bytes`, `cursor` |
+| `sync.pulled` | At most once a minute per device and folder, if anything was sent | `entries`, `files`, `bytes`, `cursor` |
 | `sync.reconciled` | A device's cursor was refused | `cursor` |
 
 ### Server and settings
@@ -126,10 +126,9 @@ A `delete` or `move` that is superseded is logged under `file.deleted`, `file.mo
 | `server.started` | | `version`, `clean_shutdown` |
 | `server.stopped` | | |
 | `server.snapshot` | Backup snapshot written | `bytes`, `ms` |
-| `server.gc` | Garbage collection finished | `chunks`, `bytes`, `ms` |
-| `server.scrub` | Scrub finished | `chunks`, `corrupt`, `orphans`, `ms` |
-| `server.chunk_corrupt` | | `chunk`, `affected` (number of files) |
-| `server.chunk_healed` | | `chunk` |
+| `server.scrub` | Verification finished | `files`, `damaged`, `ms` |
+| `server.file_damaged` | The disk damaged a file; it is withheld until a good copy arrives | `content_hash` |
+| `server.file_healed` | | `content_hash` |
 | `server.disk_low` | Once when entered, and daily while it lasts | `free_bytes` |
 | `server.error` | Internal error | `detail` |
 
@@ -168,10 +167,10 @@ Results are newest first. `next_before` in the response is the value for the nex
 
 | Newest event | Answer |
 |---|---|
-| `file.deleted` | Who and which device, and how long it can be restored |
+| `file.deleted` | Who and which device, and how long it can be restored. For "Server disk", check devices for a kept copy |
 | `file.moved` or `file.renamed` | Where it is now |
 | `file.conflict` | It exists as a conflict copy; see `copy_path` |
-| `file.purged` | It passed the retention period |
+| `file.purged` | It passed the retention period, or space ran out |
 | Nothing | It never reached the server. Check the device's issues with `list_devices` |
 
 ## 7. The client's own log

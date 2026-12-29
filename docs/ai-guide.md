@@ -49,7 +49,7 @@ Trove is a file sync server. You manage it over HTTP.
 
 - A **key** is a person, program or agent. It has a label, server-wide scopes, and a role in some folders. There are no user accounts.
 - A **device** is one computer using a key. It can be cut off alone.
-- A **folder** is a tree of files that devices keep in sync. Roles: viewer reads, editor also changes files, owner also controls access.
+- A **folder** is a tree of ordinary files on the server that devices keep in sync. Other programs on the server may change them too. Roles: viewer reads, editor also changes files, owner also controls access.
 - An **event** is a log record. Nearly every question about what happened is answered by the event log.
 
 Send `Authorization: Bearer <your key>` with each request. Start with get_self to see what you may do.
@@ -69,17 +69,19 @@ Send `Authorization: Bearer <your key>` with each request. Start with get_self t
 
 **A device is not syncing.** get_device. Look at when it was last seen, its state and its issues. An issue affects only the item it names; the rest still syncs. If the device was never seen, check list_events with type=auth.denied.
 
-**Is the server healthy?** get_status. Report silent devices first, because their files are not being protected. Then low disk space, corrupt chunks, an old snapshot, and denied or failed events. Then list_events with result=failed.
+**Is the server healthy?** get_status. Report silent devices first, because their files are not being protected. Then missing folders, low disk space, damaged files, an old snapshot, and denied or failed events. Then list_events with result=failed.
 
 **Give someone access.** list_folders, then create_key with a label and the smallest role that works. For an existing key, set_access. Both are HIGH.
 
 **A key leaked.** roll_key with revoke_devices=true. Before that, use list_events with that key_id to see what it did, and get_key for devices nobody recognises. Every device must be paired again; say so first.
 
-**A laptop was lost.** revoke_device for that device only. Files already on it stay there.
+**A laptop was lost.** revoke_device for that device only. It also cuts off devices added from it, which get_device lists. Files already on it stay there.
 
-**Undo a bad edit.** list_versions, then restore_entry with the version_id.
+**Undo a bad edit.** list_versions, then restore_entry with the version_id. Edits made directly on the server's disk leave no old version.
 
-**The disk is full.** get_status. Suggest emptying the trash with purge_entry or shortening retention_days. Both destroy data and are HIGH. Space returns after garbage collection, up to three days later.
+**Sync a directory that already exists on the server.** list_directories, then create_folder with directory set to it. Nothing is copied. It needs admin.
+
+**The disk is full.** get_status. Suggest emptying the trash with purge_entry or shortening retention_days. Both destroy data and are HIGH. Trove already removes the oldest versions by itself when space runs low.
 ```
 
 ## 2. The manifest

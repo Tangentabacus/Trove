@@ -8,14 +8,46 @@ Each has a working default, already written into the spec. Silence means the def
 
 | # | Question | Default |
 |---|---|---|
-| Q2 | Should rolling a key also cut off its devices? See [D11](#d11-rolling-keeps-devices). | No, but one flag does it |
-| Q3 | How long are deleted files and old versions kept? | 30 days, one setting for both |
-| Q4 | Must large libraries work on computers with small disks before Phase 3? See [D19](#d19-selective-sync-is-per-folder). | No; split the library into several folders until then |
+| Q1 | Should rolling a key also cut off its devices? See [D11](#d11-rolling-keeps-devices). | No, but one flag does it |
+| Q2 | How long are deleted files and old versions kept? | 30 days, less if space runs low |
+| Q3 | May the container image be public while the code is private? | Yes, so that installing needs no sign-in |
+| Q4 | When to buy an Apple Developer account and a Windows certificate? See [platforms.md §2](platforms.md#2-computers). | Apple: probably for Phase 3, which needs it for on-demand files. Windows: before anyone but the owner installs it |
+
+## Goals that were dropped
+
+On 2026-12-29 Travis set the test: universal, scrappy, just works, and whatever conflicts with that goes.
+
+| Goal in the brief | Why it went | Instead |
+|---|---|---|
+| Server stores files as deduplicated chunks | Nothing but Trove could open them. No Plex, no network share, no way out without an export | Ordinary files ([D1](#d1-ordinary-files-on-the-server)) |
+| Identical files across folders stored once | Needs the chunk store | Two copies use two copies' space, as on any disk. File systems that deduplicate still can |
+| Scheduled garbage collection | Nothing left to collect | Old versions expire |
+| Optional per-folder end-to-end encryption (Phase 4) | An encrypted folder could not be opened in the browser, by other programs or by an agent | Disk encryption on the server |
+| WebDAV (Phase 4) | The server's own file sharing already offers the same files, better | SMB or NFS on the same directory |
+| macOS only from Phase 3 | A Mac is as important as a Windows laptop | Both in Phase 2 |
+| Whole folders only, no subfolder choice (an earlier draft of this spec) | Laptops need part of a large library | [D19](#d19-subfolders-can-be-skipped) |
+
+Still out of v1, and compatible with the test: mobile apps, public links, document editing, photo AI, generated previews, and replication between servers.
+
+## Lessons from other products
+
+Trove replaces a Nextcloud installation that needs constant attention.
+
+| Product | What works | In Trove |
+|---|---|---|
+| OneDrive | [Files On-Demand](https://support.microsoft.com/en-us/onedrive/save-disk-space-with-onedrive-files-on-demand-for-windows): everything is visible at once and downloads on use | The same on Windows and macOS, before the release candidate, with Storage Sense support as a requirement ([client.md §7](client.md#7-choosing-what-is-on-this-computer)) |
+| OneDrive | Desktop, Documents and Pictures [follow the person](https://learn.microsoft.com/sharepoint/redirect-known-folders) | The same on all of a person's computers by default, without moving the folders |
+| OneDrive | [Silent sign-in](https://learn.microsoft.com/sharepoint/ideal-state-configuration) from the Windows account. It fails when that account does | Pair once, no account behind it, and add a computer from another |
+| Synology Drive | Team folders are ordinary directories on the server | The same, and [unlike Synology](https://www.synology.com/dsm/7.4/software_spec/synology_drive) a mounted directory works too |
+| Synology Drive | File locking for teams | Not planned. Both versions are kept |
+| Synology Drive | One-way backup tasks, and filters by size or type | Not planned |
+| Dropbox | [Rebuilt its engine](https://dropbox.tech/infrastructure/rewriting-the-heart-of-our-sync-engine) around stable IDs, atomic moves, strict invariants and seeded random tests | The same foundations, from the start |
+| Nextcloud | What to avoid: the client [works out what changed](https://docs.nextcloud.com/desktop/3.9/architecture.html) by comparing a tag on each directory, and skips directories whose tag it has seen. In [one user's report](https://help.nextcloud.com/t/files-silently-remain-missing-after-http-423-download-failures-desktop-reports-all-synced-until-parent-etag-changes/252913), files that failed to download were then skipped for good while the client said "All synced" | A numbered list of changes, each entry tracked until it is really on disk, and "Up to date" shown only when nothing is outstanding |
 
 ## Sync and storage
 
-### D1. Fixed 4 MiB chunks
-The brief allowed 1–4 MB. Fixed-size chunks need no chunking parameters, hash in parallel, and turn a byte offset into a chunk index by division, which Phase 3 hydration needs. The cost is that inserting bytes near the start of a file re-uploads the rest of it. That is rare for large files, which are mostly media, archives and disk images. *Simple, fast.*
+### D1. Ordinary files on the server
+**Departs** from the brief's chunk store. Each synced folder is a real directory, and any program may read or change it. Existing shares can be adopted without copying. If Trove or its database is lost, the files remain. The costs are accepted: no deduplication across files, a full copy for each old version, and no old version when another program overwrites a file in place. *Simple, durable.*
 
 ### D2. Entries have IDs and parents, not paths
 **Departs** from "path → chunk list". An entry stores its parent and its name, and paths are computed. Renaming a directory of 100,000 files is then one change instead of 100,000. *Fast, simple.*
@@ -32,11 +64,11 @@ When two contents compete, the later `mtime` wins, capped at the server's clock.
 ### D6. An edit beats a delete
 A delete is honoured only if the deleting device had seen the current content. Otherwise the file stays. Directories can be deleted only when empty, so a file someone else just added is never swept away. *Durable.*
 
-### D7. No resume tokens
-**Departs** from "ranged requests with resume tokens". Chunks are named by their hash, so "which of these do you not have?" is the resume mechanism for uploads, and the list of chunks already on disk is the one for downloads. Ranged reads are kept for partial chunks. *Simple.*
+### D7. The server's disk is a device
+The same engine that keeps a laptop in step keeps the server's directory in step. Changes made there by other programs go through the same conflict rules as any other. This avoids a second set of rules, and means the engine is tested once and used everywhere. *Simple, durable.*
 
-### D8. Presence checks never reveal other people's data
-Chunks are deduplicated on disk across all folders. A device is told "I already have that chunk" only if its key can already read it or uploaded it recently. Otherwise it uploads the chunk again and the server stores nothing new. Without this rule, knowing a file's hash would be enough to discover it or fetch it. *Secure*, at the cost of some upload traffic.
+### D8. Blocks are for transfer only
+Fixed 4 MiB blocks give parallel, checked, resumable transfer of any file, and turn a byte offset into a block number by division. "Which blocks do you still need?" is the resume mechanism, so **resume tokens are not needed**. Uploads reuse blocks from the same folder only, so a hash never reveals or grants access to a file in another folder. *Fast, simple, secure.*
 
 ### D9. One database, plus a nightly snapshot
 **Refines** "backup = copy one data directory". Copying a live SQLite database can produce a corrupt copy ([SQLite: How To Corrupt](https://sqlite.org/howtocorrupt.html)). The server therefore writes a consistent snapshot inside the data directory every night, so copying the directory always captures a good one. The event log lives in the same database, because invariant 4 needs one transaction. *Simple, durable.*
@@ -85,8 +117,8 @@ Give an agent an `audit.read` key first, and an `admin` key only once its approv
 ### D18. On-demand files on Windows need no driver
 **Corrects** the brief's "Cloud Files MiniFilter (C)". The filter driver, `cldflt.sys`, ships with Windows 10 1709 and later. A sync engine is a [desktop app that calls the Cloud Files API](https://learn.microsoft.com/windows/win32/cfapi/build-a-cloud-file-sync-engine), which Rust can do directly. Phase 3 should need no C on Windows.
 
-### D19. Selective sync is per folder
-A device chooses which folders to sync, not which subfolders. Subfolder rules would add a third state, "exists but excluded", to every step of the client algorithm. This pulls against very large media libraries on computers with small disks (Q4). Until on-demand files in Phase 3, the answer is to divide such a library into several folders. *Simple.*
+### D19. Subfolders can be skipped
+A device can leave out any subfolder. This complicates the client a little. It is contained in one place: skipped entries look absent when applying, and leave the device's records, so they can never be mistaken for deletions. *Fast* for people with small disks.
 
 ### D20. mDNS is best effort
 Docker's default bridge network does not pass multicast, so discovery works only with host networking or the plain binary. The pairing link and QR code are the main path, and typing the address is the fallback. *Simple.*
@@ -103,6 +135,15 @@ Device tokens never expire, are kept in a plain protected file, and survive ever
 ### D24. A scope for creating folders
 **Adds** `folders.create`. People need to sync their own Desktop and Documents without an administrator making folders for each one, and without holding an admin key. *Simple, secure.*
 
+### D25. The browser is a full client
+**Extends** the brief's admin dashboard. The same page manages files, because it is the one client that already runs on everything. "Previews" stay out in the sense of thumbnails and converters; opening a picture, video or PDF uses the browser's own viewer. It needs addresses that work without a header, so short-lived content links exist. They last an hour and are not public links. *Simple.*
+
+### D26. Plain HTTP behind a proxy
+**Departs** from "TLS 1.3 always". Many home servers already have a proxy or tunnel with a proper certificate, and making it trust a self-signed server behind it is a common way for setup to fail. One environment variable allows it, and clients still insist on `https`. *Simple.*
+
+### D27. Native servers for Windows and macOS
+Docker on those systems hides file events, which ordinary files on the server depend on. The engine already runs there as part of the client, so a native build is cheap. *Simple.*
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.
@@ -116,4 +157,8 @@ The commit rules (protocol §6), change feed (§5) and planning and apply steps 
 
 The final model passed all 4,160 random runs. Deliberately broken versions failed, including one where a single bad item held back its batch, so the test can detect those faults. Earlier runs exposed four real gaps, now covered in [protocol §7.3](protocol.md#73-push): merging a directory the device already holds elsewhere, the same when one is inside the other, a file held up by a stuck file's name, and a leftover reference to a deleted parent.
 
-The model did not cover crashes partway through an apply, restored backups, purging, viewers, splitting a failed batch, partial chunk transfers or real file systems. The Phase 2 harness must.
+Skipped subfolders (§7.6) were then added, with devices skipping and restoring random directories. All 1,200 runs of that version ended with every device identical and nothing lost once the skips were removed.
+
+The server's own disk was not modelled separately, because it follows the same rules as a device. What is special to it was not tested: other programs overwriting files before Trove sees them, and serving a file that has just changed.
+
+The model did not cover crashes partway through an apply, restored backups, purging, viewers, splitting a failed batch, partial transfers or real file systems. The Phase 2 harness must.
