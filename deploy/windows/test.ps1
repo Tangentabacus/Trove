@@ -191,6 +191,11 @@ if (-not (Sidebar)) { throw 'Trove is not in the sidebar' }
 wsl -u root -- sh -c "head -c 30000000 /dev/urandom > '/root/trove/files/Files/online only.bin'"
 Until 'a large file is listed' 60 { Test-Path "$files\online only.bin" }
 if (-not (Online "$files\online only.bin")) { throw 'It was downloaded' }
+$raw = 'Trip', 'Trip/Day', 'Trip/Day/Late' | ForEach-Object { "$_/1.raw", "$_/2.raw", "$_/3.raw" }
+$make = ($raw | ForEach-Object { "head -c 5000000 /dev/urandom > /root/new/$_" }) -join ' && '
+wsl -u root -- sh -c "mkdir -p /root/new/Trip/Day/Late && $make && mv /root/new/Trip /root/trove/files/Files/"
+Until 'a new folder with folders in it is listed' 60 { @(Get-ChildItem "$files\Trip" -Recurse -File -ErrorAction SilentlyContinue).Count -eq 9 }
+Get-ChildItem "$files\Trip" -Recurse -File | ForEach-Object { if (-not (Online $_.FullName)) { throw "$($_.FullName) was downloaded" } }
 attrib +U -P "$files\film.mov"
 Until 'Free up space frees a file' 60 { Online "$files\film.mov" }
 attrib +P -U "$files\film.mov"

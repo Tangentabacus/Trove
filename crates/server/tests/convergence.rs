@@ -440,6 +440,9 @@ impl Sim {
                         if lossy && rng.chance(0.2) {
                             return if rng.chance(0.5) { Get::Later } else { Get::Missing };
                         }
+                        if fs.on_demand() && want.old.is_none() && want.to.is_none() {
+                            return Get::Later;
+                        }
                         let here = |to: &str| Get::Here(Source::Take(to.into()));
                         let (hash, to) = (want.hash, &want.part);
                         if fs.on_demand() && (want.old.is_none() || rng.chance(0.5)) {

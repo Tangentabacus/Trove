@@ -850,6 +850,10 @@ impl Worker {
                     cut = true;
                     return Get::Later;
                 }
+                if disk.on_demand() && w.old.is_none() && w.to.is_none() {
+                    // Its folder comes first. Then it can be online only, instead of a download.
+                    return Get::Later;
+                }
                 match online(disk, w) {
                     Ok(Some(path)) => return Get::Here(Source::Take(path)),
                     Ok(None) => {}
@@ -1075,7 +1079,7 @@ fn online(disk: &Disk, w: &Want) -> std::io::Result<Option<String>> {
         (Some(f), _) => disk.stat(&f.path)?.is_some_and(|m| !m.cloud.online || m.cloud.keep),
         // It may be the very one, and was not compared yet.
         (None, Some(to)) => disk.stat(to)?.is_some(),
-        (None, None) => true,
+        (None, None) => return Ok(None),
     };
     if there {
         return Ok(None);
