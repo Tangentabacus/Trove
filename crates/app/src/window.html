@@ -244,7 +244,7 @@ const folder = f => {
   return h('div.card', h('div.row', h('div.grow', h('b', f.name), f.role === 'viewer' && h('span.soft.small', ' · read only'), h('div.soft.small.path', f.path), h(`div.small.${cls}`, text)),
     button('Open', () => ask('open_folder', { folder_id: f.folder_id }), 'plain'),
     button('Stop syncing', async () => {
-      if (await sure(`Stop syncing ${f.name}?`, 'The files stay on this computer and on the server. They are no longer kept the same.', 'Stop syncing', 'danger')) await ask('remove_folder', { folder_id: f.folder_id });
+      if (await sure(`Stop syncing ${f.name}?`, 'Files that are on this computer stay here. Files that are online only leave this computer and stay on the server.', 'Stop syncing', 'danger')) await ask('remove_folder', { folder_id: f.folder_id });
       await tick();
     }, 'plain')), issues);
 };
@@ -268,7 +268,7 @@ const overview = s => {
     h('div.card', h('p', h('b', s.server.name), h('span.soft.small', ` · ${s.server.address}`)),
       h('div.row', button('Open in the browser', () => ask('open_web')), button('Connect another computer', invite),
         button('Disconnect', async () => {
-          if (!await sure('Disconnect this computer?', 'Trove stops syncing here and forgets the server. All files stay, here and on the server.', 'Disconnect', 'danger')) return;
+          if (!await sure('Disconnect this computer?', 'Trove stops syncing here and forgets the server. Files that are on this computer stay here. Files that are online only leave this computer and stay on the server.', 'Disconnect', 'danger')) return;
           await ask('disconnect'); view = null; await tick();
         }, 'danger'))),
     h('p.soft.small', `Trove ${s.version}`));
