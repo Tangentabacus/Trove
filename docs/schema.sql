@@ -22,6 +22,19 @@ CREATE TABLE key_secret (                         -- one row per secret a key ha
 ) WITHOUT ROWID;
 CREATE UNIQUE INDEX key_secret_current ON key_secret (key_id) WHERE expires_at IS NULL;
 
+-- Added after version 1 was in use. The server creates it when it is not there, and older servers ignore it.
+CREATE TABLE IF NOT EXISTS key_request (          -- somebody lost their key; keys.md §3
+  request_id  TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,                      -- as they typed it, so not to be believed
+  code        TEXT NOT NULL,                      -- on their screen only; the approver has to ask them for it
+  token_hash  BLOB NOT NULL UNIQUE,               -- what their browser holds to collect the new key
+  ip          TEXT,
+  created_at  INTEGER NOT NULL,
+  expires_at  INTEGER NOT NULL,
+  key_id      TEXT REFERENCES key,                -- set on approval
+  approved_by TEXT REFERENCES key
+) WITHOUT ROWID;
+
 CREATE TABLE device (
   device_id    TEXT PRIMARY KEY,
   key_id       TEXT NOT NULL REFERENCES key,

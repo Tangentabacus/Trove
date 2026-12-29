@@ -22,7 +22,7 @@ use tray_icon::{
     MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
-use trove_client::{Result, config, control::Remote, lock};
+use trove_client::{Result, config, control::Remote, lock, pairing};
 use windows_sys::Win32::{
     Foundation::GlobalFree,
     System::{
@@ -150,6 +150,16 @@ impl App {
                 // Never anything else than a web page, whatever the server says.
                 let web = link.starts_with("https://") || link.starts_with("http://");
                 done(if web { open(link) } else { Err("The server gave no web address".into()) })
+            }
+            "open_server" => {
+                let text = |k: &str| v[k].as_str().unwrap_or("");
+                match pairing::page(text("address"), text("name")) {
+                    Ok((address, url)) => match open(&url) {
+                        Ok(()) => json!({"ok": {"address": address}}),
+                        Err(e) => done(Err(e)),
+                    },
+                    Err(e) => done(Err(e.into())),
+                }
             }
             "copy" => done(copy(v["text"].as_str().unwrap_or(""))),
             _ => self.engine(v),

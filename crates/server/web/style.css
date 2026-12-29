@@ -139,7 +139,6 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--hover); 
 .checks li { padding: .3rem 0; display: flex; gap: .6rem; }
 .checks b { flex: none; width: 1.2rem; text-align: center; }
 .secret { display: block; width: 100%; padding: .8rem; border: 1px dashed var(--accent); border-radius: 10px; background: var(--tint); text-align: center; user-select: all; margin-bottom: .8rem; }
-canvas.qr { display: block; margin: 0 auto .8rem; width: min(15rem, 70vw); image-rendering: pixelated; border-radius: 8px; }
 
 @media (max-width: 760px) {
   .shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
@@ -167,3 +166,9 @@ select.auto { width: auto; }
 .side .button { justify-content: flex-start; padding-left: .6rem; }
 .brand { color: inherit; text-decoration: none; }
 .button > .icon:only-child { stroke-width: 2.4; }
+.code { font: 650 2.4rem/1.3 ui-monospace, Menlo, Consolas, monospace; letter-spacing: .08em; text-align: center; padding: .8rem; margin: 0 0 1rem; border-radius: 10px; background: var(--tint); user-select: all; }
+.devices { margin: .8rem 0 0 .55rem; padding-left: 1rem; border-left: 2px solid var(--line); }
+.device { padding: .35rem 0; margin: 0; }
+.device > table { margin-top: .3rem; }
+ol { margin: 0 0 .8rem; padding-left: 1.3rem; }
+li { margin-bottom: .3rem; }

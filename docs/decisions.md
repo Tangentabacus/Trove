@@ -121,7 +121,7 @@ Give an agent an `audit.read` key first, and an `admin` key only once its approv
 A device can leave out any subfolder. This complicates the client a little. It is contained in one place: skipped entries look absent when applying, and leave the device's records, so they can never be mistaken for deletions. *Fast* for people with small disks.
 
 ### D20. mDNS is best effort
-Docker's default bridge network does not pass multicast, so discovery works only with host networking or the plain binary. The pairing link and QR code are the main path, and typing the address is the fallback. *Simple.*
+Docker's default bridge network does not pass multicast, so discovery works only with host networking or the plain binary. Typing the address is the main path (D30), and a pairing link is the fallback. *Simple.*
 
 ### D21. Nothing waits for a stuck file
 A single queue would be simpler, and is how one odd file blocks hundreds of gigabytes. Here each item succeeds or fails alone, transfers run beside the metadata loop, and the only waiting is for things that cannot exist without each other. When a stuck item occupies a name that another file needs, the other file is stored under a temporary conflict name, so even then its data gets through. *Fast, durable.*
@@ -158,6 +158,15 @@ From the owner, 2026-12-29: Trove will be open source. Until the repository is m
 | Unraid template | Community Applications, once the repository is public. Until then, added by hand |
 
 Nothing personal or secret goes into the code, the history, the image or the logs of a build. Dependencies must have licences that allow use under Apache 2.0, which is suggested because it is permissive, common for Rust projects and includes a patent grant. The history is checked for secrets and personal details before the repository is opened, because that cannot be undone. *Simple, secure.*
+
+### D30. Connecting starts in the app
+From the owner, 2026-12-29: finding the link on the server's page was not obvious. The app now asks for the address, which people know, and the browser hands the link over by itself. The long keys stay, and nobody has to copy one from place to place. QR codes are gone, because nothing that runs Trove could scan them. *Simple, secure.*
+
+### D31. Keys and computers on one page
+Two lists hid how they belong together. Computers are now shown under the key they use, with a short explanation of why both exist. *Simple.*
+
+### D32. Two ways back in
+**Adds**, from the owner, 2026-12-29: an admin who can always get in, and a way for people to ask for a new key. The first is an emergency key, and below it the command line, which works as long as somebody controls the machine. Neither is a hidden account with a fixed password, which would be the first thing an intruder tries. The second needs one operation that anybody can call, so it can do nothing until an admin has heard the code from the person. *Simple, secure.*
 
 ## What v1 does not sync
 

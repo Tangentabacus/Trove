@@ -140,6 +140,10 @@ impl Db {
                 ),
             ));
         }
+        let request =
+            SCHEMA.split("CREATE TABLE IF NOT EXISTS ").nth(1).and_then(|s| s.split_once(") WITHOUT"));
+        let (request, _) = request.expect("the schema has a table that came later");
+        w.execute_batch(&format!("CREATE TABLE IF NOT EXISTS {request}) WITHOUT ROWID;"))?;
         let mut pool = Vec::new();
         for _ in 0..readers.max(1) {
             let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
