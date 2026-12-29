@@ -49,8 +49,10 @@ function Shown($path) {
     $d.ParseName((Split-Path $path -Leaf)).ExtendedProperty('System.FilePlaceholderStatus')
 }
 function Explorer($path, $name) {
-    $w = Start-Process explorer.exe "`"$path`"" -PassThru
-    Start-Sleep 6
+    Start-Process explorer.exe "`"$path`""
+    Start-Sleep 5
+    [Windows.Forms.SendKeys]::SendWait('% x') # as large as the screen, so that every column is there
+    Start-Sleep 2
     Picture $name
     (New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() }
 }
@@ -200,7 +202,7 @@ if ((wsl -u root -- sh -c 'sha256sum /root/trove/files/Files/film.mov').Split(' 
 
 Say 'A folder that was synced before there were on-demand files'
 function Restart-With([scriptblock] $change) {
-    Trove quit | Out-Null
+    if (Get-Process trove-engine -ErrorAction SilentlyContinue) { Trove quit | Out-Null }
     Until 'the background program ended' 30 { -not (Get-Process trove-engine -ErrorAction SilentlyContinue) }
     if ($change) {
         $c = Get-Content "$env:LOCALAPPDATA\Trove\config.json" -Raw | ConvertFrom-Json
