@@ -1,0 +1,642 @@
+//! Moving file data, beside the loop that decides what to move (docs/protocol.md §4).
+//!
+//! A few threads serve all folders. Small files travel together. Half of the threads keep to small files
+//! while there are any, so that large ones cannot crowd them out.
+
+use crate::{
+    Result,
+    disk::Disk,
+    folder::Msg,
+    lock,
+    net::{Broken, Fail, Net},
+};
+use bytes::Bytes;
+use serde_json::json;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    io::{self, Read, Seek, SeekFrom, Write},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
+};
+use trove_core::{
+    frame,
+    hash::{BLOCK_SIZE, Content, Hash, block_hash, block_len},
+    time::now_ms,
+};
+use trove_engine::{
+    Issue,
+    fs::{Fs, STAGING},
+};
+
+const THREADS: usize = 8;
+/// Small files that travel together.
+const TOGETHER: usize = 200;
+const TOGETHER_BYTES: u64 = 16 << 20;
+/// Blocks of a large file in one request.
+const BLOCKS: usize = 4;
+/// Room to leave on the disk, whatever is downloaded.
+const RESERVE: u64 = 500 << 20;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+enum Way {
+    Up,
+    Down,
+}
+
+enum Flow {
+    Waiting,
+    Done,
+    /// Tried so many times, with when to try again. Without an issue, it was the connection.
+    Failed(u32, i64, Option<Issue>),
+}
+
+struct Item {
+    /// For an upload, where the file is. For a download, where it will be, as far as is known.
+    path: String,
+    content: Arc<Content>,
+    flow: Flow,
+    tries: u32,
+    moved: u64,
+}
+
+/// The transfers of one folder.
+pub struct Wire {
+    pub folder: String,
+    pub disk: Arc<Disk>,
+    pub net: Arc<Net>,
+    pool: Arc<Pool>,
+    tell: Mutex<Sender<Msg>>,
+    items: Mutex<HashMap<(Way, Hash), Item>>,
+    stop: AtomicBool,
+}
+
+type Job = (Arc<Wire>, Way, Hash);
+
+#[derive(Default)]
+struct Queue {
+    small: VecDeque<Job>,
+    large: VecDeque<Job>,
+    /// Paused, or without a connection.
+    hold: bool,
+    stop: bool,
+    running: usize,
+}
+
+#[derive(Default)]
+pub struct Pool {
+    queue: Mutex<Queue>,
+    news: Condvar,
+}
+
+impl Pool {
+    pub fn start() -> io::Result<Arc<Pool>> {
+        let pool = Arc::new(Pool::default());
+        for n in 0..THREADS {
+            let p = pool.clone();
+            std::thread::Builder::new().name("transfer".into()).spawn(move || {
+                while let Some(jobs) = p.next(n < THREADS / 2) {
+                    let (wire, way) = (jobs[0].0.clone(), jobs[0].1);
+                    let hashes: Vec<Hash> = jobs.into_iter().map(|j| j.2).collect();
+                    // A panic is a mistake in here. The files involved are tried again later.
+                    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match way {
+                        Way::Up => wire.send(&hashes),
+                        Way::Down => wire.fetch(&hashes),
+                    }));
+                    if done.is_err() {
+                        for h in &hashes {
+                            wire.failed(
+                                way,
+                                h,
+                                Some(Issue::new("file_busy", "", "Something went wrong inside Trove")),
+                            );
+                        }
+                    }
+                    lock(&p.queue).running -= 1;
+                }
+            })?;
+        }
+        Ok(pool)
+    }
+    pub fn hold(&self, hold: bool) {
+        lock(&self.queue).hold = hold;
+        self.news.notify_all();
+    }
+    fn held(&self) -> bool {
+        lock(&self.queue).hold
+    }
+    pub fn stop(&self) {
+        lock(&self.queue).stop = true;
+        self.news.notify_all();
+    }
+    /// Whether anything is moving or waits only for its turn.
+    pub fn busy(&self) -> bool {
+        let q = lock(&self.queue);
+        !q.hold && q.running + q.small.len() + q.large.len() > 0
+    }
+    fn add(&self, j: Job, size: u64) {
+        let mut q = lock(&self.queue);
+        if size > BLOCK_SIZE as u64 { &mut q.large } else { &mut q.small }.push_back(j);
+        self.news.notify_one();
+    }
+
+    /// The next work for a thread: one large file, or several small ones of one folder.
+    fn next(&self, prefers_large: bool) -> Option<Vec<Job>> {
+        let mut q = lock(&self.queue);
+        loop {
+            if q.stop {
+                return None;
+            }
+            if !q.hold {
+                let large = |q: &mut Queue| q.large.pop_front().map(|j| vec![j]);
+                let small = |q: &mut Queue| {
+                    let first = q.small.pop_front()?;
+                    let mut jobs = vec![first];
+                    let mut bytes = 0;
+                    while jobs.len() < TOGETHER
+                        && let Some(n) = q.small.front()
+                        && Arc::ptr_eq(&n.0, &jobs[0].0)
+                        && n.1 == jobs[0].1
+                    {
+                        bytes += n.0.size(n.1, &n.2);
+                        if bytes > TOGETHER_BYTES {
+                            break;
+                        }
+                        jobs.extend(q.small.pop_front());
+                    }
+                    Some(jobs)
+                };
+                let got = if prefers_large {
+                    large(&mut q).or_else(|| small(&mut q))
+                } else {
+                    small(&mut q).or_else(|| large(&mut q))
+                };
+                if let Some(jobs) = got {
+                    q.running += 1;
+                    return Some(jobs);
+                }
+            }
+            q = self.news.wait(q).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+/// What is on its way in one folder.
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct Progress {
+    pub up: u64,
+    pub up_bytes: u64,
+    pub down: u64,
+    pub down_bytes: u64,
+}
+
+pub fn part(h: &Hash) -> String {
+    format!("{STAGING}/{h}.part")
+}
+
+impl Wire {
+    pub fn new(
+        folder: &str,
+        disk: Arc<Disk>,
+        net: Arc<Net>,
+        pool: Arc<Pool>,
+        tell: Sender<Msg>,
+    ) -> Arc<Wire> {
+        Arc::new(Wire {
+            folder: folder.into(),
+            disk,
+            net,
+            pool,
+            tell: Mutex::new(tell),
+            items: Mutex::default(),
+            stop: AtomicBool::new(false),
+        })
+    }
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        lock(&self.items).clear();
+    }
+    fn tell(&self, m: Msg) {
+        let _ = lock(&self.tell).send(m);
+    }
+    fn at(&self, tail: &str) -> String {
+        format!("/api/v1/folders/{}{tail}", self.folder)
+    }
+    fn size(&self, way: Way, h: &Hash) -> u64 {
+        lock(&self.items).get(&(way, *h)).map_or(0, |i| i.content.size)
+    }
+
+    fn want(self: &Arc<Wire>, way: Way, c: Content, path: &str) -> bool {
+        let (hash, size) = (c.hash, c.size);
+        {
+            let mut all = lock(&self.items);
+            if let Some(i) = all.get_mut(&(way, hash)) {
+                // The same content may be somewhere else by now.
+                i.path = path.into();
+                return matches!(i.flow, Flow::Done);
+            }
+            let item =
+                Item { path: path.into(), content: Arc::new(c), flow: Flow::Waiting, tries: 0, moved: 0 };
+            all.insert((way, hash), item);
+        }
+        self.pool.add((self.clone(), way, hash), size);
+        false
+    }
+    /// Whether the server has a content by now. If not, it is on its way from here on.
+    pub fn offer(self: &Arc<Wire>, c: &Content, path: &str) -> bool {
+        self.want(Way::Up, c.clone(), path)
+    }
+    /// Asks for a content, which will be in staging once it is all there.
+    pub fn ask(self: &Arc<Wire>, c: Content, path: &str) {
+        self.want(Way::Down, c, path);
+    }
+    pub fn has(&self, h: &Hash) -> bool {
+        matches!(lock(&self.items).get(&(Way::Down, *h)), Some(Item { flow: Flow::Done, .. }))
+    }
+    pub fn forget_upload(&self, h: &Hash) {
+        lock(&self.items).remove(&(Way::Up, *h));
+    }
+    pub fn forget_download(&self, h: &Hash) {
+        lock(&self.items).remove(&(Way::Down, *h));
+    }
+    /// Drops downloads that nobody waits for any more.
+    pub fn keep_downloads(&self, still: impl Fn(&Hash) -> bool) {
+        lock(&self.items).retain(|(w, h), _| *w == Way::Up || still(h));
+    }
+
+    /// Starts again what is due, and says when the next one is.
+    pub fn retry(self: &Arc<Wire>, everything: bool) -> Option<i64> {
+        let now = now_ms();
+        let (mut due, mut next) = (vec![], None::<i64>);
+        for ((way, h), i) in lock(&self.items).iter_mut() {
+            if let Flow::Failed(tries, at, _) = i.flow {
+                if at <= now || everything {
+                    (i.flow, i.tries) = (Flow::Waiting, tries);
+                    due.push(((self.clone(), *way, *h), i.content.size));
+                } else {
+                    next = Some(next.map_or(at, |n| n.min(at)));
+                }
+            }
+        }
+        for (j, size) in due {
+            self.pool.add(j, size);
+        }
+        next
+    }
+    pub fn progress(&self) -> Progress {
+        let mut p = Progress::default();
+        for ((way, _), i) in lock(&self.items).iter() {
+            if !matches!(i.flow, Flow::Done) {
+                let left = i.content.size.saturating_sub(i.moved);
+                match way {
+                    Way::Up => (p.up, p.up_bytes) = (p.up + 1, p.up_bytes + left),
+                    Way::Down => (p.down, p.down_bytes) = (p.down + 1, p.down_bytes + left),
+                }
+            }
+        }
+        p
+    }
+    pub fn issues(&self) -> Vec<Issue> {
+        let all = lock(&self.items);
+        all.values()
+            .filter_map(|i| if let Flow::Failed(_, _, Some(i)) = &i.flow { Some(i.clone()) } else { None })
+            .collect()
+    }
+
+    /// What is still wanted of these.
+    fn take(&self, way: Way, hashes: &[Hash]) -> Vec<(Hash, String, Arc<Content>)> {
+        let all = lock(&self.items);
+        let mut seen = HashSet::new();
+        hashes
+            .iter()
+            .filter(|h| seen.insert(**h))
+            .filter_map(|h| {
+                let i = all.get(&(way, *h))?;
+                matches!(i.flow, Flow::Waiting).then(|| (*h, i.path.clone(), i.content.clone()))
+            })
+            .collect()
+    }
+    fn wanted(&self, way: Way, h: &Hash) -> bool {
+        lock(&self.items).contains_key(&(way, *h))
+    }
+    fn moved(&self, way: Way, h: &Hash, bytes: u64) {
+        if let Some(i) = lock(&self.items).get_mut(&(way, *h)) {
+            i.moved = bytes;
+        }
+    }
+    fn done(&self, way: Way, h: &Hash) {
+        let path = {
+            let mut all = lock(&self.items);
+            let Some(i) = all.get_mut(&(way, *h)) else { return };
+            i.flow = Flow::Done;
+            i.path.clone()
+        };
+        self.tell(if way == Way::Up { Msg::Sent(path) } else { Msg::Got(*h) });
+    }
+    /// The file is not what it was when it was read, so its content is not wanted any more.
+    fn outdated(&self, h: &Hash) {
+        let gone = lock(&self.items).remove(&(Way::Up, *h));
+        if let Some(i) = gone {
+            self.disk.forget(&i.path);
+            self.tell(Msg::Look(i.path));
+        }
+    }
+    fn failed(&self, way: Way, h: &Hash, issue: Option<Issue>) {
+        let mut all = lock(&self.items);
+        let Some(i) = all.get_mut(&(way, *h)) else { return };
+        let now = now_ms();
+        i.flow = match issue {
+            // Not the fault of this file. The connection is looked after elsewhere.
+            None => Flow::Failed(i.tries, now + 5_000, None),
+            Some(mut s) => {
+                s.path = i.path.clone();
+                let wait = (60_000 << i.tries.min(6)).min(3_600_000);
+                Flow::Failed(i.tries + 1, now + wait, Some(s))
+            }
+        };
+        drop(all);
+        self.tell(Msg::Nudge);
+    }
+    fn refused(&self, way: Way, hashes: impl IntoIterator<Item = Hash>, f: &Fail) {
+        for h in hashes {
+            let issue = match f.code() {
+                _ if f.is_connection() => None,
+                "disk_full" => Some(Issue::new("disk_full", "", "The server's disk is full")),
+                "folder_missing" => {
+                    Some(Issue::new("server_refused", "", "The folder's disk is not there on the server"))
+                }
+                _ => Some(Issue::new("server_refused", "", f)),
+            };
+            self.failed(way, &h, issue);
+        }
+    }
+
+    // ---- Sending
+
+    fn send(&self, hashes: &[Hash]) {
+        let list = self.take(Way::Up, hashes);
+        if list.is_empty() {
+            return;
+        }
+        let contents: Vec<_> = list
+            .iter()
+            .map(|(h, _, c)| json!({"content_hash": h, "size": c.size, "blocks": c.blocks}))
+            .collect();
+        let body = Bytes::from(json!({ "contents": contents }).to_string());
+        let headers = [("content-type", "application/json")];
+        let answer = self.net.send("POST", &self.at("/uploads"), &headers, body);
+        let answer = answer.and_then(|b| {
+            serde_json::from_slice::<trove_core::proto::UploadResponse>(&b)
+                .map_err(|e| Fail::Offline(format!("the answer makes no sense: {e}")))
+        });
+        let answer = match answer {
+            Ok(a) => a,
+            Err(f) => {
+                // One bad item must not take the others with it.
+                if list.len() > 1 && !f.is_connection() {
+                    return list.iter().for_each(|(h, ..)| self.send(&[*h]));
+                }
+                return self.refused(Way::Up, list.iter().map(|l| l.0), &f);
+            }
+        };
+        let mut needed: HashMap<Hash, Vec<(u32, u32)>> =
+            answer.uploads.into_iter().map(|u| (u.content_hash, u.needed)).collect();
+        if let [(h, path, c)] = &list[..]
+            && c.blocks.len() > 1
+        {
+            return self.send_large(h, path, c, needed.remove(h).unwrap_or_default());
+        }
+        let (mut body, mut sent) = (Vec::new(), Vec::new());
+        for (h, path, c) in &list {
+            if needed.get(h).is_none_or(Vec::is_empty) {
+                self.done(Way::Up, h);
+                continue;
+            }
+            let data = self.disk.real.open_file(path).and_then(|f| {
+                let mut b = Vec::with_capacity(c.size as usize);
+                f.take(BLOCK_SIZE as u64 + 1).read_to_end(&mut b)?;
+                Ok(b)
+            });
+            match data {
+                Ok(d) if d.len() as u64 == c.size && c.blocks.first() == Some(&block_hash(&d)) => {
+                    frame::write(&mut body, h, 0, Some(&d));
+                    sent.push(*h);
+                }
+                Ok(_) => self.outdated(h),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => self.outdated(h),
+                Err(e) => self.failed(Way::Up, h, Some(Issue::from_io(path, &e))),
+            }
+        }
+        if sent.is_empty() {
+            return;
+        }
+        match self.net.send("POST", &self.at("/blocks"), &[], body.into()) {
+            Ok(_) => sent.iter().for_each(|h| self.done(Way::Up, h)),
+            Err(f) => self.refused(Way::Up, sent, &f),
+        }
+    }
+
+    fn send_large(&self, h: &Hash, path: &str, c: &Content, needed: Vec<(u32, u32)>) {
+        let todo: Vec<u32> = needed.iter().flat_map(|(a, b)| *a..=*b).collect();
+        let mut left: u64 = todo.iter().map(|i| block_len(c.size, u64::from(*i)) as u64).sum();
+        self.moved(Way::Up, h, c.size.saturating_sub(left));
+        let mut file = match self.disk.real.open_file(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return self.outdated(h),
+            Err(e) => return self.failed(Way::Up, h, Some(Issue::from_io(path, &e))),
+        };
+        for some in todo.chunks(BLOCKS) {
+            if self.stop.load(Ordering::Relaxed) || !self.wanted(Way::Up, h) {
+                return;
+            }
+            if self.pool.held() {
+                return self.failed(Way::Up, h, None);
+            }
+            let mut body = Vec::with_capacity(some.len() * (BLOCK_SIZE + frame::HEADER));
+            for i in some {
+                let mut b = vec![0; block_len(c.size, u64::from(*i))];
+                let got = file
+                    .seek(SeekFrom::Start(u64::from(*i) * BLOCK_SIZE as u64))
+                    .and_then(|_| file.read_exact(&mut b));
+                match got {
+                    Ok(()) if c.blocks.get(*i as usize) == Some(&block_hash(&b)) => {
+                        frame::write(&mut body, h, *i, Some(&b));
+                    }
+                    Err(e) if e.kind() != io::ErrorKind::UnexpectedEof => {
+                        return self.failed(Way::Up, h, Some(Issue::from_io(path, &e)));
+                    }
+                    _ => return self.outdated(h),
+                }
+            }
+            let bytes = (body.len() - some.len() * frame::HEADER) as u64;
+            if let Err(f) = self.net.send("POST", &self.at("/blocks"), &[], body.into()) {
+                return self.refused(Way::Up, [*h], &f);
+            }
+            left -= bytes;
+            self.moved(Way::Up, h, c.size - left);
+        }
+        self.done(Way::Up, h);
+    }
+
+    // ---- Fetching
+
+    fn fetch(&self, hashes: &[Hash]) {
+        let list = self.take(Way::Down, hashes);
+        let total: u64 = list.iter().map(|(_, _, c)| c.size).sum();
+        if let Ok((free, _)) = self.disk.real.free_bytes()
+            && free < total + RESERVE
+        {
+            for (h, ..) in &list {
+                self.failed(
+                    Way::Down,
+                    h,
+                    Some(Issue::new("disk_full", "", "This computer's disk is nearly full")),
+                );
+            }
+            return;
+        }
+        if let [(h, path, c)] = &list[..]
+            && c.blocks.len() > 1
+        {
+            return match self.fetch_large(h, c) {
+                Ok(true) => self.done(Way::Down, h),
+                Ok(false) => {}
+                Err(e) => self.not_fetched(h, path, e),
+            };
+        }
+        if list.is_empty() {
+            return;
+        }
+        let want: HashMap<Hash, &(Hash, String, Arc<Content>)> = list.iter().map(|l| (l.0, l)).collect();
+        let mut open: HashSet<Hash> = want.keys().copied().collect();
+        let body = Bytes::from(json!({"contents": list.iter().map(|l| l.0).collect::<Vec<_>>()}).to_string());
+        let headers = [("content-type", "application/json")];
+        let mut buf: Vec<u8> = Vec::new();
+        let read = self.net.read("POST", &self.at("/contents/fetch"), &headers, body, |b| {
+            buf.extend_from_slice(&b);
+            let mut at = 0;
+            while let Some(head) = buf.get(at..at + frame::HEADER) {
+                let len = u32::from_le_bytes(head[36..40].try_into().expect("4 bytes"));
+                let size = if len == frame::UNAVAILABLE { 0 } else { len as usize };
+                let Some(one) = buf.get(at..at + frame::HEADER + size) else { break };
+                let f = frame::parse(one)?.remove(0);
+                if let Some((h, path, c)) = want.get(&f.content).filter(|w| open.remove(&w.0)) {
+                    let right = |d: &&[u8]| {
+                        d.len() as u64 == c.size && c.blocks.first().is_none_or(|b| *b == block_hash(d))
+                    };
+                    match f.data {
+                        None => self.failed(Way::Down, h, Some(Issue::new("server_refused", "", MISSING))),
+                        Some(d) => match f.data.filter(right).map(|_| self.store(h, d)) {
+                            Some(Ok(())) => self.done(Way::Down, h),
+                            Some(Err(e)) => self.failed(Way::Down, h, Some(Issue::from_io(path, &e))),
+                            // Damaged on its way. Asking again helps.
+                            None => self.failed(Way::Down, h, None),
+                        },
+                    }
+                }
+                at += frame::HEADER + size;
+            }
+            buf.drain(..at);
+            Ok(())
+        });
+        match read {
+            Err(Broken::Net(f)) => self.refused(Way::Down, open, &f),
+            _ => open.iter().for_each(|h| self.failed(Way::Down, h, None)),
+        }
+    }
+
+    fn not_fetched(&self, h: &Hash, path: &str, e: Broken) {
+        match e {
+            Broken::Net(f) if matches!(f.code(), "not_found" | "gone") => {
+                self.failed(Way::Down, h, Some(Issue::new("server_refused", "", MISSING)));
+            }
+            Broken::Net(f) => self.refused(Way::Down, [*h], &f),
+            Broken::Local(e) => {
+                let i = match e.downcast_ref::<io::Error>() {
+                    Some(e) => Issue::from_io(path, e),
+                    None => Issue::new("file_busy", "", e),
+                };
+                self.failed(Way::Down, h, Some(i));
+            }
+        }
+    }
+
+    /// Puts a small file into staging.
+    fn store(&self, h: &Hash, data: &[u8]) -> io::Result<()> {
+        let (tmp, to) = (format!("{STAGING}/{h}.tmp"), part(h));
+        if self.disk.stat(&to)?.is_some() {
+            return Ok(());
+        }
+        let _ = self.disk.remove(&tmp);
+        let mut f = self.disk.real.open_write(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        self.disk.rename(&tmp, &to)
+    }
+
+    /// Returns false if it was not wanted to the end.
+    fn fetch_large(&self, h: &Hash, c: &Content) -> std::result::Result<bool, Broken> {
+        fn local(e: io::Error) -> Broken {
+            Broken::Local(e.into())
+        }
+        let (tmp, to) = (format!("{STAGING}/{h}.tmp"), part(h));
+        if self.disk.stat(&to).map_err(local)?.is_some() {
+            return Ok(true);
+        }
+        let mut f = self.disk.real.open_write(&tmp).map_err(local)?;
+        // What is there from an earlier attempt counts as far as it is right.
+        let mut have = 0;
+        let mut b = vec![0; BLOCK_SIZE];
+        while have < c.blocks.len() {
+            let b = &mut b[..block_len(c.size, have as u64)];
+            if f.read_exact(b).is_err() || block_hash(b) != c.blocks[have] {
+                break;
+            }
+            have += 1;
+        }
+        let start = have as u64 * BLOCK_SIZE as u64;
+        f.set_len(start).and_then(|()| f.seek(SeekFrom::Start(start))).map_err(local)?;
+        self.moved(Way::Down, h, start);
+        if have < c.blocks.len() {
+            let (range, path) = (format!("bytes={start}-"), self.at(&format!("/contents/{h}")));
+            let mut buf: Vec<u8> = Vec::with_capacity(BLOCK_SIZE + (1 << 20));
+            let mut halt = false;
+            let read = self.net.read("GET", &path, &[("range", &range)], Bytes::new(), |b| -> Result<()> {
+                buf.extend_from_slice(&b);
+                while have < c.blocks.len() && buf.len() >= block_len(c.size, have as u64) {
+                    if self.stop.load(Ordering::Relaxed) || self.pool.held() || !self.wanted(Way::Down, h) {
+                        halt = true;
+                        return Err("stopped".into());
+                    }
+                    let n = block_len(c.size, have as u64);
+                    if block_hash(&buf[..n]) != c.blocks[have] {
+                        halt = true;
+                        return Err("damaged on its way".into());
+                    }
+                    f.write_all(&buf[..n])?;
+                    buf.drain(..n);
+                    have += 1;
+                    self.moved(Way::Down, h, (have as u64 * BLOCK_SIZE as u64).min(c.size));
+                }
+                Ok(())
+            });
+            if halt {
+                self.failed(Way::Down, h, None);
+                return Ok(false);
+            }
+            read?;
+            if have < c.blocks.len() {
+                return Err(Fail::Offline("the answer was cut short".into()).into());
+            }
+        }
+        f.sync_all().map_err(local)?;
+        drop(f);
+        self.disk.rename(&tmp, &to).map_err(local)?;
+        Ok(true)
+    }
+}
+
+const MISSING: &str = "The server does not have this content at the moment";

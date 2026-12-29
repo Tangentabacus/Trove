@@ -49,7 +49,7 @@ fn never_leaves_the_folder() {
     assert!(d.read("../secret").is_err());
     assert_eq!(fs::read_dir(&out.0).unwrap().count(), 1);
     // A stream inside a file is not a file.
-    fs::write(t.0.join("a:hidden"), "x").unwrap();
+    fs::write(format!("{}:hidden", t.0.join("a").display()), "x").unwrap();
     assert!(d.stat("a:hidden").unwrap().is_none());
     assert_eq!(d.names("").unwrap().len(), 2);
 }
