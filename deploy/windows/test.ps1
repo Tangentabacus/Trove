@@ -201,6 +201,22 @@ if ($LASTEXITCODE) { throw 'The scheduled task is gone' }
 Say 'Updating by itself'
 $log = "$env:LOCALAPPDATA\Trove\update.log"
 $old = Trove version
+# Ticks a box in the question. Its words are not a window of their own, so this asks as a screen reader does.
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+function Tick($name) {
+    $ui = [Windows.Automation.AutomationElement]
+    foreach ($w in $ui::RootElement.FindAll('Children', [Windows.Automation.PropertyCondition]::new($ui::NameProperty, 'Trove'))) {
+        foreach ($b in $w.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)) {
+            $toggle = $null
+            if (-not $b.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref] $toggle)) { continue }
+            Write-Host "box: $($b.Current.Name), $($toggle.Current.ToggleState)"
+            if ($b.Current.Name -ne $name) { continue }
+            if ($toggle.Current.ToggleState -ne 'On') { $toggle.Toggle() }
+            return $toggle.Current.ToggleState -eq 'On'
+        }
+    }
+    $false
+}
 function Restart-App { Get-Process Trove -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1; Start-Process "$app\Trove.exe" -ArgumentList '--background' }
 $web = Start-Process python -PassThru -WindowStyle Hidden -ArgumentList "-m http.server 18080 --bind 127.0.0.1 --directory `"$((Resolve-Path $Updates).Path)`""
 $env:TROVE_UPDATES = "http://127.0.0.1:18080 $((Get-Content "$Updates\key" -Raw).Trim())"
@@ -209,7 +225,7 @@ Until 'the update is downloaded' 90 { (Test-Path $log) -and (Get-Content $log -R
 Start-Sleep 3
 Picture '8-update'
 if ((Trove version) -ne $old) { throw 'It updated without asking' }
-Until 'the box can be ticked' 20 { [Win]::Press('Trove', 'Always automatically update Trove') }
+Until 'the box is ticked' 20 { Tick 'Always automatically update Trove' }
 Start-Sleep 1
 Picture '8-update-always'
 if (-not [Win]::Press('Trove', 'Update')) { throw 'There is no button to update' }
