@@ -71,7 +71,7 @@ Secrets never appear. Values under `data` only gain fields over time.
 | `key.updated` | Label or scopes changed | `target_key_id`, `before`, `after` |
 | `key.rolled` | | `target_key_id`, `grace_until`, `devices_revoked` |
 | `key.revoked` | | `target_key_id`, `devices_revoked` |
-| `device.registered` | | `kind`, `shared`, `platform`, `app_version` |
+| `device.registered` | | `added_by` (a device, if a handoff was used), `kind`, `shared`, `platform`, `app_version` |
 | `device.updated` | Renamed | `target_device_id`, `before`, `after` |
 | `device.revoked` | One per device, also when caused by a key | `target_device_id`, `cause` |
 | `device.issue` | A device reported a new problem | `issue`, `detail` |

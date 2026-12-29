@@ -80,6 +80,8 @@ Another disk can be chosen, which suits large media libraries.
 
 It never deletes its token, state or local files because of an error.
 
+**Adding another computer** needs no key and no administrator. "Add a computer" in the tray app shows a link and QR code that works once, for 10 minutes, and gives the new computer the same access.
+
 **Pairing again** is needed only after a revocation, or if the server lost the device in a restore. It takes a pairing link, keeps the folders and their state, and transfers nothing again.
 
 **Sleep.** While transfers are waiting and the computer is on mains power, the engine asks it not to sleep. The screen can still turn off and lock. This can be switched off.
@@ -90,7 +92,7 @@ It never deletes its token, state or local files because of an error.
 
 ## 5. Desktop, Documents and other personal folders
 
-The tray app offers Desktop, Documents and Pictures as checkboxes. Each becomes its own server folder, named like `Desktop (sam-laptop)`, which the user owns. The key needs the `folders.create` scope for this.
+The tray app offers Desktop, Documents and Pictures as checkboxes. **By default they are the same on all of a person's computers**: the first computer creates server folders such as `Documents (Sam)`, and later computers using that key join them. Sit down at another of your computers and your files are there. "Keep separate for this computer" makes a folder of its own instead, named like `Desktop (sam-laptop)`, for anyone who only wants a backup. The key needs the `folders.create` scope.
 
 - **In place.** Folders stay where the operating system put them. Trove never redirects or moves them, so pausing or uninstalling it leaves every file where it was.
 - **Joining never deletes.** Connecting a folder with files to a server folder with files merges them. Files that differ are both kept.
@@ -119,11 +121,23 @@ A device chooses which server folders to sync, and can skip any subfolder of the
 
 This lets a laptop with a small disk use part of a large media library. On-demand files in Phase 3 add seeing everything and downloading on use.
 
-## 8. Tests for Phase 2
+## 8. Moving from Nextcloud
+
+Nextcloud normally keeps each user's files as ordinary files in `<data directory>/<user>/files`, so nothing has to be exported.
+
+1. **Server.** Back up. Stop Nextcloud. Mount that `files` directory at `/data/files/<name>` and adopt it. It is indexed in place.
+2. **Computers.** Quit the Nextcloud client and stop it from starting. In Trove, connect the same local folder to the new server folder. Files that match are recognised and not transferred again; files that differ are both kept, which also rescues anything Nextcloud never uploaded.
+3. **Check.** Each computer shows what it found: matched, only here, only on the server, and different.
+
+This does not work if Nextcloud's server-side encryption was turned on, or if it stores files in object storage. Those must be downloaded through Nextcloud first. Nextcloud's old versions, trash, shares, calendars and contacts do not move. Keep the Nextcloud backup until the week of unattended use has passed.
+
+## 9. Tests for Phase 2
 
 | Test | Passes when |
 |---|---|
 | The same folder on a Mac, a Windows laptop and a Linux server, with accented, upper and lower case names | All hold the same files; names one of them cannot store are listed as issues |
+| A copy of a real Nextcloud library and a computer that was synced to it | Joins with no file lost and no matching file transferred again |
+| Second computer added from the first | It has the same Desktop and Documents, with no key typed |
 | 200 GB of video with one locked, one unreadable and one endlessly changing file, left alone | All the others arrive, and exactly three issues are listed |
 | Three Windows users take turns on one computer with a team folder, creating and moving in files | Each can open every file, and the server sees one device |
 | Windows password reset by an administrator; reboot; server address change; 60 days offline | Syncing resumes with no action beyond signing in to Windows |

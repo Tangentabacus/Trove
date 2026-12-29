@@ -8,7 +8,7 @@ There are no accounts. A key is both the identity and the permission.
 |---|---|---|
 | `trv_` | Key secret | Until rolled or revoked |
 | `trd_` | Device token | Until revoked; browser tokens expire after 12 idle hours |
-| `trh_` | Browser handoff code | One use, 60 seconds |
+| `trh_` | Handoff code, to add a browser or a computer | One use; 60 seconds for a browser, 10 minutes for a computer |
 | `trl_` | Content link code, for one file or directory | 1 hour |
 
 All have the same form: the prefix, 32 characters of secret, and 4 of checksum.
@@ -99,11 +99,13 @@ A `sync` device may be marked `shared`, meaning that several people on that comp
 
 `revoke_device` ends the token and closes its stream. A `direct` device cannot be revoked alone; roll the key. Files already on a revoked device stay there, because the server cannot reach into it.
 
+**Adding a computer from a computer.** `create_handoff` with `kind: sync` lets any `sync` or `browser` device add another device to the same key, without the key secret. The new one never has more access than the key's folder roles. The risk is that a stolen, unlocked computer could add another, so each addition is logged, and `revoke_device` on a device also ends every device added through it unless told otherwise.
+
 ## 5. The dashboard
 
 The user pastes a key, and the page registers a `browser` device and drops the key. The token lives in `sessionStorage`, so closing the tab ends the session. There are no cookies, so cross-site request forgery does not apply. Pages are served with a strict content security policy: scripts from the server itself only, and nothing inline.
 
-**Opening the log from the tray.** The tray calls `create_browser_link` and opens the returned URL. The code is in the URL fragment, which browsers do not send. The page exchanges it through `register_device`. A device made this way has no scopes.
+**Opening the log from the tray.** The tray calls `create_handoff` with `kind: browser` and opens the returned URL. The code is in the URL fragment, which browsers do not send. The page exchanges it through `register_device`. A device made this way has no scopes.
 
 ## 6. First run
 

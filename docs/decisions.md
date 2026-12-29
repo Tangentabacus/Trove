@@ -29,6 +29,21 @@ On 2026-12-29 Travis set the test: universal, scrappy, just works, and whatever 
 
 Still out of v1, and compatible with the test: mobile apps, public links, document editing, photo AI, generated previews, and replication between servers.
 
+## Lessons from other products
+
+Trove replaces a Nextcloud installation that needs constant attention.
+
+| Product | What works | In Trove |
+|---|---|---|
+| OneDrive | [Files On-Demand](https://support.microsoft.com/en-us/onedrive/save-disk-space-with-onedrive-files-on-demand-for-windows): everything is visible at once and downloads on use | Phase 3 |
+| OneDrive | Desktop, Documents and Pictures [follow the person](https://learn.microsoft.com/sharepoint/redirect-known-folders) | The same on all of a person's computers by default, without moving the folders |
+| OneDrive | [Silent sign-in](https://learn.microsoft.com/sharepoint/ideal-state-configuration) from the Windows account. It fails when that account does | Pair once, no account behind it, and add a computer from another |
+| Synology Drive | Team folders are ordinary directories on the server | The same, and [unlike Synology](https://www.synology.com/dsm/7.4/software_spec/synology_drive) a mounted directory works too |
+| Synology Drive | File locking for teams | Not planned. Both versions are kept |
+| Synology Drive | One-way backup tasks, and filters by size or type | Not planned |
+| Dropbox | [Rebuilt its engine](https://dropbox.tech/infrastructure/rewriting-the-heart-of-our-sync-engine) around stable IDs, atomic moves, strict invariants and seeded random tests | The same foundations, from the start |
+| Nextcloud | What to avoid: the client [works out what changed](https://docs.nextcloud.com/desktop/3.9/architecture.html) by comparing a tag on each directory, and skips directories whose tag it has seen. In [one user's report](https://help.nextcloud.com/t/files-silently-remain-missing-after-http-423-download-failures-desktop-reports-all-synced-until-parent-etag-changes/252913), files that failed to download were then skipped for good while the client said "All synced" | A numbered list of changes, each entry tracked until it is really on disk, and "Up to date" shown only when nothing is outstanding |
+
 ## Sync and storage
 
 ### D1. Ordinary files on the server

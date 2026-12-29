@@ -28,6 +28,7 @@ CREATE TABLE device (
   kind         TEXT NOT NULL CHECK (kind IN ('sync','browser','direct','library')),
   name         TEXT NOT NULL,
   token_hash   BLOB UNIQUE,                       -- NULL for 'direct' and 'library'
+  added_by     TEXT REFERENCES device,            -- the device whose handoff code was used
   shared       INTEGER NOT NULL DEFAULT 0,        -- used by several people on one computer
   platform     TEXT,
   app_version  TEXT,

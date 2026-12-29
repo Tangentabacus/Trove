@@ -29,7 +29,7 @@ If the response to a change is lost, sending it again could undo what someone di
 - A repeat by the same key returns the stored outcome and changes nothing. That holds for recursive deletes as a whole.
 - The same ULID with a different method, path, query or body gets `request_reused`.
 - A ULID whose built-in time is more than 7 days old gets `request_expired`, so even a very late repeat cannot run.
-- Secrets are never stored. A repeated `create_key`, `roll_key`, `register_device` or `create_browser_link` returns the result without its secret; if the first response was lost, roll the key or register again.
+- Secrets are never stored. A repeated `create_key`, `roll_key`, `register_device` or `create_handoff` returns the result without its secret; if the first response was lost, roll the key or register again.
 
 The dashboard, the client and official tools must always send it. Scripts may leave it out, and must then check the current state before retrying. `submit_ops` has its own protection ([protocol.md §6.1](protocol.md#61-batches)), and repeating `begin_uploads`, `upload_blocks` or `report_status` is harmless, so these ignore the header.
 
@@ -85,11 +85,13 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `get_device` | `GET /api/v1/devices/{device_id}` | any | read | yes | `api.called` |
 | `update_device` | `PATCH /api/v1/devices/{device_id}` | any | low | yes | `device.updated` |
 | `revoke_device` | `DELETE /api/v1/devices/{device_id}` | any | high | yes | `device.revoked` |
-| `create_browser_link` | `POST /api/v1/browser-link` | any | low | no | `api.called` |
+| `create_handoff` | `POST /api/v1/handoff` | any | low | no | `api.called` |
 
 - `get_self` returns the key's ID, label and scopes, its folders with roles, and the calling device.
 - `create_key` takes `label`, `scopes` (default none) and `access`, a list of `{folder_id, role}`. It returns the key, its `secret` and a `pairing_link`. This and `roll_key` are the only times the secret is shown.
 - `update_key` takes `label` and `scopes`.
+- `create_handoff` takes `kind` (`browser` or `sync`) and returns a one-time link ([keys.md §4](keys.md#4-lifecycle-of-a-device)).
+- `revoke_device` takes `keep_added` (default false): whether devices added through this one survive.
 - `roll_key` takes `grace_seconds` and `revoke_devices`; see [keys.md §3](keys.md#3-lifecycle-of-a-key).
 - `get_key` includes when the key was last used and its devices.
 - `register_device` takes `kind` (`sync` or `browser`), `name`, `shared` (default false), `platform` and `app_version`. It returns the device and its `token`.
