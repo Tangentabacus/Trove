@@ -74,7 +74,7 @@ When a device replaces or deletes a file, the server moves the old one into `ver
 
 When something else on the server overwrites or deletes a file directly, the old content is gone from the server before Trove sees it. The index records the change as `lost_at`, and any device holding a copy from before it moves that copy to its own `.trove/kept/` for the same period, instead of discarding it ([protocol.md §7.4](protocol.md#74-apply)). A snapshot feature of the server's file system is the full answer for people who edit heavily there.
 
-**Space comes first.** If free space falls below `min_free_bytes` (default 10 GiB, or 5% of a disk under 200 GiB), the oldest versions are purged early, which logs `file.purged` with cause `space`. If that is not enough, the server logs `server.disk_low` and refuses new uploads to that disk with `disk_full`. Everything else keeps working.
+**Space comes first.** If free space falls below `min_free_bytes` (default 10 GB, or 5% of a disk under 200 GB), the oldest versions are purged early, which logs `file.purged` with cause `space`. If that is not enough, the server logs `server.disk_low` and refuses new uploads to that disk with `disk_full`. Everything else keeps working.
 
 The `entry` row of a deleted file stays forever as a tombstone, so a device returning after a year deletes its copy instead of bringing the file back.
 

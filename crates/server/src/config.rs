@@ -25,7 +25,7 @@ pub const DAY: i64 = 86_400_000;
 
 /// 10 GiB, or 5% of a disk under 200 GiB.
 pub fn default_min_free(disk: u64) -> u64 {
-    if disk < 200 << 30 { disk / 20 } else { 10 << 30 }
+    (disk / 20).min(10_000_000_000)
 }
 
 impl Default for Config {

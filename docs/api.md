@@ -188,7 +188,7 @@ Filters, paging and visibility are in [events.md](events.md#4-who-sees-what).
 | `address` | from setup | The name or address other computers use, with a port if it is not 8443. Pairing links carry it, and the certificate covers it |
 | `retention_days` | 30 | How long old versions and deleted files are kept; 1 to 3650 |
 | `event_retention_days` | null | Null keeps events forever; otherwise at least 30 |
-| `min_free_bytes` | 10 GiB, or 5% of a disk under 200 GiB | Below this much free space, purge the oldest versions, then refuse uploads |
+| `min_free_bytes` | 10 GB, or 5% of a disk under 200 GB | Below this much free space, purge the oldest versions, then refuse uploads |
 | `scrub_interval_days` | 30 | How often every file is verified |
 | `silent_after_days` | 3 | Log `device.silent` for a device not heard from for this long |
 | `tls_names` | `[]` | Extra names and addresses for the certificate |

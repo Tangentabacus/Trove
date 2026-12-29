@@ -1,1 +1,142 @@
+// Starts the page: setup, signing in, and moving between views.
+import { api, h, icon, button, session, onSignedOut, toast, words, all } from '/lib.js';
+import { filesView, addFolder } from '/files.js';
+import { overview, devices, people, activity, settings } from '/admin.js';
+import { setup, signIn } from '/setup.js';
 
+const root = document.getElementById('app');
+let me, folders = [], days = 30;
+const live = { head: null, reload: () => start() };
+
+// What this browser is called in the list of devices.
+function name() {
+  const u = navigator.userAgent;
+  const b = /Edg\//.test(u) ? 'Edge' : /Firefox\//.test(u) ? 'Firefox' : /Chrome\//.test(u) ? 'Chrome' : /Safari\//.test(u) ? 'Safari' : 'Browser';
+  const s = /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) ? 'iPad' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Windows' : /Mac OS/.test(u) ? 'Mac' : /Linux/.test(u) ? 'Linux' : '';
+  return s ? `${b} on ${s}` : b;
+}
+// Trades a key or a one-time code for a token that ends with this tab.
+async function register(secret) {
+  const d = await api('POST', 'devices', { kind: 'browser', name: name() }, { token: secret });
+  session.token = d.token;
+}
+
+async function start() {
+  const code = /^#code=(trh_\w+)$/.exec(location.hash)?.[1];
+  if (code) {
+    history.replaceState(null, '', '/');
+    session.token = null;
+    await register(code).catch(e => toast(e.code === 'unauthorized' ? 'That link has been used or is too old.' : words(e), true));
+  }
+  try {
+    if (!session.token) {
+      const { status } = await api('GET', 'health', undefined, { token: '' });
+      const enter = async key => { await register(key); await start(); };
+      return status === 'setup_required' ? setup(root, enter) : signIn(root, enter);
+    }
+    me = await api('GET', 'self');
+    folders = (await all('folders')).map(f => ({ ...f, admin: me.scopes.includes('admin') }));
+    if (sees('audit.read')) days = (await api('GET', 'config').catch(() => null))?.retention_days ?? 30;
+    folders.forEach(f => { f.retention = days; });
+  } catch (e) {
+    if (!session.token && e.status === 401) return start();
+    root.replaceChildren(h('div.center', h('div.panel', h('h1', 'Trove'), h('p', words(e)), button('Try again', start, 'main'))));
+    return;
+  }
+  frame();
+  listen();
+}
+onSignedOut(() => { hints?.abort(); start(); });
+
+const sees = scope => me.scopes.includes('admin') || me.scopes.includes(scope);
+let main;
+function frame() {
+  main = h('main');
+  const side = h('nav.side', { 'aria-label': 'Main' });
+  const close = () => { side.classList.remove('open'); document.querySelector('.veil')?.remove(); };
+  const open = () => { side.classList.add('open'); side.after(h('div.veil', { onclick: close })); };
+  const to = (hash, pic, text) => h('a', { href: hash, onclick: close }, icon(pic), h('span.cut', text));
+  const brand = () => h('a.brand', { href: '#/' }, h('img', { src: '/icon.svg', alt: '' }), h('span.cut', me.server_name));
+  side.append(...[
+    brand(), h('h3', 'Folders'), ...folders.filter(f => f.role).map(f => to(`#/files/${f.folder_id}`, 'folder', f.name)),
+    sees('folders.create') && button([icon('plus'), 'Add a folder'], () => addFolder(me, start), 'plain'),
+    folders.some(f => f.role) && to('#/trash', 'trash', 'Deleted files'),
+    h('h3', 'Trove'), sees('audit.read') && to('#/server', 'heart', 'Overview'), to('#/computers', 'laptop', 'Computers'), sees('audit.read') && to('#/keys', 'key', 'Keys'),
+    to('#/activity', 'list', 'Activity'), to('#/settings', 'gear', 'Settings'),
+  ].filter(Boolean));
+  root.replaceChildren(h('div.shell', h('header.topbar', button(icon('menu'), open, 'plain', { 'aria-label': 'Menu' }), brand()), side, main));
+  show();
+}
+
+let turn = 0;
+async function show() {
+  if (!me || !main?.isConnected) return;
+  const [path, search] = location.hash.replace(/^#/, '').split('?');
+  const [, view, folder, entry] = path.split('/'), params = new URLSearchParams(search);
+  document.querySelectorAll('.side a').forEach(a => {
+    const h = a.getAttribute('href');
+    const on = h !== '#/' && (path === h.slice(1) || path.startsWith(h.slice(1) + '/'));
+    on ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+  });
+  const mine = ++turn, fresh = h('main');
+  main.replaceWith(fresh);
+  main = fresh;
+  live.head = null;
+  scrollTo(0, 0);
+  const usable = folders.filter(f => f.role);
+  try {
+    if (view === 'files') {
+      const f = usable.find(f => f.folder_id === folder);
+      if (f) await filesView(main, f, entry, { live });
+      else main.append(h('p', 'That folder is not there, or you may not see it.'));
+    } else if (view === 'trash') {
+      if (!folder && usable.length === 1) return void location.replace(`#/trash/${usable[0].folder_id}`);
+      if (!folder) main.append(h('h1', 'Deleted files'), h('p', 'Of which folder?'), h('div.list', usable.map(f => h('div.item', icon('folder', 'folder'), h('a.name', { href: `#/trash/${f.folder_id}` }, f.name)))));
+      else await filesView(main, usable.find(f => f.folder_id === folder), undefined, { trash: true, live });
+    } else if (view === 'server') await overview(main, me);
+    else if (view === 'computers') await devices(main, me);
+    else if (view === 'keys') await people(main, me, folders);
+    else if (view === 'activity') await activity(main, me, folders, params);
+    else if (view === 'settings') await settings(main, me);
+    else if (usable.length) location.replace(`#/files/${usable[0].folder_id}`);
+    else main.append(h('div.empty', icon('folder'), h('h1', 'No folder yet'), h('p', sees('folders.create') ? 'Add one to begin.' : 'Ask the person who runs this server to give your key access to a folder.'),
+      sees('folders.create') && button('Add a folder', () => addFolder(me, start), 'main')));
+  } catch (e) {
+    if (mine === turn) main.append(h('div.note.bad', h('p', words(e))), button('Try again', show));
+    if (!e.code) console.error(e);
+  }
+}
+addEventListener('hashchange', () => /^#code=/.test(location.hash) ? start() : show());
+
+// Hints from the server. EventSource cannot send a header, so the stream is read by hand.
+let hints;
+async function listen() {
+  hints?.abort();
+  const mine = hints = new AbortController();
+  for (let wait = 1000; !mine.signal.aborted && session.token;) {
+    try {
+      const r = await api('GET', 'stream', undefined, { raw: true, signal: mine.signal, tries: 1 });
+      const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+      let text = '';
+      wait = 1000;
+      for (; ;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += value;
+        const parts = text.split('\n\n');
+        text = parts.pop();
+        for (const p of parts) {
+          const kind = /^event: (.*)$/m.exec(p)?.[1], data = JSON.parse(/^data: (.*)$/m.exec(p)?.[1] ?? '{}');
+          if (kind === 'head') live.head?.(data.folder_id);
+          if (kind === 'access' || (kind === 'bye' && data.reason === 'revoked')) return start();
+        }
+      }
+    } catch {
+      if (mine.signal.aborted) return;
+    }
+    await new Promise(r => setTimeout(r, wait));
+    wait = Math.min(wait * 2, 30000);
+  }
+}
+
+start();
