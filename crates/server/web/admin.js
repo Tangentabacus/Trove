@@ -10,17 +10,27 @@ export async function health(me) {
   const [s, devices] = await Promise.all([wide ? api('GET', 'status') : null, all('devices')]);
   const notes = s ? problems(s) : [];
   let syncing = 0;
-  for (const d of devices.filter(d => d.kind === 'sync' && !d.revoked_at)) {
-    const here = Date.now() - new Date(d.last_seen_at) < 120000;
+  const conflicts = new Map(), online = d => Date.now() - new Date(d.last_seen_at) < 120000;
+  const computers = devices.filter(d => d.kind === 'sync' && !d.revoked_at).sort((a, b) => new Date(b.last_seen_at) - new Date(a.last_seen_at));
+  for (const d of computers) {
+    const here = online(d);
     if (here && d.folders.some(f => f.state === 'syncing' && f.pending?.count)) syncing++;
     for (const f of d.folders) {
-      const n = f.issues?.length;
+      const issues = (f.issues ?? []).filter(i => i.issue !== 'conflict'), n = issues.length;
+      // All computers have the same conflicts. One that is away may not know that they were settled.
+      const c = conflicts.get(f.name);
+      if (!c) conflicts.set(f.name, new Map(two(f)));
+      else if (here) for (const [path, i] of two(f)) c.set(path, i);
       if (f.state === 'stopped') notes.push(['warn', [`${d.name} has stopped syncing ${f.name}. ${f.reason || ''} Open Trove on that computer to settle it.`]]);
-      else if (n) notes.push(['warn', [`${count(n, 'item')} in ${f.name} cannot sync on ${d.name}. Open Trove on that computer to settle ${n === 1 ? 'it' : 'them'}. `, h('details', h('summary.small', 'Show'), f.issues.map(i => h('p.small', h('span.mono', i.path ?? ''), ' ', i.detail ?? i.issue)))]]);
+      else if (n) notes.push(['warn', [`${count(n, 'item')} in ${f.name} cannot sync on ${d.name}. Open Trove on that computer to settle ${n === 1 ? 'it' : 'them'}. `, h('details', h('summary.small', 'Show'), issues.map(i => h('p.small', h('span.mono', i.path ?? ''), ' ', i.detail ?? i.issue)))]]);
     }
+  }
+  for (const [name, c] of conflicts) {
+    if (c.size) notes.push(['warn', [`${count(c.size, 'item')} in ${name} ${c.size === 1 ? 'has' : 'have'} two versions, because of changes in two places. Open Trove on a computer that syncs it to choose. `, h('details', h('summary.small', 'Show'), [...c.keys()].map(path => h('p.small', h('span.mono', path))))]]);
   }
   return { status: s, notes, syncing };
 }
+const two = f => (f.issues ?? []).filter(i => i.issue === 'conflict').map(i => [i.path, i]);
 
 function problems(s) {
   const notes = [];
@@ -109,7 +119,7 @@ export async function connect(main, me, name) {
   add(main, h('p', h('a', { href: '#/' }, name ? 'Not now' : 'Back to my files')));
 }
 
-const state = (d, f) => f.state === 'stopped' ? ['bad', f.reason || 'Stopped'] : f.state === 'paused' ? ['warn', 'Paused'] : f.issues?.length ? ['warn', count(f.issues.length, 'item') + ' cannot sync']
+const state = (d, f) => f.state === 'stopped' ? ['bad', f.reason || 'Stopped'] : f.state === 'paused' ? ['warn', 'Paused'] : f.issues?.length ? ['warn', two(f).length < f.issues.length ? count(f.issues.length - two(f).length, 'item') + ' cannot sync' : count(f.issues.length, 'item') + ' with two versions']
   : f.behind || f.pending?.count ? ['', `${count((f.behind || 0) + (f.pending?.count || 0), 'change')} to go`] : ['good', 'Up to date'];
 
 const SCOPES = [['admin', 'Run the server', 'Keys, folders, settings. Not the right to read files.'], ['audit.read', 'See everything that happens', 'All events, computers and folders. No file contents.'],

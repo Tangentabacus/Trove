@@ -349,11 +349,12 @@ let failed = 0;
     });
     await step('a computer with a problem', async () => {
       const folder = (await call(laptop.token, 'GET', 'self')).access[0].folder_id;
-      await call(laptop.token, 'PUT', `folders/${folder}/status`, { cursor: '0', state: 'ok', pending: { count: 0, bytes: 0 }, issues: [{ issue: 'file_busy', path: '/plan.txt', detail: 'Another program is using it' }] });
+      await call(laptop.token, 'PUT', `folders/${folder}/status`, { cursor: '0', state: 'ok', pending: { count: 0, bytes: 0 }, issues: [{ issue: 'file_busy', path: '/plan.txt', detail: 'Another program is using it' }, { issue: 'conflict', path: '/a (conflict copy).txt', detail: 'There are two versions of a.txt' }] });
       await p.reload();
-      await health('Something needs your attention');
+      await health('2 things need your attention');
       await p.click('.side .health a');
-      await p.waitForSelector('main .note.warn:has-text("cannot sync on sam-laptop")');
+      await p.waitForSelector('main .note.warn:has-text("1 item in"):has-text("cannot sync on sam-laptop")');
+      await p.waitForSelector('main .note.warn:has-text("1 item in"):has-text("has two versions")');
       await p.waitForTimeout(300);
       await shot(p, 'problem');
       await p.click('.side a:has(span:text-is("Keys and computers"))');

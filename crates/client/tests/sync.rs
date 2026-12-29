@@ -327,7 +327,8 @@ async fn conflicts_are_shown_and_settled() {
     let w = World::new().await;
     let token = w.admin.token.clone();
     let mut a = Computer::new(&w, &token).await;
-    let all = ["both.txt", "copy.txt", "current.txt"];
+    let long = format!("{}.txt", "long ".repeat(50));
+    let all = ["both.txt", "copy.txt", "current.txt", &long];
     for n in all {
         fs::write(a.at(n), "first").unwrap();
         has(&w.files().join(n), b"first", || a.status()).await;
@@ -346,15 +347,15 @@ async fn conflicts_are_shown_and_settled() {
     a.start();
     let mut h = a.feels("attention").await;
     for _ in 0..200 {
-        if h["problem_count"] == 3 && a.status()["folders"][0]["state"] == "ok" {
+        if h["problem_count"] == 4 && a.status()["folders"][0]["state"] == "ok" {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         h = a.health();
     }
-    assert_eq!(h["problem_count"], 3, "{h:#}");
-    assert_eq!(h["title"], "3 things need your attention");
-    assert_eq!(names(&a.at("")).len(), 6);
+    assert_eq!(h["problem_count"], 4, "{h:#}");
+    assert_eq!(h["title"], "4 things need your attention");
+    assert_eq!(names(&a.at("")).len(), 8);
     let find = |n: &str| {
         let p = h["problems"].as_array().unwrap().iter().find(|p| p["paths"][0] == n);
         p.unwrap_or_else(|| panic!("{n}: {h:#}")).clone()
@@ -364,6 +365,18 @@ async fn conflicts_are_shown_and_settled() {
     let (want_copy, want_current) = (copy_of("copy.txt"), read(&a.at(""), "current.txt"));
     assert_ne!(want_copy, read(&a.at(""), "copy.txt"));
 
+    // The server knows them too, so that its web page can show them.
+    let mut told = json!(null);
+    for _ in 0..300 {
+        told = w.admin.get("/api/v1/devices").await;
+        if told.to_string().matches("\"conflict\"").count() == 4 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(told.to_string().matches("\"conflict\"").count(), 4, "{told:#}");
+    a.ask(find(&long)["versions"][0]["keep"].clone()).await;
+
     let both = find("both.txt");
     assert_eq!(both["actions"][0]["label"], "Keep both");
     a.press(&both["actions"][0]).await;
@@ -371,7 +384,7 @@ async fn conflicts_are_shown_and_settled() {
     a.ask(find("current.txt")["versions"][0]["keep"].clone()).await;
     // They are gone from the list at once, and the server follows.
     assert_eq!(a.health()["problem_count"], 0);
-    let end = ["both (2).txt", "both.txt", "copy.txt", "current.txt"];
+    let end = ["both (2).txt", "both.txt", "copy.txt", "current.txt", &long];
     until("the server has the same", || names(&w.files()) == end).await;
     a.settled().await;
     assert_eq!(names(&a.at("")), end);
@@ -388,7 +401,7 @@ async fn conflicts_are_shown_and_settled() {
     );
     // What was not wanted can be got back on the server.
     let gone = w.admin.get(&w.at("/entries?deleted=true")).await;
-    assert_eq!(gone["items"].as_array().unwrap().len(), 2, "{gone:#}");
+    assert_eq!(gone["items"].as_array().unwrap().len(), 3, "{gone:#}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

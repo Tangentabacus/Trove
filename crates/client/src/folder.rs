@@ -973,8 +973,12 @@ impl Worker {
         let issues: Vec<Value> = v
             .issues
             .iter()
-            .take(200)
             .map(|i| json!({"issue": i.issue, "path": format!("/{}", i.path), "detail": i.detail}))
+            .chain(v.conflicts.iter().map(|p| {
+                let name = split(&p.path).1;
+                json!({"issue": "conflict", "path": format!("/{}", p.copy_path), "detail": format!("There are two versions of {name}")})
+            }))
+            .take(200)
             .collect();
         let mut status = json!({
             "cursor": cursor, "state": state, "issues": issues,
@@ -1018,10 +1022,17 @@ impl Open {
         let mut out = Vec::new();
         for c in saved.conflicts()? {
             let Some(name) = trove_core::name::conflict_of(&c.name) else { continue };
-            let key = trove_core::name::key(&name);
-            let Some(b) = saved.base_child(c.parent.as_deref(), &key)?.filter(|b| b.id != c.id) else {
-                continue;
+            let parent = c.parent.as_deref();
+            let is_dir = c.kind == Kind::Dir;
+            // The name of a copy may be cut short, and then does not say what the original is called.
+            let cut =
+                if trove_core::name::maybe_cut(&c.name) { saved.base_children(parent)? } else { vec![] };
+            let long = cut.into_iter().find(|b| trove_core::name::is_conflict_of(&c.name, &b.name, is_dir));
+            let original = match long {
+                Some(b) => Some(b),
+                None => saved.base_child(parent, &trove_core::name::key(&name))?,
             };
+            let Some(b) = original.filter(|b| b.id != c.id) else { continue };
             let Some(dir) = saved.base_path(c.parent.as_deref())? else { continue };
             let (path, copy_path) = (join(&dir, &b.name), join(&dir, &c.name));
             // One may be gone from the disk before the server has heard of it.

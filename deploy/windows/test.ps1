@@ -20,6 +20,15 @@ function Picture($name) {
     [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
     $i.Save("$Pictures\$name.png")
 }
+# Temporary: puts a picture in the log.
+function Small($name) {
+    $i = [Drawing.Image]::FromFile("$Pictures\$name.png")
+    $m = New-Object IO.MemoryStream
+    $i.Save($m, [Drawing.Imaging.ImageFormat]::Jpeg)
+    $i.Dispose()
+    $b = [Convert]::ToBase64String($m.ToArray())
+    for ($n = 0; $n -lt $b.Length; $n += 4000) { Write-Host "PIC $name $($b.Substring($n, [math]::Min(4000, $b.Length - $n)))" }
+}
 function Until($what, $seconds, [scriptblock] $true_) {
     $end = (Get-Date).AddSeconds($seconds)
     while (-not (& $true_)) {
@@ -148,6 +157,9 @@ $lock.Close()
 Until 'the locked file followed once it was free' 120 { (There 'Files/locked.txt') -match 'locked' }
 
 Say 'Changes on the server'
+# Who looks at the window sees a problem there, and gets no notification.
+Get-Process Trove | ForEach-Object CloseMainWindow | Out-Null
+Until 'the window is closed' 20 { -not (Get-Process Trove | Where-Object MainWindowTitle) }
 wsl -u root -- sh -c "cd /root/trove/files/Files && echo changed there > Report.txt && rm -r many && echo x > 'aux.txt'"
 Until 'a change arrived' 90 { (Get-Content "$files\Report.txt" -Raw) -match 'changed there' }
 Until 'a deletion arrived' 90 { -not (Test-Path "$files\many") }
@@ -174,6 +186,7 @@ Until 'the file arrived under its new name' 60 { Test-Path "$files\aux_.txt" }
 Until 'nothing is wrong any more' 60 { (Health).state -eq 'ok' }
 Until 'the notification is gone' 20 { (Notes) -eq 0 }
 Picture '8-all-good'
+Small '8-all-good'
 Set-Content "$files\plan.txt" 'first' -NoNewline
 Until 'a plan is on the server' 60 { (There 'Files/plan.txt') -match 'first' }
 Until 'it is in step' 60 { (Health).state -eq 'ok' }
@@ -184,8 +197,13 @@ Set-Content "$files\plan.txt" 'from the laptop' -NoNewline
 Trove resume | Out-Null
 Until 'the conflict is shown' 60 { (Health).problems.versions }
 Until 'and Windows says so' 20 { (Notes) -eq 1 }
-Start-Sleep 3
+Start-Sleep 2
+Picture '8-notification'
+Start-Process 'trove:show'
+Until 'its button opens the window' 20 { Get-Process Trove | Where-Object MainWindowTitle }
+Start-Sleep 4
 Picture '8-conflict'
+Small '8-notification'; Small '8-conflict'
 Press ((Health).problems[0].versions | Where-Object path -like '*conflict copy*').keep
 Until 'the conflict is settled' 60 { (Health).state -eq 'ok' }
 Until 'on the server too' 60 { (wsl -u root -- sh -c 'ls /root/trove/files/Files | grep -c plan').Trim() -eq '1' }

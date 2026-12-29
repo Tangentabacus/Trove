@@ -39,12 +39,27 @@ pub fn conflict(name: &str, n: usize, is_dir: bool) -> String {
 
 /// What `conflict` was given, if the name looks like something it makes.
 pub fn conflict_of(name: &str) -> Option<String> {
+    conflict_parts(name).map(|(original, _)| original)
+}
+
+/// Whether `copy` is a name that `conflict` makes for `original`. Unlike `conflict_of`, this also
+/// knows the copies of long names, which are cut short to make room.
+pub fn is_conflict_of(copy: &str, original: &str, is_dir: bool) -> bool {
+    conflict_parts(copy).is_some_and(|(_, n)| conflict(original, n, is_dir) == copy)
+}
+
+/// Whether the name is so long that `conflict` may have cut it.
+pub fn maybe_cut(name: &str) -> bool {
+    // A character has up to 4 bytes, and is cut as a whole.
+    name.len() > MAX_NAME - 4
+}
+
+fn conflict_parts(name: &str) -> Option<(String, usize)> {
     let at = name.rfind(" (conflict copy")?;
     let (number, ext) = name[at + " (conflict copy".len()..].split_once(')')?;
-    let counted = |n: &str| n.strip_prefix(' ').is_some_and(|n| n.parse::<u32>().is_ok());
-    let right = (number.is_empty() || counted(number))
-        && (ext.is_empty() || (ext.starts_with('.') && ext.rfind('.') == Some(0)));
-    (right && at > 0).then(|| format!("{}{ext}", &name[..at]))
+    let n = if number.is_empty() { 1 } else { number.strip_prefix(' ')?.parse::<u32>().ok()? as usize };
+    let right = ext.is_empty() || (ext.starts_with('.') && ext.rfind('.') == Some(0));
+    (right && at > 0).then(|| (format!("{}{ext}", &name[..at]), n))
 }
 
 /// `report.pdf` → `report (2).pdf`, for two files that both stay.
@@ -160,6 +175,15 @@ mod tests {
             assert_eq!(conflict_of(n), None, "{n}");
         }
         assert_eq!(numbered("report.pdf", 2, false), "report (2).pdf");
+        for n in
+            ["é".repeat(125) + ".pdf", "😀".repeat(63), "x".repeat(255), format!("a.{}", "b".repeat(250))]
+        {
+            for i in [1, 2, 40] {
+                let copy = conflict(&n, i, false);
+                assert!(is_conflict_of(&copy, &n, false) && maybe_cut(&copy), "{copy}");
+                assert!(!is_conflict_of(&copy, "other.pdf", false));
+            }
+        }
     }
 
     #[test]
