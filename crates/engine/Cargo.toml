@@ -1,0 +1,12 @@
+[package]
+name = "trove-engine"
+description = "Keeps a directory in step with a Trove index: scan, plan, record, apply"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+trove-core.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }

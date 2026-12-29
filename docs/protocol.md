@@ -148,7 +148,7 @@ The response has one result per operation, plus the folder's cursor after the co
 | `merged` | The server already had this; `entry_id` is the entry to use |
 | `conflict_won` | Your content is current; the other content was kept as `copy_id` |
 | `conflict_lost` | The other content is current; yours was kept as `copy_id` |
-| `superseded` | Not done, because something newer takes precedence; `reason` is `content_changed`, `not_empty`, `deleted` or `would_cycle` |
+| `superseded` | Not done, because something newer takes precedence; `reason` is `content_changed`, `not_empty`, `deleted`, `would_cycle` or `joined` |
 | `rejected` | Not possible; `reason` is `missing_content`, `invalid_name`, `invalid_content`, `unknown_entry`, `unknown_parent` or `too_deep` |
 
 ### 6.3 Commit rules
@@ -181,6 +181,7 @@ If an earlier operation in the batch was merged into another entry, later refere
 | Deleted | Restore it with the new content. `applied` |
 | Live, already with this content | `merged` |
 | Live, content equals `base_content` | Replace. `applied` |
+| Live, but a new file of the same batch was merged into it | The new content becomes a conflict copy beside it, because these are two files. `conflict_lost` |
 | Live, other content, which loses | Replace; the old content becomes a conflict copy beside it. `conflict_won` |
 | Live, other content, which wins | The new content becomes a conflict copy beside it. `conflict_lost` |
 
@@ -198,6 +199,7 @@ If an earlier operation in the batch was merged into another entry, later refere
 | Case | Result |
 |---|---|
 | Already deleted | `merged` |
+| A new item of the same batch was merged into it | `superseded: joined` |
 | A directory with live children | `superseded: not_empty` |
 | A file whose content differs from `base_content` | `superseded: content_changed` |
 | Otherwise | Becomes a tombstone; the content stays recoverable. `applied` |

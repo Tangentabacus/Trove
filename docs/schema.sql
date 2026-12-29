@@ -107,8 +107,11 @@ CREATE INDEX entry_content ON entry (content_hash);
 
 CREATE TABLE library (                            -- the engine's `base` for the server's own disk (protocol.md §7.1)
   entry_id     TEXT PRIMARY KEY REFERENCES entry,
+  folder_id    TEXT NOT NULL REFERENCES folder,
   parent_id    TEXT,
   name         TEXT NOT NULL,
+  name_key     TEXT NOT NULL,
+  type         TEXT NOT NULL CHECK (type IN ('file','dir')),
   content_hash BLOB,
   size         INTEGER,
   mtime_ns     INTEGER,
@@ -117,6 +120,8 @@ CREATE TABLE library (                            -- the engine's `base` for the
   verified_at  INTEGER,                           -- last scrub
   damaged      INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
+CREATE INDEX library_place ON library (folder_id, ifnull(parent_id, ''), name_key);
+CREATE INDEX library_file ON library (file_id);
 CREATE INDEX library_content ON library (content_hash);
 CREATE INDEX library_verified ON library (verified_at);
 
@@ -126,6 +131,7 @@ CREATE TABLE version (                            -- replaced or deleted files k
   content_hash  BLOB NOT NULL REFERENCES content,
   mtime         INTEGER NOT NULL,
   seq           INTEGER NOT NULL,                 -- change that had made it current
+  placed        INTEGER NOT NULL DEFAULT 0,       -- 1 once the file is in versions/; until then it is still elsewhere
   key_id        TEXT NOT NULL,                    -- who had made it current
   device_id     TEXT NOT NULL,
   superseded_at INTEGER NOT NULL
@@ -133,6 +139,7 @@ CREATE TABLE version (                            -- replaced or deleted files k
 CREATE INDEX version_entry ON version (entry_id, seq);
 CREATE INDEX version_content ON version (content_hash);
 CREATE INDEX version_expiry ON version (superseded_at);
+CREATE INDEX version_unplaced ON version (entry_id) WHERE placed = 0;
 
 CREATE TABLE change (                             -- append-only
   seq          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -147,6 +154,7 @@ CREATE TABLE change (                             -- append-only
   key_id       TEXT NOT NULL,
   device_id    TEXT NOT NULL
 );
+CREATE INDEX change_entry ON change (entry_id, seq);
 
 CREATE TABLE device_folder (                      -- sync state of one device in one folder
   device_id      TEXT NOT NULL REFERENCES device,

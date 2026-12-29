@@ -1,0 +1,720 @@
+//! Simulated devices and the server's own disk, making random changes with lost messages, stuck files
+//! and crashes. The commit rules and the database are the real ones; only the disks are in memory.
+//!
+//! Every run has to end with all disks equal to the index and no content lost.
+//! `TROVE_SEEDS=5000` runs more; `TROVE_SEED=17` runs one and prints what happened.
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+use trove_core::{
+    hash::{Content, Hash},
+    proto::{Batch, BatchResponse, ChangePage, Op},
+};
+use trove_engine::{
+    client::{Api, Client},
+    fs::{Fs, STAGING, join},
+    memfs::MemFs,
+    scan::{Marks, Options},
+    state::State,
+};
+use trove_server::{
+    db::Db,
+    event::Actor,
+    index::{self, Folder},
+    shelf::{Shelf, part},
+    sync,
+};
+
+const FOLDER: &str = "fld_test";
+const T0: i64 = 1_798_000_000_000;
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        // SplitMix64
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    fn chance(&mut self, p: f64) -> bool {
+        (self.next() >> 11) as f64 / ((1u64 << 53) as f64) < p
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    fn pick<'a, T>(&mut self, v: &'a [T]) -> &'a T {
+        &v[self.below(v.len())]
+    }
+}
+
+/// Everything the simulated people wrote.
+#[derive(Default)]
+struct World {
+    next: u64,
+    made: HashSet<Vec<u8>>,
+    /// Replaced or deleted by someone who had it in front of them.
+    killed: HashSet<Vec<u8>>,
+    /// Contents that cannot be read or sent for now.
+    poison: HashSet<Vec<u8>>,
+    contents: HashMap<Hash, Vec<u8>>,
+    sent: Vec<(usize, Vec<u8>)>,
+    trace: bool,
+}
+
+struct Net<'a> {
+    db: &'a Db,
+    device: usize,
+    now: i64,
+    lossy: bool,
+    rng: &'a mut Rng,
+    w: &'a mut World,
+    touched: &'a mut Vec<String>,
+}
+
+fn actor(i: usize) -> Actor {
+    Actor {
+        key_id: Some("key_test".into()),
+        key_label: Some(format!("P{i}")),
+        device_id: Some(format!("dev_{i}")),
+        device_name: Some(format!("d{i}")),
+        ..Actor::default()
+    }
+}
+
+fn folder() -> Folder {
+    Folder { id: FOLDER.into(), name: "Test".into(), directory: "/".into() }
+}
+
+impl Net<'_> {
+    fn deliver(&mut self, device: usize, body: &[u8]) -> Option<BatchResponse> {
+        let r = self.db.write_at(self.now, actor(device), |tx| {
+            sync::submit(tx, folder(), &format!("dev_{device}"), body)
+        });
+        match r {
+            Ok((v, fx)) => {
+                self.touched.extend(fx.changed.into_iter().map(|c| c.1));
+                Some(serde_json::from_slice(&v).unwrap())
+            }
+            Err(e) if e.code.as_str() == "batch_stale" => None,
+            Err(e) => panic!("submit failed: {e}"),
+        }
+    }
+}
+
+impl Api for Net<'_> {
+    fn list_changes(&mut self, cursor: &str) -> Option<ChangePage> {
+        if self.lossy && self.rng.chance(0.2) {
+            return None;
+        }
+        let limit = if self.lossy { 1 + self.rng.below(6) } else { 1000 };
+        Some(self.db.read(|c| index::changes(c, FOLDER, cursor, limit)).unwrap())
+    }
+    fn submit(&mut self, batch: &Batch) -> Option<BatchResponse> {
+        if self.lossy && self.rng.chance(0.2) {
+            return None;
+        }
+        let body = serde_json::to_vec(batch).unwrap();
+        self.w.sent.push((self.device, body.clone()));
+        if self.w.trace {
+            println!("  d{} sends {}", self.device, String::from_utf8_lossy(&body));
+        }
+        let a = self.deliver(self.device, &body);
+        if self.w.trace {
+            println!("  answer {a:?}");
+        }
+        if self.lossy && self.rng.chance(0.2) { None } else { a }
+    }
+}
+
+/// One person at one disk, doing something ordinary.
+fn act(fs: &MemFs, r: &mut Rng, w: &mut World, now: i64) {
+    let tree = fs.tree();
+    let mut dirs = vec![String::new()];
+    dirs.extend(tree.iter().filter(|t| t.1.is_none()).map(|t| t.0.clone()));
+    let files: Vec<_> = tree.iter().filter_map(|t| Some((t.0.clone(), t.1.clone()?))).collect();
+    let name = *r.pick(&["a", "b", "c", "A", "B", "x.txt"]);
+    let dir = r.pick(&dirs).clone();
+    let target = join(&dir, name);
+    // People see names as their computer does: upper and lower case are the same.
+    let taken = |except: Option<&str>| {
+        fs.names(&dir).unwrap().iter().any(|n| {
+            trove_core::name::key(n) == trove_core::name::key(name) && except != Some(join(&dir, n).as_str())
+        })
+    };
+    let fresh = |r: &mut Rng, w: &mut World| {
+        w.next += 1;
+        let data = if r.chance(0.1) { format!("shared{}", r.below(2)) } else { format!("content{}", w.next) };
+        let data = data.into_bytes();
+        if r.chance(0.06) && data.starts_with(b"content") {
+            w.poison.insert(data.clone());
+        }
+        if data.starts_with(b"content") {
+            w.made.insert(data.clone());
+        }
+        w.contents.insert(Content::of(&data).hash, data.clone());
+        data
+    };
+    let trace = w.trace;
+    let say = |s: String| {
+        if trace {
+            println!("  {s}")
+        }
+    };
+    match r.below(100) {
+        0..30 => {
+            if !taken(None) {
+                if r.chance(0.35) {
+                    say(format!("mkdir {target}"));
+                    let _ = fs.mkdir(&target);
+                } else {
+                    let d = fresh(r, w);
+                    say(format!("write {target} {}", String::from_utf8_lossy(&d)));
+                    let _ = fs.write(&target, &d, now);
+                }
+            }
+        }
+        30..55 if !files.is_empty() => {
+            let (p, old) = r.pick(&files).clone();
+            let d = fresh(r, w);
+            say(format!("edit {p} {} -> {}", String::from_utf8_lossy(&old), String::from_utf8_lossy(&d)));
+            w.killed.insert(old);
+            if r.chance(0.3) {
+                // Many editors write a new file and put it in the place of the old one.
+                fs.remove(&p).unwrap();
+            }
+            fs.write(&p, &d, now).unwrap();
+        }
+        55..85 if !tree.is_empty() => {
+            let p = r.pick(&tree).0.clone();
+            if !taken(Some(&p)) && target != p && !target.starts_with(&format!("{p}/")) {
+                say(format!("move {p} -> {target}"));
+                fs.rename(&p, &target).unwrap();
+            }
+        }
+        85..92 if files.len() > 1 => {
+            // Two files swap names.
+            let (a, b) = (r.pick(&files).0.clone(), r.pick(&files).0.clone());
+            if a != b {
+                say(format!("swap {a} {b}"));
+                fs.rename(&a, "swap-tmp").unwrap();
+                fs.rename(&b, &a).unwrap();
+                fs.rename("swap-tmp", &b).unwrap();
+            }
+        }
+        92.. if !tree.is_empty() => {
+            let p = r.pick(&tree).0.clone();
+            say(format!("delete {p} from {}", show(&tree)));
+            for (q, d) in &files {
+                if *q == p || q.starts_with(&format!("{p}/")) {
+                    w.killed.insert(d.clone());
+                }
+            }
+            fs.remove_all(&p).unwrap();
+        }
+        _ => {}
+    }
+}
+
+fn poisoned(fs: &MemFs, w: &World, path: &str) -> bool {
+    fs.data(path).is_ok_and(|d| w.poison.contains(&d))
+}
+
+struct Sim {
+    db: Db,
+    shelf: Shelf<MemFs>,
+    clients: Vec<Client<MemFs>>,
+    skew: Vec<i64>,
+    r: Rng,
+    w: World,
+    t: i64,
+    touched: Vec<String>,
+}
+
+type Failure = String;
+
+impl Sim {
+    fn new(seed: u64, trace: bool) -> Sim {
+        let mut r = Rng(seed);
+        let db = Db::in_memory(T0).unwrap();
+        let n = 2 + r.below(2);
+        db.write_at(T0, Actor::none(), |tx| {
+            tx.c.execute("INSERT INTO folder VALUES (?1, 'Test', '/', 0, NULL)", [FOLDER])?;
+            tx.c.execute("INSERT INTO key (key_id, label, created_at) VALUES ('key_test', 'P', 0)", [])?;
+            for i in 0..n {
+                tx.c.execute(
+                    "INSERT INTO device (device_id, key_id, kind, name, created_at) VALUES (?1, 'key_test', 'sync', 'd', 0)",
+                    [format!("dev_{i}")],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut shelf = Shelf::new(MemFs::new(r.chance(0.7)), folder());
+        shelf.grace_ms = 0;
+        let clients: Vec<_> = (0..n).map(|_| Client::new(MemFs::new(r.chance(0.7)))).collect();
+        if trace {
+            shelf.fs.trace("lib");
+            clients.iter().enumerate().for_each(|(i, c)| c.fs.trace(&format!("d{i}")));
+        }
+        let skew = (0..n + 1).map(|_| r.below(100_000) as i64 - 50_000).collect();
+        Sim { db, shelf, clients, skew, r, w: World { trace, ..World::default() }, t: T0, touched: vec![] }
+    }
+
+    fn say(&self, s: &str) {
+        if self.w.trace {
+            println!("[{}] {s}", (self.t - T0) / 1000);
+        }
+    }
+
+    fn options(&self) -> Options {
+        Options { settle_ms: 0, max_new: 3, ..Options::new(self.t) }
+    }
+
+    fn library(&mut self, lossy: bool, crash: bool) -> Result<(), Failure> {
+        for id in self.touched.drain(..) {
+            self.shelf.pending.insert(id);
+        }
+        // Unreadable files on the server's own disk.
+        self.shelf.fs.unlock_all();
+        for (p, _) in self.shelf.fs.tree() {
+            if poisoned(&self.shelf.fs, &self.w, &p) {
+                self.shelf.fs.set_locked(&p, true);
+            }
+        }
+        if crash {
+            let n = self.r.below(12) as u32;
+            self.say(&format!("library, crash after {n}"));
+            self.shelf.fs.crash_after(n);
+        }
+        let mut opt = self.options();
+        if !lossy {
+            opt.max_new = 1000;
+        }
+        let run = (|| -> trove_server::error::Result<()> {
+            // Sometimes the disk is changed after the scan and before the apply.
+            if !lossy || self.r.chance(0.7) {
+                self.shelf.scan(&self.db, &Marks::everything(), &opt)?;
+            }
+            if lossy && self.r.chance(0.3) {
+                let fs = &self.shelf.fs;
+                fs.outside(|| act(fs, &mut self.r, &mut self.w, self.t));
+            }
+            for fx in self.shelf.apply(&self.db, self.t)?.2 {
+                self.touched.extend(fx.changed.into_iter().map(|c| c.1));
+            }
+            Ok(())
+        })();
+        if self.shelf.fs.reboot() {
+            // What was in memory is gone. The database and the disk remain.
+            let fs = std::mem::replace(&mut self.shelf.fs, MemFs::new(true));
+            self.shelf = Shelf::new(fs, folder());
+            self.shelf.grace_ms = 0;
+            self.shelf.recover(&self.db, self.t).map_err(|e| format!("recover: {e}"))?;
+        } else {
+            run.map_err(|e| format!("library: {e}"))?;
+        }
+        Ok(())
+    }
+
+    fn device(&mut self, i: usize, step: usize, lossy: bool, crash: bool) -> Result<(), Failure> {
+        let saved = self.clients[i].saved.clone();
+        if crash {
+            let n = self.r.below(12) as u32;
+            self.say(&format!("d{i} step {step}, crash after {n}"));
+            self.clients[i].fs.crash_after(n);
+        }
+        let now = self.t + self.skew[i];
+        let mut net = Net {
+            db: &self.db,
+            device: i,
+            now: self.t,
+            lossy,
+            rng: &mut self.r,
+            w: &mut self.w,
+            touched: &mut self.touched,
+        };
+        let c = &mut self.clients[i];
+        let shelf_fs = &self.shelf.fs;
+        let run = (|| -> trove_engine::Result<()> {
+            if step == 0 || step == 9 {
+                let pages = if lossy { 1 + net.rng.below(3) } else { 1000 };
+                c.pull(&mut net, pages);
+            }
+            if step == 1 || step == 9 {
+                let cell = RefCell::new(&mut net);
+                let hold: RefCell<HashSet<String>> = RefCell::default();
+                c.prepare(
+                    now,
+                    |op| {
+                        let mut n = cell.borrow_mut();
+                        let stuck = n.lossy && n.rng.chance(0.05);
+                        if stuck {
+                            hold.borrow_mut().insert(op.entry_id().clone());
+                        }
+                        stuck
+                    },
+                    |fs, content, path| {
+                        let mut n = cell.borrow_mut();
+                        let Ok(data) = fs.data(path) else { return false };
+                        if n.w.poison.contains(&data) || (n.lossy && n.rng.chance(0.2)) {
+                            return false;
+                        }
+                        upload(n.db, shelf_fs, content, &data, n.now)
+                    },
+                )?;
+            }
+            if step == 2 || step == 9 {
+                if let (true, Some(b)) = (net.w.trace, c.outgoing()) {
+                    println!("  d{i} batch {}", show_ops(&b.ops));
+                }
+                c.push(&mut net)?;
+            }
+            if net.w.trace {
+                println!("    d{i} step {step} {}", show(&c.fs.tree()));
+                for id in c.saved.st.ids() {
+                    let b = c.saved.st.base(id)?.unwrap();
+                    println!("        base d{i} {id} {} in {:?} {:?}", b.name, b.parent, c.saved.st.remote(id)?.map(|r| (r.parent, r.name, r.deleted)));
+                }
+            }
+            if step == 3 || step == 9 {
+                c.pull(&mut net, 1000);
+                let db = net.db;
+                let (rng, w) = (&mut *net.rng, &*net.w);
+                c.apply(|fs, hash, to| {
+                    if lossy && rng.chance(0.2) {
+                        return false;
+                    }
+                    if matches!(fs.stat(to), Ok(Some(_))) {
+                        return true;
+                    }
+                    // Served from wherever the server has it now, as `get_content` does.
+                    let Some(place) = db.read(|c| trove_server::shelf::locate(shelf_fs, c, FOLDER, hash)).unwrap()
+                    else {
+                        return false;
+                    };
+                    match shelf_fs.data(&place.path) {
+                        Ok(d) if Content::of(&d).hash == *hash => fs.write(to, &w.contents[hash], 0).is_ok(),
+                        _ => false,
+                    }
+                })?;
+            }
+            Ok(())
+        })();
+        if self.clients[i].fs.reboot() {
+            self.clients[i].saved = saved;
+            self.clients[i].restart().map_err(|e| format!("restart: {e}"))?;
+            return Ok(());
+        }
+        run.map_err(|e| format!("device {i}: {e}"))
+    }
+
+    /// Everything can be read, everything arrives.
+    fn calm(&mut self, rounds: usize) -> Result<bool, Failure> {
+        let mut quiet = 0;
+        for _ in 0..rounds {
+            self.t += 4_000_000; // Past every retry delay.
+            let before = self.db.read(|c| index::head(c, FOLDER)).unwrap();
+            self.library(false, false)?;
+            for i in 0..self.clients.len() {
+                self.device(i, 9, false, false)?;
+            }
+            self.library(false, false)?;
+            let after = self.db.read(|c| index::head(c, FOLDER)).unwrap();
+            if before == after
+                && self.shelf.idle()
+                && self.touched.is_empty()
+                && self.clients.iter().all(|c| c.idle() && c.saved.cursor == after)
+            {
+                quiet += 1;
+                if quiet == 3 {
+                    return Ok(true);
+                }
+            } else {
+                quiet = 0;
+            }
+        }
+        Ok(false)
+    }
+
+    fn sendable(&self, data: &[u8]) -> bool {
+        let hash = Content::of(data).hash;
+        let place = self.db.read(|c| trove_server::shelf::locate(&self.shelf.fs, c, FOLDER, &hash)).unwrap();
+        place.is_some_and(|p| self.shelf.fs.data(&p.path).is_ok_and(|d| d == data))
+    }
+
+    fn index_tree(&self) -> Vec<(String, Option<Vec<u8>>)> {
+        self.db
+            .read(|c| {
+                let mut v = Vec::new();
+                for e in index::entries(c, "WHERE folder_id=?1 AND deleted_at IS NULL", [FOLDER])? {
+                    let p = index::path(c, e.parent.as_deref(), &e.name)?;
+                    v.push((p[1..].to_string(), e.content.map(|h| self.w.contents[&h].clone())));
+                }
+                v.sort();
+                Ok(v)
+            })
+            .unwrap()
+    }
+}
+
+fn upload(db: &Db, fs: &MemFs, content: &Content, data: &[u8], now: i64) -> bool {
+    db.write_at(now, Actor::none(), |tx| {
+        if index::available(tx.c, FOLDER, &content.hash)? {
+            return Ok(());
+        }
+        index::put_content(tx.c, &content.hash, content.size, &content.blocks)?;
+        fs.write(&part(&content.hash), data, 0)?;
+        tx.c.execute(
+            "INSERT INTO upload VALUES (?1, ?2, x'', 1, ?3) ON CONFLICT DO UPDATE SET complete=1",
+            (FOLDER, content.hash.as_bytes(), now),
+        )?;
+        Ok(())
+    })
+    .is_ok()
+}
+
+fn show(t: &[(String, Option<Vec<u8>>)]) -> String {
+    let one = |(p, d): &(String, Option<Vec<u8>>)| match d {
+        None => format!("{p}/"),
+        Some(d) => format!("{p}={}", String::from_utf8_lossy(d)),
+    };
+    t.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
+fn run(seed: u64, trace: bool) -> Result<(), Failure> {
+    trove_core::id::fix_random_for_tests(seed);
+    let mut s = Sim::new(seed, trace);
+    let steps = *s.r.pick(&[30, 120, 300]);
+    let crashes = s.r.chance(0.5);
+    for _ in 0..steps {
+        s.t += s.r.below(20_000) as i64;
+        let who = s.r.below(s.clients.len() + 1);
+        for (i, c) in s.clients.iter().enumerate() {
+            c.fs.set_time(s.t + s.skew[i]);
+        }
+        s.shelf.fs.set_time(s.t);
+        let crash = crashes && s.r.chance(0.08);
+        let what = s.r.below(100);
+        if who == s.clients.len() {
+            // The server's disk is changed by other programs too.
+            if what < 45 {
+                s.say("server disk");
+                let fs = &s.shelf.fs;
+                fs.outside(|| act(fs, &mut s.r, &mut s.w, s.t));
+            } else {
+                s.say("library");
+                s.library(true, crash)?;
+            }
+            continue;
+        }
+        match what {
+            0..50 => {
+                s.say(&format!("d{who}"));
+                let now = s.t + s.skew[who];
+                act(&s.clients[who].fs, &mut s.r, &mut s.w, now);
+            }
+            50..62 => s.device(who, 0, true, crash)?,
+            62..74 => s.device(who, 1, true, crash)?,
+            74..86 => s.device(who, 2, true, crash)?,
+            86..96 => s.device(who, 3, true, crash)?,
+            _ if !s.w.sent.is_empty() => {
+                // An old request arrives late.
+                let (d, body) = s.r.pick(&s.w.sent).clone();
+                let mut net = Net {
+                    db: &s.db,
+                    device: d,
+                    now: s.t,
+                    lossy: false,
+                    rng: &mut s.r,
+                    w: &mut s.w,
+                    touched: &mut s.touched,
+                };
+                net.deliver(d, &body);
+            }
+            _ => {}
+        }
+    }
+
+    // Some items are still stuck. Everything else has to get through.
+    s.calm(12)?;
+    let index = s.index_tree();
+    let held = |d: &Option<Vec<u8>>| d.as_ref().is_some_and(|d| s.w.poison.contains(d));
+    let on_server: HashSet<_> = index.iter().filter_map(|t| t.1.clone()).collect();
+    let disks: Vec<(String, Vec<_>)> = s
+        .clients
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (format!("d{i}"), c.fs.tree()))
+        .chain([("server disk".to_string(), s.shelf.fs.tree())])
+        .collect();
+    for (n, tree) in &disks {
+        for (p, d) in tree {
+            if let Some(data) = d
+                && !held(d)
+                && !s.w.killed.contains(data)
+                && !on_server.contains(data)
+            {
+                return Err(format!(
+                    "held up by a stuck item: {p} on {n} ({})",
+                    String::from_utf8_lossy(data)
+                ));
+            }
+        }
+        // A stuck edit on the server's own disk leaves nothing to send for that file.
+        let sendable = index.iter().all(|t| t.1.as_ref().is_none_or(|d| s.sendable(d)));
+        if sendable && !tree.iter().any(|t| held(&t.1)) && !index.iter().any(|t| held(&t.1)) && *tree != index
+        {
+            return Err(format!(
+                "{n} has nothing stuck but differs{}\n issues {:?}",
+                compare(&index, tree),
+                s.clients
+                    .iter()
+                    .map(|c| (&c.issues, &c.saved.pending, c.outgoing().is_some()))
+                    .collect::<Vec<_>>()
+            ));
+        }
+    }
+
+    // Once they can be read, everything has to agree.
+    s.w.poison.clear();
+    let quiet = s.calm(40)?;
+    if trace {
+        s.db.read(|c| {
+            let mut q =
+                c.prepare("SELECT seq, type, message, data FROM event WHERE type LIKE 'file.%' ORDER BY id")?;
+            let mut rows = q.query([])?;
+            while let Some(r) = rows.next()? {
+                let (seq, m, d): (Option<i64>, String, String) = (r.get(0)?, r.get(2)?, r.get(3)?);
+                let d: serde_json::Value = serde_json::from_str(&d)?;
+                let hash = d["content_hash"].as_str().and_then(|h| h.parse::<Hash>().ok());
+                let data = hash.map(|h| String::from_utf8_lossy(&s.w.contents[&h]).into_owned());
+                println!("event {seq:?} {m} {}", data.unwrap_or_default());
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    let index = s.index_tree();
+    for (i, c) in s.clients.iter().enumerate() {
+        let t = c.fs.tree();
+        if t != index {
+            return Err(format!("d{i} differs{}\n issues {:?}", compare(&index, &t), c.issues));
+        }
+    }
+    let t = s.shelf.fs.tree();
+    if t != index {
+        return Err(format!(
+            "server disk differs{}\n issues {:?}\n pending {:?}",
+            compare(&index, &t),
+            s.shelf.issues,
+            s.shelf.pending
+        ));
+    }
+    if !quiet {
+        return Err("does not come to rest".into());
+    }
+    let live: HashSet<_> = index.iter().filter_map(|t| t.1.clone()).collect();
+    let lost: Vec<_> =
+        s.w.made
+            .iter()
+            .filter(|d| !live.contains(*d) && !s.w.killed.contains(*d))
+            .map(|d| String::from_utf8_lossy(d))
+            .collect();
+    if !lost.is_empty() {
+        return Err(format!("lost {lost:?}\n index {}", show(&index)));
+    }
+    if let Some((p, _)) = index.iter().find(|t| t.0.contains(".trove-move-") || t.0.contains("recovered-")) {
+        return Err(format!("temporary name left behind: {p}"));
+    }
+    // Every old version is where the index says, with the right bytes.
+    s.db.read(|c| {
+        let mut q = c.prepare("SELECT version_id, content_hash, placed FROM version")?;
+        let rows = q.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, index::hash_col(r, 1)?.unwrap(), r.get::<_, bool>(2)?))
+        })?;
+        for r in rows {
+            let (id, hash, placed) = r?;
+            let data = s.shelf.fs.data(&trove_server::shelf::version_path(&id)).ok();
+            if !placed || data.as_ref() != Some(&s.w.contents[&hash]) {
+                return Err(trove_server::error::ApiError::invalid(format!(
+                    "version {id} placed={placed} {data:?}"
+                )));
+            }
+        }
+        Ok(())
+    })
+    .map_err(|e| e.to_string())?;
+    let left: Vec<_> =
+        s.shelf.fs.names(STAGING).unwrap().into_iter().filter(|n| !n.ends_with(".part")).collect();
+    if !left.is_empty() {
+        return Err(format!("left in staging: {left:?}"));
+    }
+    Ok(())
+}
+
+/// What is only in the index, and only on a disk.
+fn compare(index: &[(String, Option<Vec<u8>>)], disk: &[(String, Option<Vec<u8>>)]) -> String {
+    let only = |a: &[(String, Option<Vec<u8>>)], b: &[(String, Option<Vec<u8>>)]| {
+        show(&a.iter().filter(|x| !b.contains(x)).cloned().collect::<Vec<_>>())
+    };
+    format!("\n only in the index: {}\n only on disk: {}", only(index, disk), only(disk, index))
+}
+
+fn show_ops(ops: &[Op]) -> String {
+    let one = |o: &Op| match o {
+        Op::Create { entry_id, parent_id, name, .. } => format!("create {entry_id} {name} in {parent_id:?}"),
+        Op::Move { entry_id, parent_id, name } => format!("move {entry_id} {name} in {parent_id:?}"),
+        Op::Modify { entry_id, .. } => format!("modify {entry_id}"),
+        Op::Delete { entry_id, .. } => format!("delete {entry_id}"),
+    };
+    ops.iter().map(one).collect::<Vec<_>>().join("; ")
+}
+
+fn guarded(seed: u64, trace: bool) -> Result<(), Failure> {
+    std::panic::catch_unwind(|| run(seed, trace)).unwrap_or_else(|e| {
+        let m =
+            e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
+        Err(format!("panic: {}", m.unwrap_or_default()))
+    })
+}
+
+#[test]
+fn all_disks_converge_and_nothing_is_lost() {
+    if let Ok(seed) = std::env::var("TROVE_SEED") {
+        guarded(seed.parse().unwrap(), true).unwrap();
+        return;
+    }
+    let n: u64 = std::env::var("TROVE_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(600);
+    let first: u64 = std::env::var("TROVE_FIRST").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let next = AtomicU64::new(first);
+    let failed: Mutex<BTreeMap<u64, Failure>> = Mutex::default();
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                loop {
+                    let seed = next.fetch_add(1, Ordering::Relaxed);
+                    if seed >= first + n {
+                        return;
+                    }
+                    if let Err(e) = guarded(seed, false) {
+                        failed.lock().unwrap().insert(seed, e);
+                    }
+                }
+            });
+        }
+    });
+    let failed = failed.into_inner().unwrap();
+    for (seed, e) in failed.iter().take(6) {
+        println!("seed {seed}: {e}\n");
+    }
+    assert!(failed.is_empty(), "{} of {n} runs failed", failed.len());
+}
