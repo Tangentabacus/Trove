@@ -4,7 +4,8 @@ set -eu
 cd "$(dirname "$0")/.."
 target=$1-unknown-linux-musl
 if ! command -v cargo-zigbuild >/dev/null; then
-  python3 -m venv target/zig
+  # Starts afresh, because a cache in CI may have kept only parts of it.
+  python3 -m venv --clear target/zig
   target/zig/bin/pip -q install ziglang==0.15.2 cargo-zigbuild==0.25.1
   PATH=$PWD/target/zig/bin:$PATH
 fi
