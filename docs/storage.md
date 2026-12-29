@@ -53,7 +53,7 @@ There is one set of sync rules and one implementation. Nothing about the server'
 
 1. Blocks arrive in any order and are checked against their hashes, then written at their place in `staging/<content_hash>.part`. The `upload` table records which are done.
 2. Blocks the folder already has are copied from there and not requested. The copy is instant on file systems that support it, such as Btrfs, XFS and recent ZFS.
-3. When all blocks are present, the file is flushed to disk. Only then may a batch refer to it, so an acknowledged change is always durable.
+3. When all blocks are present, the file is flushed to disk, and then the `staging/` directory, and any directory above it that was just created. Only then may a batch refer to it, so an acknowledged change is always durable.
 4. The batch commits in SQLite.
 5. The engine moves the staged file into place by renaming it. Until that happens, the content is served from staging.
 
@@ -69,7 +69,7 @@ Contents are requested by hash. The server looks, within that folder, for a file
 
 When a device replaces or deletes a file, the server moves the old one into `versions/`. It stays for `retention_days` (default 30), and can be restored through the browser or the API.
 
-When something else on the server overwrites or deletes a file directly, the old content is gone from the server before Trove sees it. The index records it as `lost_content`, and any device that still holds that content moves its copy to its own `.trove/kept/` for the same period, instead of discarding it ([protocol.md §7.4](protocol.md#74-apply)). A snapshot feature of the server's file system is the full answer for people who edit heavily there.
+When something else on the server overwrites or deletes a file directly, the old content is gone from the server before Trove sees it. The index records the change as `lost_at`, and any device holding a copy from before it moves that copy to its own `.trove/kept/` for the same period, instead of discarding it ([protocol.md §7.4](protocol.md#74-apply)). A snapshot feature of the server's file system is the full answer for people who edit heavily there.
 
 **Space comes first.** If free space falls below `min_free_bytes` (default 10 GiB), the oldest versions are purged early, which logs `file.purged` with cause `space`. If that is not enough, the server logs `server.disk_low` and refuses new uploads to that disk with `disk_full`. Everything else keeps working.
 
@@ -77,7 +77,7 @@ The `entry` row of a deleted file stays forever as a tombstone, so a device retu
 
 ## 6. Verification
 
-Every `scrub_interval_days` (default 30) the server reads each library file and checks it. If the size and time are unchanged and the hash is not, the disk has damaged the file. The server logs `server.file_damaged`, stops serving that content, and asks devices for a good copy through `list_wanted_contents`. When one arrives it replaces the damaged file and logs `server.file_healed`.
+Every `scrub_interval_days` (default 30) the server reads each library file and checks it. If the hash is wrong and everything else, including the file system's change time, is as recorded, the disk has damaged the file. The ordinary scan applies the same test ([protocol.md §7.3](protocol.md#73-push)), so damage is never mistaken for an edit and sent to devices, whichever finds it first. The server logs `server.file_damaged`, stops serving that content, and asks devices for a good copy through `list_wanted_contents`. When one arrives it replaces the damaged file and logs `server.file_healed`.
 
 ## 7. Database
 

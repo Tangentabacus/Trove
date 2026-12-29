@@ -96,7 +96,7 @@ In a response, length `0xFFFFFFFF` with no data means that content is unavailabl
 - Cursor `"0"` starts from the beginning. That is the first sync.
 - An entry changed ten times appears once. One changed while the device is paging moves to a later page.
 - Deleted entries appear as tombstones, with `deleted: true` and no `blocks`.
-- `lost_content` appears when the server's disk was changed directly and it no longer has the earlier content with that hash (§7.4).
+- `lost_at` is the `rev` of the latest change made directly on the server's disk that destroyed earlier content (§7.4). It covers all such changes before it, so none is missed when several are read as one.
 - A page ends at 1,000 entries or 8 MiB, and always holds at least one entry.
 - A child can arrive before its parent. Devices therefore collect pages and apply only after `has_more` is false.
 
@@ -222,7 +222,7 @@ A SQLite file in the platform's application data directory holds, per folder:
 
 | | |
 |---|---|
-| **base** | For each entry: parent, name and content as last agreed with the server, plus the local file's size, mtime and file ID |
+| **base** | For each entry: parent, name, content and `rev` as last agreed with the server, plus the local file's size, mtime, change time and file ID |
 | **remote** | For each entry: the server's latest state, from the feed |
 | **cursor** | How far `remote` has been read |
 | **outbox** | The batch awaiting an answer, if any |
@@ -255,7 +255,9 @@ Only these stop a whole folder: the user paused it, the device lost access, the 
 
 ### 7.3 Push
 
-**Scan.** The watcher marks paths, and a path is examined after 2 quiet seconds, or 30 seconds if it never goes quiet. An unchanged size, mtime and file ID means unchanged. Otherwise the file is hashed. A full rescan runs at start, when the watcher reports an overflow, and daily; a weekly one hashes every file.
+**Scan.** The watcher marks paths, and a path is examined after 2 quiet seconds, or 30 seconds if it never goes quiet. Unchanged size, mtime, change time and file ID mean unchanged. Otherwise the file is hashed. (The change time is the one the file system sets itself on every write, `ctime` or its Windows equivalent. Programs that put the old mtime back cannot hide an edit from it.) A full rescan runs at start, when the watcher reports an overflow, and daily; a weekly one hashes every file.
+
+**Damage is not an edit.** If the hash differs while all four of those are unchanged, the disk altered the file, and it is not pushed. The device moves it to `.trove/kept/` once it has downloaded a good copy; the server's own disk follows [storage.md §6](storage.md#6-verification). On file systems with no change time the two cases look alike, so the odd bytes are uploaded as a conflict copy and the original content is restored.
 
 **Match.** A local file is the same entry if its file ID matches `base`, even at a new path. That is how renames are found. A new file ID at a path where an entry was, as editors create when saving, is that entry with new content. A file that vanished from one path while another with the same content appeared elsewhere in the same scan is a move. Missing a rename is safe: it costs a delete and a create, and the server already has the blocks.
 
@@ -287,7 +289,7 @@ An entry is **clean** when its place and content on disk equal `base`. Only clea
 
 If one entry fails to apply, such as a file open in another program, it becomes an issue and the others continue.
 
-**Never overwrite blindly.** Before replacing or deleting a file, check that its size, mtime and file ID still match. Then rename the old file into `staging/`, put the new one in place without replacing anything that has appeared there, and check the old one again. If it changed at the last moment, put it back under a conflict name, and the next scan uploads it. Only then discard it, with two exceptions: the server keeps it as an old version, and any device moves it to `.trove/kept/` for 30 days if its content is the entry's `lost_content`, because the server has no copy. New files are flushed to disk before `base` is updated.
+**Never overwrite blindly.** Before replacing or deleting a file, check that its size, mtime, change time and file ID still match. Then rename the old file into `staging/`, put the new one in place without replacing anything that has appeared there, and check the old one again. If it changed at the last moment, put it back under a conflict name, and the next scan uploads it. Only then discard it, with two exceptions: the server keeps it as an old version, and any device moves it to `.trove/kept/` for 30 days if its `base` is older than the entry's `lost_at`, or during a reconcile (§8), because the server may have no copy. New files are flushed to disk before `base` is updated.
 
 After a crash, items left in `staging/` are compared with `base` and either finished or put back. `base` is never ahead of the disk, so the worst case is repeated work.
 

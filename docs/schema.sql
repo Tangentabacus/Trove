@@ -94,7 +94,7 @@ CREATE TABLE entry (                              -- the index; rows stay as tom
   content_hash BLOB,                              -- kept on tombstones, when its content row is gone
   size         INTEGER,
   mtime        INTEGER,
-  lost_content BLOB,                              -- content overwritten or deleted directly on the server's disk
+  lost_at      INTEGER,                           -- rev of the last change on the server's disk that destroyed content
   rev          INTEGER NOT NULL UNIQUE,           -- seq of the last change
   deleted_at   INTEGER,
   CHECK ((type = 'file') = (content_hash IS NOT NULL))
@@ -111,6 +111,7 @@ CREATE TABLE library (                            -- the engine's `base` for the
   content_hash BLOB,
   size         INTEGER,
   mtime_ns     INTEGER,
+  change_ns    INTEGER,                           -- the file system's own change time
   file_id      BLOB,
   verified_at  INTEGER,                           -- last scrub
   damaged      INTEGER NOT NULL DEFAULT 0
