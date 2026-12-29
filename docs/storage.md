@@ -10,6 +10,7 @@ Tables are defined in [schema.sql](schema.sql). This document covers everything 
 /data                         Trove's own state; best on an SSD
 ├── trove.db                  live database (also trove.db-wal, trove.db-shm)
 ├── backup/trove.db           latest consistent snapshot
+├── backup/paths.txt          every directory a full backup needs
 ├── tls/                      cert.pem and key.pem
 └── files/                    the library
     ├── Family/               a synced folder: plain files
@@ -89,9 +90,9 @@ Every `scrub_interval_days` (default 30) the server reads each library file and 
 
 A snapshot of the database is written nightly, before migrations, and on `create_snapshot`. It uses `VACUUM INTO` a temporary file, which then replaces `backup/trove.db`.
 
-**To back up**, copy `/data` and any directories mounted into it, with any tool, while the server runs. The live `trove.db` may be unusable in the copy, and `backup/trove.db` is always sound.
+**To back up**, copy `/data` and every directory that holds synced files outside it, with any tool, while the server runs. Those are directories mounted into it and, on a native server, libraries chosen in setup or with `add-library`. Include the hidden `.trove` directories, which hold old versions. Each snapshot also writes the full list of paths to `backup/paths.txt`, and the settings page shows it. The live `trove.db` may be unusable in the copy, and `backup/trove.db` is always sound.
 
-**To restore**, put everything in place and run `trove-server restore`, which replaces `trove.db` with the snapshot. The engine then compares the library with the older index and commits what differs. Devices notice that their cursors no longer match and reconcile ([protocol.md §8](protocol.md#8-reconcile)). Events since the snapshot are lost.
+**To restore**, put everything in place and run `trove-server restore`, which replaces `trove.db` with the snapshot. If a library is now at a different path, name it with `--library <path>`: folders are recognised by `.trove/root`, not by where they are. A folder that cannot be found is marked unavailable, and nothing in it is treated as deleted. The engine then compares the library with the older index and commits what differs. Devices notice that their cursors no longer match and reconcile ([protocol.md §8](protocol.md#8-reconcile)). Events since the snapshot are lost.
 
 **If the database is lost entirely**, the files are not. Start fresh, adopt the directories, and pair devices again. Their files merge with what is there.
 
