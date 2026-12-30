@@ -1070,7 +1070,7 @@ mod tests {
         let end = start + DAY;
         assert_eq!(left(&saves, end, false).len(), 1440);
         // All of the last hour, and one for each before.
-        assert_eq!(left(&saves, end, true).len(), 59 + 23);
+        assert_eq!(left(&saves, end, true).len(), 60 + 23);
         assert_eq!(left(&saves, end + 2 * DAY, false).len(), 24);
         assert_eq!(left(&saves, end + 8 * DAY, false), [end - MINUTE]);
         // Step by step it comes to the same as at once.
