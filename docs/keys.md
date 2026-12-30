@@ -43,14 +43,33 @@ Two independent parts.
 
 | Scope | Allows |
 |---|---|
-| `admin` | Everything except file contents: keys, devices, folders, access, settings. Includes the others |
+| `admin` | Keys, devices, folders, access and settings, and `viewer` on every folder. Includes the others |
 | `audit.read` | Read-only view of the whole server: every event, key, device, folder and setting. No file contents, no secrets |
 | `config.write` | Change settings |
 | `folders.create` | Create folders, which the key then owns. For people who sync their own Desktop and Documents. Their sync devices can do so too |
 
-Any key can always see itself, its own devices and its own events. An admin who needs a file grants itself a role, which is logged ([D10](decisions.md#d10-admin-does-not-mean-can-read-files)).
+Any key can always see itself, its own devices and its own events. An admin can open every file, and downloads are logged. To change files, an admin grants itself a role, which is logged too ([D10](decisions.md#d10-an-admin-sees-everything)). `get_self` and `list_folders` show only roles that were granted. Computers connected with an admin key sync only the folders that key has a role on.
 
 Permissions are checked on every request against current data, so changes take effect at once.
+
+### Sharing one file or directory
+
+An owner of a folder, or an admin, can share one file or directory in it with another key. A share has a role and says whether downloading is allowed.
+
+| | viewer | editor | owner |
+|---|---|---|---|
+| Open files, see older versions and trash | ✓ | ✓ | ✓ |
+| Create, change, move, delete and restore what is inside | | ✓ | ✓ |
+| Delete a file that was shared by itself, purge, share it with others | | | ✓ |
+
+To its recipient, a share is a small folder with an ID of its own, `shr_…`, which the file operations accept as `folder_id`. The shared item is its top level. Nothing in it can be named that lies outside, and nothing says what it lies in. Operations have to be on a list to work with shares, so a new one is refused until somebody has thought about it.
+
+- **It belongs to the item.** It follows when the item is moved within its folder, does nothing while the item is deleted, and works again when it is restored.
+- **It adds up.** Whoever has a role on the folder keeps it. Several shares that reach one file are separate ways in, each with its own limits.
+- **Nobody hands on more than they have.** An owner without downloading can share only without it, and cannot move files to where they could download them.
+- **It lives in the browser.** Computers sync whole folders. To have something on a computer, share the whole folder.
+
+**Without downloading**, the server gives out only what a browser shows itself: pictures, films, sound, text and PDF. It gives no other files, no zip and no sync. This keeps honest people from making copies by accident. It is not protection against somebody who wants one, because what is on a screen can be saved, and the page says so to whoever shares. A whole folder can be shared this way too. It is then stored as a share and not as a role, so that apps of any version see no folder that they could sync.
 
 ## 3. Lifecycle of a key
 

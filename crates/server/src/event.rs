@@ -27,6 +27,8 @@ pub const TYPES: &[(&str, &str)] = &[
     ("folder.found", "A missing folder is back"),
     ("access.set", "A role was granted or changed"),
     ("access.removed", "A role was taken away"),
+    ("share.set", "A file or directory was shared with a key, or that was changed"),
+    ("share.removed", "A file or directory is no longer shared with a key"),
     ("file.created", "A file or directory was created"),
     ("file.modified", "A file's content changed"),
     ("file.renamed", "Renamed within the same directory"),

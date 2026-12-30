@@ -11,7 +11,10 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use trove_client::engine::Engine;
+use trove_client::{
+    engine::Engine,
+    net::{self, Net},
+};
 
 struct Computer {
     engine: Option<Arc<Engine>>,
@@ -510,4 +513,52 @@ async fn names_and_files_that_cannot_sync() {
     assert_eq!(h["ignored"], 1);
     a.ask(json!({"do": "ignore_nothing"})).await;
     a.feels("attention").await;
+}
+
+/// An app that is newer than its server learns why something does not work, and does not take it for a
+/// folder that is gone (docs/protocol.md §12).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_is_too_old() {
+    let w = World::new().await;
+    let c = Computer::new(&w, &w.admin.token).await;
+    let home = c.dir.0.join("home");
+    let server = trove_client::config::Config::load(&home).unwrap().server.unwrap();
+    let ask = |method: &'static str, path: &'static str| {
+        let server = server.clone();
+        tokio::task::spawn_blocking(move || {
+            let net = Net::of(net::runtime().unwrap(), &server);
+            net.call(method, path, &Value::Null).unwrap_err()
+        })
+    };
+    assert_eq!(ask("GET", "/api/v1/something-new").await.unwrap().code(), "server_too_old");
+    assert_eq!(ask("PUT", "/api/v1/self").await.unwrap().code(), "server_too_old");
+    assert_eq!(ask("GET", "/api/v1/folders/fld_gone").await.unwrap().code(), "not_found");
+    let f = ask("GET", "/api/v2/self").await.unwrap();
+    assert!(f.code() == "unsupported_version" && f.is_connection());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_stay() {
+    let w = World::new().await;
+    let secret = w.key("Sam's laptop", "editor").await.token;
+    let mut c = Computer::new(&w, &secret).await;
+    c.settled().await;
+    let all = |a, b, c| json!({"storage_sense": a, "notifications": b, "keep_awake": c});
+    assert_eq!(c.status()["settings"], all(true, true, true));
+    for name in ["storage_sense", "notifications"] {
+        c.ask(json!({"do": "set", "name": name, "on": false})).await;
+    }
+    assert_eq!(c.status()["settings"], all(false, false, true));
+    assert_eq!(c.ask(json!({"do": "health"})).await["notify"], false);
+    assert_eq!(c.try_ask(json!({"do": "set", "name": "colour", "on": true})).await.unwrap_err().0, "invalid");
+    assert_eq!(c.try_ask(json!({"do": "set", "name": "keep_awake"})).await.unwrap_err().0, "invalid");
+    // The folder was opened again for that, and goes on.
+    fs::write(c.at("after.txt"), "after").unwrap();
+    has(&w.files().join("after.txt"), b"after", || c.status()).await;
+    c.stop().await;
+    c.start();
+    assert_eq!(c.status()["settings"], all(false, false, true));
+    // Another server does not change what the user wants here.
+    c.ask(json!({"do": "disconnect"})).await;
+    assert_eq!(c.status()["settings"], all(false, false, true));
 }

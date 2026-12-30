@@ -376,7 +376,7 @@ const overview = s => {
     s.update?.version && h('div.note', h('div.row', h('div.grow', h('b', `Trove ${s.update.version} is ready`), h('div.small', 'Updating takes a few seconds.')),
       button('Update', () => ask('update'), 'main'))),
     ...s.folders.map(folder),
-    h('div.row', button('Add a folder', () => choose(false)), button('Check everything now', async () => { await ask('sync'); await tick(); }),
+    h('div.row', button('Add a folder', () => choose(false)), button('Check everything now', async () => { await ask('sync'); await tick(); }), button('Settings', () => settings(status)),
       g.ignored > 0 && button(`Show ${count(g.ignored, 'ignored file')}`, async () => { await ask('ignore_nothing'); await tick(); }, 'plain')),
     ...(s.news.length ? [h('h2', 'Recently'), h('div.card.events', s.news.slice(0, 15).map(n => h('div.event.small', h('span.soft', WHAT[n.what] ?? n.what), h('span.grow', { title: `${n.folder}/${n.path}` }, n.path), h('span.soft', clock(n.at)))))] : []),
     h('h2', 'Server'),
@@ -386,11 +386,29 @@ const overview = s => {
           if (!await sure('Disconnect this computer?', 'Trove stops syncing here and forgets the server. Files that are on this computer stay here. Files that are online only leave this computer and stay on the server.', 'Disconnect', 'danger')) return;
           await ask('disconnect'); view = null; await tick();
         }, 'danger'))),
-    h('div.row.soft.small', h('span.grow', `Trove ${s.version}`),
-      s.update && h('label.row', h('input', { type: 'checkbox', checked: s.update.always, onchange: async e => { try { await ask('always_update', { on: e.target.checked }); } catch (x) { await tell('That did not work', x.message); } await tick(); } }), 'Always automatically update Trove')),
+    h('div.soft.small', `Trove ${s.version}`),
   ].filter(Boolean));
   if (view === 'main') { scrollTo(0, at); if (now) (alike(now)[nth] ?? alike(now)[0])?.focus(); } else scrollTo(0, 0);
   view = 'main'; shown = key;
+};
+
+const settings = s => {
+  const choice = (title, text, on, set, more) => {
+    const box = h('input', { type: 'checkbox', checked: on, onchange: async () => {
+      box.disabled = true;
+      try { await set(box.checked); } catch (e) { box.checked = !box.checked; await tell('That did not work', e.message); }
+      box.disabled = false;
+    } });
+    return h('div.card', h('label.choice', box, h('div.grow', h('b', title), h('div.soft.small', text))), more && h('div', { style: 'margin:.4rem 0 0 1.35rem' }, more));
+  };
+  const engine = name => on => ask('set', { name, on });
+  show('settings', h('h1', 'Settings'),
+    choice('Work with Storage Sense', 'Windows may make files online only that you have not opened for a while, and Trove does so when the disk is nearly full. They stay on your server, still show in File Explorer, and come back when you open them. If this is off, files only leave this computer when you choose “Free up space” yourself.',
+      s.settings.storage_sense, engine('storage_sense'), button('Open Storage Sense in Windows', () => ask('settings', { page: 'storage' }), 'plain')),
+    choice('Notify me when something needs my attention', 'The icon next to the clock shows it either way.', s.settings.notifications, engine('notifications')),
+    choice('Keep this computer awake while files are syncing', 'Only while it is plugged in. The screen still turns off.', s.settings.keep_awake, engine('keep_awake')),
+    s.update && choice('Always automatically update Trove', 'If this is off, Trove asks before it installs a new version.', s.update.always, on => ask('always_update', { on })),
+    h('div.row', button('Back', async () => { view = null; await tick(); }, 'main')));
 };
 
 const invite = async () => {

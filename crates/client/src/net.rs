@@ -18,7 +18,7 @@ use std::{
     },
     time::Duration,
 };
-use trove_core::{id, time::now_ms};
+use trove_core::{id, proto::NO_SUCH_ADDRESS, time::now_ms};
 
 #[derive(Clone, Debug)]
 pub enum Fail {
@@ -42,9 +42,12 @@ impl Fail {
     pub fn is_connection(&self) -> bool {
         match self {
             Fail::Offline(_) | Fail::Stranger => true,
-            // Answers of a proxy, or of a server that is busy or not ready.
+            // Answers of a proxy, or of a server that is busy, not ready or too new.
             Fail::Refused { code, .. } => {
-                matches!(code.as_str(), "" | "unauthorized" | "rate_limited" | "setup_required")
+                matches!(
+                    code.as_str(),
+                    "" | "unauthorized" | "rate_limited" | "setup_required" | "unsupported_version"
+                )
             }
         }
     }
@@ -218,13 +221,14 @@ impl Net {
             let v: Value = serde_json::from_slice(&b).unwrap_or_default();
             let text = |n: &str| v["error"][n].as_str().unwrap_or("").to_string();
             let wait = v["error"]["retry_after"].as_u64();
-            return Err(Fail::Refused {
-                status: a.status,
-                code: text("code"),
-                message: text("message"),
-                wait,
+            let (mut code, mut message) = (text("code"), text("message"));
+            // Not to be taken for a folder or file that is gone.
+            if a.status == 405 && !code.is_empty() || message == NO_SUCH_ADDRESS {
+                code = "server_too_old".into();
+                message =
+                    "Your server runs an older Trove, which cannot do this yet. Update the server".into();
             }
-            .into());
+            return Err(Fail::Refused { status: a.status, code, message, wait }.into());
         }
         loop {
             let next = self.rt.block_on(async { tokio::time::timeout(PATIENCE, a.body.frame()).await });

@@ -9,7 +9,7 @@ Each has a working default, already written into the spec. Silence means the def
 | # | Question | Default |
 |---|---|---|
 | Q1 | Should rolling a key also cut off its devices? See [D11](#d11-rolling-keeps-devices). | No, but one flag does it |
-| Q2 | How long are deleted files and old versions kept? | 30 days, less if space runs low |
+| Q2 | How long are deleted files and old versions kept? | 30 days, less if space runs low. Versions saved close together thin out earlier ([D36](#d36-versions-thin-out-with-age)) |
 | Q3 | Which licence should Trove have once it is public? See [D29](#d29-open-source-when-it-is-ready). | Apache 2.0 |
 | Q4 | When to buy an Apple Developer account and a Windows certificate? See [platforms.md §2](platforms.md#2-computers). | Apple: probably for Phase 3, which needs it for on-demand files. Windows: before anyone but the owner installs it |
 
@@ -75,8 +75,12 @@ Fixed 4 MiB blocks give parallel, checked, resumable transfer of any file, and t
 
 ## Identity and security
 
-### D10. Admin does not mean "can read files"
-The `admin` scope manages keys, devices, folders and settings. Reading or changing files needs a role on the folder. An admin can grant itself one, and that is logged. An AI agent holding an admin key therefore does not see file contents by accident. *Secure.*
+### D10. An admin sees everything
+From the owner, 2026-12-29: the admin should be able to see all users, devices and files. This replaces an earlier rule that kept file contents from admins. That rule protected little, because an admin could always grant itself a role.
+
+The `admin` scope lists, opens and downloads files in every folder. Changing them still needs a role, which an admin can grant itself, so nobody edits or deletes another person's files by accident. Downloads and granted roles are logged. A computer connected with an admin key does not get this, so it neither syncs everybody's files nor gives them away when it is stolen.
+
+An AI agent with an admin key can read every file as well. One that should not gets `audit.read`, which shows no file contents. *Simple.*
 
 ### D11. Rolling keeps devices
 Rolling replaces a key's secret. Its devices hold their own tokens and keep syncing, so routine rolling costs nothing. If the key leaked, `revoke_devices: true` cuts all of them off as well, because an attacker may have registered one. The roll response lists the devices so an unfamiliar one stands out. *Simple, secure.*
@@ -176,6 +180,27 @@ From the owner, 2026-12-29: updating takes one click or none, and never a websit
 **Signed with our own key.** The brief asks for signed updates, and a Windows certificate costs money. A key of our own is free and stricter: the app accepts this one key, and not whatever else Windows trusts. The key is a secret of the GitHub repository that only the release workflow uses. This stops a file that was changed anywhere between that workflow and the computer. It does not help if somebody takes over the GitHub account itself. If the key is lost, everyone has to install one version by hand.
 
 **The server is left alone.** It runs as a Docker image, and a container cannot replace itself without control over Docker, which would give it the whole machine. What people use to run containers can update them. *Simple, secure.*
+
+### D34. The app and the server need not match
+From the owner, 2026-12-29: versions that differ a little must still work together. The app updates itself and the server does not (D33), so they differ most of the time. The rules are in [protocol.md §12](protocol.md#12-versions), and a test holds every change against the released versions.
+
+**A server still refuses parameters it does not know.** Ignoring them looks friendlier, but a deletion that ignores "keep this" is worse than an error. The app asks for the server's version instead. *Simple, durable.*
+
+### D35. Sharing single files and directories
+**Adds**, from the owner, 2026-12-30: share a file or directory with another user, as full control, edit or read only, with or without downloading ([keys.md §2](keys.md#sharing-one-file-or-directory)).
+
+**A share looks like a folder.** Every file operation and the page work with it as they are, and the limits are enforced in one place, where entries are looked up. Checking each path against a list of permissions in every operation would be easier to get wrong.
+
+**Not on computers yet.** Syncing a part of a folder needs a change feed that turns moves across its edge into creations and deletions. The IDs leave room for it.
+
+**People see each other's names.** To choose whom to share with, everybody with a key can list the names of the others. A server is for people who know each other. *Simple.*
+
+### D36. Versions thin out with age
+From the owner, 2026-12-30: see the versions of a file with date, time and number, restore any of them, and choose the frequency well.
+
+**Every save counts, and age decides what stays.** A version every so many minutes would miss the save that mattered. Keeping each one for 30 days costs a full copy per save (D1), which a large file that is saved often turns into a full disk. So everything stays for a day, when mistakes are usually noticed, and less and less after that ([storage.md §5](storage.md#5-old-versions-and-trash)).
+
+**No settings for it.** Only the number of days can be changed, as before. The cost: of several saves within an hour, only the last can be had after the first day. *Simple, durable.*
 
 ## What v1 does not sync
 

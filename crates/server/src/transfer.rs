@@ -6,11 +6,12 @@ use crate::{
     db::Tx,
     error::{ApiError, Code, Result},
     event::Event,
-    files::{entry_json, entry_of, folder_of, make_dirs, split_path, version},
+    files::{entry_json, entry_of, folder_of, make_dirs, split_path, start, together, version, viewable},
     http::{Body, Out, Response, blocking, full, json_reply, percent_encode},
     index::{self, Commit, Entry, available, live_at},
     library::Msg,
     ops::{Call, Later},
+    shares,
     shelf::{self, Place, locate, part},
 };
 use bytes::{Buf, Bytes, BytesMut};
@@ -588,18 +589,35 @@ pub fn put_file(
         let parts = split_path(call.need("path"))?;
         let (name, dirs) = parts.split_last().ok_or_else(|| ApiError::invalid("path must name a file"))?;
         let f = folder_of(call, tx.c)?;
+        let base = call.hash("base_content");
+        // Beside a single shared file there is no place for a conflict copy.
+        let only = call.scope.as_ref().and_then(|s| s.one_file()).cloned();
+        let top = match &only {
+            Some(e) if !dirs.is_empty() || trove_core::name::key(name) != trove_core::name::key(&e.name) => {
+                return Err(ApiError::invalid("Only this one file is shared with you"));
+            }
+            Some(e) if base != e.content => {
+                return Err(ApiError::invalid(
+                    "The file was changed in the meantime. Look at it again first",
+                ));
+            }
+            Some(e) => e.parent.clone(),
+            None => start(call, tx.c, &parts)?,
+        };
         index::put_content(tx.c, &data.content_hash, data.size, &data.blocks)?;
         if !available(tx.c, &f.id, &data.content_hash)? {
             shelf::store(disk, tx.c, &f.id, temp, &data.content_hash, tx.now)?;
         }
         crate::upload::index_blocks(tx.c, &f.id, &data.content_hash, &data.blocks)?;
         let mut commit = Commit::new(tx, f)?;
-        let parent = make_dirs(&mut commit, dirs)?;
-        let there = live_at(commit.tx.c, &commit.folder.id, parent.as_deref(), name)?;
+        let parent = make_dirs(&mut commit, top, dirs)?;
+        let there = match only {
+            Some(e) => Some(e),
+            None => live_at(commit.tx.c, &commit.folder.id, parent.as_deref(), name)?,
+        };
         if there.as_ref().is_some_and(|e| e.kind == Kind::Dir) {
             return Err(ApiError::new(Code::NameTaken, format!("{name:?} is a directory.")));
         }
-        let base = call.hash("base_content");
         let r = match there {
             Some(e) if base.is_some() && e.content == base => {
                 commit.modify(e, &base.expect("just checked"), data)?
@@ -607,9 +625,9 @@ pub fn put_file(
             _ => commit.create(&id::new("ent_", call.now), Kind::File, parent, name, Some(data))?,
         };
         let e = index::entry(tx.c, &r.entry_id)?.ok_or_else(|| ApiError::not_found("file"))?;
-        let mut v = json!({"status": r.status, "entry": entry_json(tx.c, &e)?});
+        let mut v = json!({"status": r.status, "entry": entry_json(tx.c, call.scope.as_ref(), &e)?});
         if let Some(c) = r.copy_id.as_deref().map(|c| index::entry(tx.c, c)).transpose()?.flatten() {
-            v["copy"] = entry_json(tx.c, &c)?;
+            v["copy"] = entry_json(tx.c, call.scope.as_ref(), &c)?;
         }
         Ok(v)
     })?;
@@ -986,36 +1004,63 @@ pub fn open_link(call: Call, body: Body) -> Later<Response> {
             (call.actor.ip.clone(), call.actor.request_id.clone(), call.actor.operation);
         let (app, l) = (call.app.clone(), link.clone());
         let now = call.now;
-        let (f, e, path, content) = blocking(move || {
-            let key = l.actor.key_id.clone().unwrap_or_default();
-            let (f, e, path, hash) = app.db.read(|c| {
+        let (f, e, path, content, zip) = blocking(move || {
+            let (f, e, path, hash, zip) = app.db.read(|c| {
                 // The one who made it must still be allowed to read.
-                if !auth::alive(c, &l.device_id, now)? || !auth::roles(c, &key)?.contains_key(&l.folder) {
+                let e = index::entry(c, &l.entry)?.ok_or_else(gone)?;
+                let key = l.actor.key_id.as_deref().unwrap_or("");
+                let scope =
+                    l.share.as_ref().map(|s| shares::resolve(c, key, s)?.ok_or_else(gone)).transpose()?;
+                let inside = |e: &Entry| match &scope {
+                    Some(s) => Ok::<_, ApiError>(s.is_root(&e.id) || s.holds(c, e)?),
+                    None => Ok(true),
+                };
+                let may = match &scope {
+                    Some(s) => inside(&e)? && viewable(s, &e, l.inline && l.also.is_empty()),
+                    None => auth::readable(c, &l.device_id)?.contains_key(&l.folder),
+                };
+                if !may || !auth::alive(c, &l.device_id, now)? {
                     return Err(gone());
                 }
                 let f = index::folder(c, &l.folder)?.ok_or_else(gone)?;
-                let e = index::entry(c, &l.entry)?.ok_or_else(gone)?;
                 let path = index::path(c, e.parent.as_deref(), &e.name)?;
-                if e.kind == Kind::Dir {
-                    if e.deleted_at.is_some() {
+                if e.kind == Kind::Dir || !l.also.is_empty() {
+                    let name =
+                        if l.also.is_empty() { e.name.clone() } else { together(c, &e, scope.as_ref())? };
+                    let mut tops = Vec::new();
+                    // What was deleted since is left out.
+                    for id in std::iter::once(&l.entry).chain(&l.also) {
+                        if let Some(e) =
+                            index::entry(c, id)?.filter(|e| e.deleted_at.is_none() && e.folder == l.folder)
+                            && inside(&e)?
+                        {
+                            let path = index::path(c, e.parent.as_deref(), &e.name)?;
+                            tops.push((e, path));
+                        }
+                    }
+                    if tops.is_empty() {
                         return Err(gone());
                     }
-                    return Ok((f, e, path, None));
+                    return Ok((f, e, path, None, Some((name, tops))));
                 }
                 let h = chosen(c, &e, l.version.as_deref()).map_err(|_| gone())?;
-                Ok((f, e, path, Some(h)))
+                Ok((f, e, path, Some(h), None))
             })?;
             let content = hash.map(|h| Ok::<_, ApiError>((h, open(&app, &l.folder, &h)?))).transpose()?;
-            Ok((f, e, path, content))
+            Ok((f, e, path, content, zip))
         })
         .await?;
-        let Some((h, ready)) = content else {
-            log_download(&call.app, &who, &f, &path, &e, None);
-            let mut r = Response::new(body_of(crate::zip::stream(&call.app, &f.id, &e)));
+        if let Some((name, tops)) = zip {
+            for (e, path) in &tops {
+                log_download(&call.app, &who, &f, path, e, None);
+            }
+            let tops = tops.into_iter().map(|(e, _)| e).collect();
+            let mut r = Response::new(body_of(crate::zip::stream(&call.app, &f.id, tops)));
             put(&mut r, "content-type", "application/zip");
-            put(&mut r, "content-disposition", &disposition("attachment", &format!("{}.zip", e.name)));
+            put(&mut r, "content-disposition", &disposition("attachment", &format!("{name}.zip")));
             return Ok(r);
-        };
+        }
+        let (h, ready) = content.ok_or_else(gone)?;
         let (mut r, start, _) = send(&call.app, &f.id, &h, ready, &body)?;
         match inline_type(&e.name).filter(|_| link.inline) {
             Some(t) => {

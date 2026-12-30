@@ -43,6 +43,7 @@ pub struct Updater {
     found: Mutex<Option<Update>>,
     settings: Mutex<Settings>,
     installing: AtomicBool,
+    finding: Mutex<()>,
 }
 
 impl Updater {
@@ -79,8 +80,24 @@ impl Updater {
         }
         r
     }
+    /// Looks for a newer version and downloads its installer. One at a time, because both would write the
+    /// same file.
+    fn find(&self, app: &App) -> Result<Option<Update>> {
+        let _one = lock(&self.finding);
+        let s = Source::new()?;
+        let u = s.look()?;
+        if let Some(u) = &u {
+            s.fetch(u, &app.home)?;
+        }
+        Ok(u)
+    }
     fn run(&self, app: &App, quiet: bool) -> Result<()> {
-        let u = lock(&self.found).clone().ok_or("There is no update")?;
+        let found = lock(&self.found).clone();
+        let u = match found {
+            Some(u) => u,
+            // Somebody who asks for it does not want to wait for the next look.
+            None => self.find(app)?.ok_or("There is no newer version yet")?,
+        };
         let installer = update::ready(&u, &app.home).inspect_err(|_| {
             // It is offered again once it was downloaded again.
             *lock(&self.found) = None;
@@ -145,13 +162,7 @@ impl Updater {
             let now = now_ms();
             // The second part is for a clock that was set back.
             if now >= next || next > now + DAY {
-                let found = Source::new().and_then(|s| {
-                    let u = s.look()?;
-                    if let Some(u) = &u {
-                        s.fetch(u, &app.home)?;
-                    }
-                    Ok(u)
-                });
+                let found = self.find(app);
                 let words = match &found {
                     Ok(None) => format!("{VERSION} is the latest version"),
                     Ok(Some(u)) => format!("{} is ready to install", u.version),

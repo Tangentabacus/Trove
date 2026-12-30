@@ -83,10 +83,11 @@ The page the server serves is both the admin dashboard and a complete file manag
 |---|---|
 | Browse, search names, sort | `list_entries` |
 | Open pictures, video, audio, PDFs and text in the browser's own viewer | `create_content_link` |
-| Download a file, or a directory as a zip | `create_content_link` |
+| Download a file, or a directory or several things as one zip | `create_content_link` |
 | Upload files or whole directories by dragging them in | `begin_uploads`, `upload_blocks`, `submit_ops` |
 | Continue an interrupted upload after choosing the file again | `begin_uploads` |
 | Create directories, rename, move, delete | `create_directory`, `move_entry`, `delete_entry` |
+| Select several or all, then download, move, delete or restore them. What fails is named, and the others go on | the same, once for each |
 | Restore deleted files and old versions | `restore_entry` |
 | See what happened to a file | `list_events` |
 

@@ -97,9 +97,44 @@ const changed = () => dispatchEvent(new Event('uploads'));
 export const uploading = () => jobs.size;
 addEventListener('beforeunload', e => { if (jobs.size) e.preventDefault(); });
 
+// Into something shared one by one, files go whole and one after the other. Asking which blocks the server
+// lacks would tell what is in the rest of the folder.
+async function plainly(folder, top, items, done) {
+  const base = `folders/${folder}`, control = new AbortController(), job = {};
+  const bar = h('progress', { max: items.length, value: 0 }), at = h('div.small.soft.cut');
+  const box = h('div.toast', h('div.row', h('b.grow.cut', `Uploading ${items.length === 1 ? items[0].path : count(items.length, 'item')}`), button('Stop', () => control.abort(), 'plain')), bar, at);
+  document.getElementById('toasts').append(box);
+  jobs.add(job);
+  changed();
+  const problems = [];
+  for (const i of items) {
+    if (control.signal.aborted) break;
+    at.textContent = i.path;
+    try {
+      if (!i.file) await api('POST', `${base}/entries`, { path: top + i.path });
+      else {
+        const v = await api('PUT', `${base}/files?path=${enc(top + i.path)}${i.old ? `&base_content=${i.old.content_hash}` : ''}`, i.file, { signal: control.signal });
+        if (v.status.startsWith('conflict')) problems.push(`${i.path} was changed by someone else at the same time. Both were kept.`);
+      }
+    } catch (e) {
+      if (e.name !== 'AbortError') problems.push(`${i.path}: ${words(e)}`);
+    }
+    bar.value++;
+    done?.();
+  }
+  box.remove();
+  jobs.delete(job);
+  changed();
+  if (control.signal.aborted) toast('Stopped.');
+  else if (problems.length) toast(h('div', h('b', 'Not everything went well'), problems.slice(0, 5).map(p => h('div.small', p))), true);
+  else toast(`Uploaded ${items.length === 1 ? items[0].path : count(items.length, 'item')}.`);
+}
+
 // Uploads `items` into the directory `parent` ({entry_id, path}, or null for the top level).
 export async function upload(folder, parent, items, done) {
   if (!items.length) return;
+  // A new version of one shared file, which has nothing beside it to look through.
+  if (items[0].old) return plainly(folder, '/', items, done);
   const base = `folders/${folder}`;
   const top = parent ? parent.path + '/' : '/';
   // What is there already, by path below the target.
@@ -116,7 +151,7 @@ export async function upload(folder, parent, items, done) {
     const answer = await dialog(close => [
       h('h2', clash.length === 1 ? 'That file is already here' : `${clash.length} of these files are already here`),
       h('p', names),
-      h('p.soft', 'Replacing keeps the old content under “Older versions”.'),
+      h('p.soft', 'Replacing keeps the old content in the version history.'),
       h('div.actions', button('Cancel', () => close()), button('Skip them', () => close('skip')),
         button('Keep both', () => close('both')), button('Replace', () => close('replace'), 'main')),
     ]);
@@ -128,6 +163,8 @@ export async function upload(folder, parent, items, done) {
     }
     if (!items.length) return;
   }
+
+  if (folder.startsWith('shr_')) return plainly(folder, top, items, done);
 
   const total = items.reduce((n, i) => n + (i.file?.size ?? 0), 0) * 2 || 1;
   let moved = 0, finished = 0, stop = false;

@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 New-Item -ItemType Directory -Force $Pictures | Out-Null
 $Pictures = (Resolve-Path $Pictures).Path
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 $app = "$env:LOCALAPPDATA\Programs\Trove"
 $engine = "$app\trove-engine.exe"
 $at = 'https://localhost:18443'
@@ -258,6 +258,19 @@ Picture '8-conflict'
 Press ((Health).problems[0].versions | Where-Object path -like '*conflict copy*').keep
 Until 'the conflict is settled' 60 { (Health).state -eq 'ok' }
 Until 'on the server too' 60 { (wsl -u root -- sh -c 'ls /root/trove/files/Files | grep -c plan').Trim() -eq '1' }
+# The page's buttons are not windows of their own, so this presses one as a screen reader does.
+function Choose($name) {
+    $ui = [Windows.Automation.AutomationElement]
+    foreach ($w in $ui::RootElement.FindAll('Children', [Windows.Automation.PropertyCondition]::new($ui::NameProperty, 'Trove'))) {
+        $b = $w.FindFirst('Descendants', [Windows.Automation.PropertyCondition]::new($ui::NameProperty, $name))
+        $press = $null
+        if ($b -and $b.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref] $press)) { $press.Invoke(); return $true }
+    }
+    $false
+}
+Until 'the settings are open' 30 { Choose 'Settings' }
+Start-Sleep 2
+Picture '8-settings'
 try { Rename-Item $files 'Elsewhere'; throw 'Renamed' } catch { if ("$_" -eq 'Renamed') { throw 'Windows lets go of a folder that Trove looks after' } }
 Stop-Trove
 if (-not (Move-Root $files 'Elsewhere')) { Trove detach | Out-Null; Rename-Item $files 'Elsewhere' }
@@ -279,13 +292,18 @@ $make = ($raw | ForEach-Object { "head -c 5000000 /dev/urandom > /root/new/$_" }
 wsl -u root -- sh -c "mkdir -p /root/new/Trip/Day/Late && $make && mv /root/new/Trip /root/trove/files/Files/"
 Until 'a new folder with folders in it is listed' 60 { @(Get-ChildItem "$files\Trip" -Recurse -File -ErrorAction SilentlyContinue).Count -eq 9 }
 Get-ChildItem "$files\Trip" -Recurse -File | ForEach-Object { if (-not (Online $_.FullName)) { throw "$($_.FullName) was downloaded" } }
+# What somebody asks for works also when nothing is to be freed by itself.
+Press @{ do = 'set'; name = 'storage_sense'; on = $false }
 attrib +U -P "$files\film.mov"
 Until 'Free up space frees a file' 60 { Online "$files\film.mov" }
 attrib +P -U "$files\film.mov"
 Until 'Always keep on this device brings it back' 90 { -not (Online "$files\film.mov") }
+Press @{ do = 'set'; name = 'storage_sense'; on = $true }
 if ((Get-FileHash "$files\film.mov").Hash -ne $hash) { throw 'It is not the same file any more' }
 foreach ($f in 'film.mov', 'online only.bin', 'Report.txt') { Write-Host "Explorer says about ${f}: $(Shown "$files\$f")" }
 Explorer $files 'on-demand'
+# Windows Server never adds the Status column when a folder is shown for the first time.
+if ((Get-Content "$files\.trove\columns" -ErrorAction SilentlyContinue) -notcontains "$files|$(Split-Path $files -Leaf)") { throw 'Trove did not add the Status column' }
 if ((wsl -u root -- sh -c 'sha256sum /root/trove/files/Files/film.mov').Split(' ')[0] -ne $hash) { throw 'The server has something else now' }
 
 Say 'An on-demand folder that was renamed'
@@ -349,8 +367,13 @@ Until 'the videos are on the server' 180 { (wsl -u root -- sh -c 'ls /root/trove
 Until 'everything is up to date' 60 { -not ((Status).folders | Where-Object state -ne 'ok') }
 # The first ones were not used for days, and the last one was used just now.
 1..5 | ForEach-Object { $f = Get-Item "S:\Videos\$_.mov"; $f.CreationTime = (Get-Date).AddDays(-$_ - 10); $f.LastAccessTime = (Get-Date).AddDays(-$_ - 1) }
+Press @{ do = 'set'; name = 'storage_sense'; on = $false }
 $left = (Get-PSDrive S).Free
 fsutil file createnew S:\ballast.bin ($left - 150MB) | Out-Null
+# Trove looks 20 seconds after it opened the folder.
+Start-Sleep 40
+1..6 | ForEach-Object { if (Online "S:\Videos\$_.mov") { throw "$_.mov was freed although that is turned off" } }
+Press @{ do = 'set'; name = 'storage_sense'; on = $true }
 Until 'space was freed' 150 { (Get-PSDrive S).Free -gt 400MB }
 1..6 | ForEach-Object { Write-Host "$_.mov is $(if (Online "S:\Videos\$_.mov") { 'online only' } else { 'here' })" }
 if (-not (Online 'S:\Videos\5.mov') -or (Online 'S:\Videos\6.mov')) { throw 'It freed the wrong files' }
@@ -399,7 +422,6 @@ Say 'Updating by itself'
 $log = "$env:LOCALAPPDATA\Trove\update.log"
 $old = Trove version
 # Ticks a box in the question. Its words are not a window of their own, so this asks as a screen reader does.
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 function Tick($name) {
     $ui = [Windows.Automation.AutomationElement]
     foreach ($w in $ui::RootElement.FindAll('Children', [Windows.Automation.PropertyCondition]::new($ui::NameProperty, 'Trove'))) {

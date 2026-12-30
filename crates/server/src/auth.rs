@@ -73,6 +73,17 @@ fn scopes_of(json: &str) -> Vec<String> {
     serde_json::from_str(json).unwrap_or_default()
 }
 
+/// What a device may use of its key's scopes. A browser opened from the tray gets none. A sync device can only
+/// make folders, so that people can add their own Documents without having the key at hand.
+fn device_scopes(json: &str, kind: &str, added: bool) -> Vec<String> {
+    let scopes = scopes_of(json);
+    if kind == "direct" || (kind == "browser" && !added) {
+        return scopes;
+    }
+    let makes = kind == "sync" && scopes.iter().any(|s| s == "admin" || s == "folders.create");
+    if makes { vec!["folders.create".into()] } else { vec![] }
+}
+
 /// Looks a secret up. The error is the reason, which only the log gets to see.
 pub fn authenticate(
     app: &App,
@@ -126,15 +137,8 @@ pub fn authenticate(
         let row = q
             .query_row([hash.as_bytes()], |r| {
                 let kind: String = r.get(8)?;
-                // A browser opened from the tray has no scopes. A sync device can only make folders, so that
-                // people can add their own Documents without having the key at hand.
-                let full = kind == "browser" && r.get::<_, Option<String>>(9)?.is_none();
-                let mut scopes = scopes_of(r.get_ref(2)?.as_str()?);
-                if !full {
-                    let makes =
-                        kind == "sync" && scopes.iter().any(|s| s == "admin" || s == "folders.create");
-                    scopes = if makes { vec!["folders.create".into()] } else { vec![] };
-                }
+                let added = r.get::<_, Option<String>>(9)?.is_some();
+                let scopes = device_scopes(r.get_ref(2)?.as_str()?, &kind, added);
                 let caller = Caller {
                     key_id: r.get(0)?,
                     key_label: r.get(1)?,
@@ -201,11 +205,13 @@ pub struct Seen {
     pub by_key: bool,
     pub at: i64,
     pub notable: bool,
+    /// The version of the app, which changes when it updates itself.
+    pub version: Option<String>,
 }
 
 impl Caller {
     /// Notes that the device was here. Written at most once a minute, so that reading costs no writes.
-    pub fn seen(&self, app: &App, actor: &Actor, now: i64) {
+    pub fn seen(&self, app: &App, actor: &Actor, version: Option<&str>, now: i64) {
         if self.via == Via::Handoff {
             return;
         }
@@ -218,6 +224,7 @@ impl Caller {
                 by_key: self.via == Via::Key,
                 at: now,
                 notable,
+                version: version.filter(|_| self.via == Via::Device).map(String::from),
             }));
         }
     }
@@ -234,9 +241,10 @@ impl Seen {
         let expires = self.browser.then_some(self.at + BROWSER_IDLE);
         tx.c.prepare_cached(
             "UPDATE device SET last_seen_at=max(ifnull(last_seen_at,0),?2), last_ip=?3, silent_at=NULL,
-             expires_at=CASE WHEN ?4 IS NULL THEN expires_at ELSE ?4 END WHERE device_id=?1",
+             expires_at=CASE WHEN ?4 IS NULL THEN expires_at ELSE ?4 END,
+             app_version=ifnull(?5, app_version) WHERE device_id=?1",
         )?
-        .execute(params![id, self.at, ip, expires])?;
+        .execute(params![id, self.at, ip, expires, self.version])?;
         // Several requests at once see the same old state, so it is checked again here.
         if self.notable && (old_ip != *ip || last.is_none_or(|t| self.at - t > 3_600_000)) {
             let who = self.actor.device_name.as_deref().unwrap_or("A device");
@@ -295,6 +303,10 @@ impl Who {
                 if let Some(f) = folder {
                     role = who.role(c, f)?;
                     if role.as_deref().is_some_and(|r| role_rank(r) >= role_rank(p)) {
+                        return Ok(());
+                    }
+                    // An admin sees every file. Changing them still takes a role.
+                    if p == "viewer" && who.admin() {
                         return Ok(());
                     }
                 }
@@ -419,10 +431,30 @@ pub fn alive(c: &Connection, device: &str, now: i64) -> Result<bool> {
     Ok(q.query_row(params![device, now], |r| r.get(0))?)
 }
 
-/// The folders a key can read, with its role.
+/// The folders a key has a role on.
 pub fn roles(c: &Connection, key: &str) -> Result<std::collections::BTreeMap<String, String>> {
     let mut q = c.prepare_cached(
         "SELECT folder_id, role FROM access JOIN folder USING (folder_id) WHERE key_id=?1 AND removed_at IS NULL",
     )?;
     Ok(q.query_map([key], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The folders that a device can read now: those its key has a role on, and for an admin all the others too.
+pub fn readable(c: &Connection, device: &str) -> Result<std::collections::BTreeMap<String, String>> {
+    let (key, scopes): (String, Vec<String>) = c
+        .prepare_cached(
+            "SELECT key_id, k.scopes, d.kind, d.added_by FROM device d JOIN key k USING (key_id) WHERE device_id=?1",
+        )?
+        .query_row([device], |r| {
+            let added = r.get::<_, Option<String>>(3)?.is_some();
+            Ok((r.get(0)?, device_scopes(r.get_ref(1)?.as_str()?, r.get_ref(2)?.as_str()?, added)))
+        })?;
+    let mut all = roles(c, &key)?;
+    if scopes.iter().any(|s| s == "admin") {
+        let mut q = c.prepare_cached("SELECT folder_id FROM folder WHERE removed_at IS NULL")?;
+        for f in q.query_map([], |r| r.get::<_, String>(0))? {
+            all.entry(f?).or_insert_with(|| "viewer".into());
+        }
+    }
+    Ok(all)
 }

@@ -160,7 +160,7 @@ impl Answer {
     }
 }
 
-type Conn = http2::SendRequest<Full<Bytes>>;
+type Conn<B = Full<Bytes>> = http2::SendRequest<B>;
 
 impl Client {
     pub fn new(s: &Server, token: &str) -> Client {
@@ -171,6 +171,14 @@ impl Client {
     }
 
     pub async fn connect(&self) -> Conn {
+        self.connect_with().await
+    }
+    /// A connection for bodies of any kind, such as one that arrives slowly.
+    pub async fn connect_with<B>(&self) -> Conn<B>
+    where
+        B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let tcp = tokio::net::TcpStream::connect(self.addr).await.unwrap();
         tcp.set_nodelay(true).unwrap();
         let mut config = Pinned::client(self.pin.clone().unwrap()).unwrap();

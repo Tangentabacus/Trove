@@ -35,7 +35,7 @@ The dashboard, the client and official tools must always send it. Scripts may le
 
 ## 2. Reading the tables
 
-**Who**: `public`; `any` (every valid credential); a role (`viewer`, `editor`, `owner`), meaning at least that role on the folder; a scope. `admin` always satisfies the other scopes, and never satisfies a role.
+**Who**: `public`; `any` (every valid credential); a role (`viewer`, `editor`, `owner`), meaning at least that role on the folder; a scope. `admin` always satisfies the other scopes. It also satisfies `viewer`, on every folder, and no higher role.
 
 **Danger**
 
@@ -120,17 +120,26 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `list_access` | `GET /api/v1/folders/{folder_id}/access` | owner or audit.read | read | yes | `api.called` |
 | `set_access` | `PUT /api/v1/folders/{folder_id}/access/{key_id}` | owner or admin | high | yes | `access.set` |
 | `remove_access` | `DELETE /api/v1/folders/{folder_id}/access/{key_id}` | owner or admin | high | yes | `access.removed` |
+| `list_people` | `GET /api/v1/people` | any | read | yes | `api.called` |
+| `list_shared` | `GET /api/v1/shared` | any | read | yes | `api.called` |
+| `list_shares` | `GET /api/v1/folders/{folder_id}/shares` | owner or audit.read | read | yes | `api.called` |
+| `set_share` | `PUT /api/v1/folders/{folder_id}/entries/{entry_id}/shares/{key_id}` | owner or admin | high | yes | `share.set` |
+| `remove_share` | `DELETE /api/v1/folders/{folder_id}/entries/{entry_id}/shares/{key_id}` | owner or admin | high | yes | `share.removed` |
 
 - `list_folders` returns folders the key has a role on, or all of them with `audit.read`.
 - `get_folder` returns size, file count, health (devices behind, open issues, damaged files, whether its disk is present) and each device's lag.
 - `list_directories` lists directories in the library that are not synced yet.
 - `create_folder` takes `name` and makes the caller its owner. With `directory`, it adopts an existing directory in place. That needs `admin`, because it gives access to files already there.
 - `remove_folder` stops syncing a folder. All files stay where they are, on the server and on every device. Old versions and trash go after `retention_days`. Adding it back means adopting the directory, after which devices join it again.
-- `set_access` takes `role`.
+- `set_access` takes `role`, and `download` (default true). With `download: false` the folder is not among the key's folders any more, so no computer syncs it. It appears in `list_shared` instead.
+- `list_people` returns the ID and name of every other key in use, and nothing else about them.
+- `list_shared` returns what is shared with the caller one by one. The `folder_id` of each item starts with `shr_` ([keys.md §2](keys.md#sharing-one-file-or-directory)).
+- `list_shares` returns the shares in a folder. With `entry_id`, only those that reach this entry: its own and those of the directories it is in.
+- `set_share` takes `role` and `download` (default true).
 
 ## 6. Files
 
-For people, scripts and agents:
+For people, scripts and agents. All but `open_link` also accept the ID of a share as `folder_id`. Paths and `parent_id` then start at the shared item.
 
 | Operation | Request | Who | Danger | Tool | Event |
 |---|---|---|---|---|---|
@@ -149,13 +158,14 @@ For people, scripts and agents:
 
 - `list_entries` lists one directory, given by `parent_id` or `path`; the default is the top level. `recursive=true` includes everything below, `deleted=true` lists the trash, where a deleted directory appears once, and `q` matches names.
 - `download_file` accepts `Range` and `version_id`.
-- `create_content_link` returns an address that works without a header for 1 hour, for this one entry, so that a browser can open, play or save it. For a directory it gives a zip. It takes `version_id` and `inline`. `url` uses the server's own address, and `path` is the same without it, for a page that came from the server. It stops working if the device that made it is revoked. This is not a sharing feature.
+- `create_content_link` returns an address that works without a header for 1 hour, for this one entry, so that a browser can open, play or save it. For a directory it gives a zip, and with `also`, a list of up to 9,999 more entry IDs of the folder, one zip of all of them. It takes `version_id` and `inline`. `url` uses the server's own address, and `path` is the same without it, for a page that came from the server. It stops working if the device that made it is revoked. This is not a sharing feature.
 - `open_link` serves inline only the safe types in [platforms.md §3](platforms.md#3-browser), sandboxed; anything else is a download. PDFs are the exception to the sandbox, because browsers do not show them in one; scripts are still blocked.
 - `create_directory` takes `path`, and creates missing parents. If the directory is there already, it is returned.
 - `upload_file` takes the raw bytes as the body and the location as `?path=`, creating missing directories. To replace a file, pass its current hash as `base_content`. Without it, or if the file has changed since, the rules for `create` in [protocol.md §6.3](protocol.md#63-commit-rules) apply with the current time as `mtime`, so the old content is kept as a conflict copy.
+- `list_versions` gives `current` (null for a deleted file) and `items`, the old ones, newest first. Each has its `number`, `saved_at`, `key_label` and `device_name` of who made it, `size`, and `restored_from` with a number if it was brought back. Numbers count the contents a file has had and never change. They skip versions that are gone ([storage.md §5](storage.md#5-old-versions-and-trash)).
 - `move_entry` takes `parent_id`, `name` or both. If the name is taken, it answers `name_taken`.
 - `delete_entry` on a directory that is not empty needs `recursive=true`, and then logs one event per entry.
-- `restore_entry` brings back a deleted entry, and for a directory everything deleted with it. "With it" means within the two minutes before, because a device can need several batches. With `version_id` it makes an old version current. If the original name is taken, a conflict name is used. After retention it answers `gone`.
+- `restore_entry` brings back a deleted entry, and for a directory everything deleted with it. "With it" means within the two minutes before, because a device can need several batches. With `version_id` it makes an old version current, as a new version, and what was current becomes an old one. If the original name is taken, a conflict name is used. After retention it answers `gone`.
 - `purge_entry` permanently removes a deleted entry's content before retention ends.
 
 For sync clients, as specified in [protocol.md](protocol.md):
@@ -192,7 +202,7 @@ Filters, paging and visibility are in [events.md](events.md#4-who-sees-what).
 |---|---|---|
 | `server_name` | `Trove` | Shown to users and on the network |
 | `address` | from setup | The name or address other computers use, with a port if it is not 8443. Pairing links carry it, and the certificate covers it |
-| `retention_days` | 30 | How long old versions and deleted files are kept; 1 to 3650 |
+| `retention_days` | 30 | How long old versions and deleted files are kept; 1 to 3650. Versions saved close together [thin out earlier](storage.md#5-old-versions-and-trash) |
 | `event_retention_days` | null | Null keeps events forever; otherwise at least 30 |
 | `min_free_bytes` | 10 GB, or 5% of a disk under 200 GB | Below this much free space, purge the oldest versions, then refuse uploads |
 | `scrub_interval_days` | 30 | How often every file is verified |
@@ -225,7 +235,7 @@ Changes apply at once. A few things are needed before the API is up, so they are
 | `batch_reused` | 409 | Same batch number, different contents |
 | `gone` | 410 | The content is past its retention period |
 | `too_large` | 413 | |
-| `unsupported_version` | 426 | The client is too old or too new |
+| `unsupported_version` | 426 | The server does not have this version of the API ([protocol.md §12](protocol.md#12-versions)) |
 | `rate_limited` | 429 | See `Retry-After` |
 | `internal` | 500 | Logged as `server.error` with this `request_id` |
 | `folder_missing` | 503 | The folder's disk is not there at the moment |

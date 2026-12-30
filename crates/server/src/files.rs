@@ -9,9 +9,11 @@ use crate::{
     index::{self, Commit, Entry, Folder, available, has_children, live_at},
     keys::at,
     ops::Call,
+    shares::{self, Scope},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use trove_core::{
     hash::Hash,
     id::{self, EntryId},
@@ -24,17 +26,39 @@ pub fn folder_of(call: &Call, c: &Connection) -> Result<Folder> {
     index::folder(c, call.need("folder_id"))?.ok_or_else(|| ApiError::not_found("folder"))
 }
 
-/// The entry that a request names, live or deleted.
-pub fn entry_of(call: &Call, c: &Connection) -> Result<Entry> {
-    index::entry(c, call.need("entry_id"))?
-        .filter(|e| e.folder == call.need("folder_id"))
-        .ok_or_else(|| ApiError::not_found("file or directory"))
+/// An entry of the folder, or of the part of it that is shared with the caller.
+fn within(call: &Call, c: &Connection, id: &str) -> Result<Option<Entry>> {
+    let Some(e) = index::entry(c, id)?.filter(|e| e.folder == call.need("folder_id")) else {
+        return Ok(None);
+    };
+    let inside = match &call.scope {
+        Some(s) => s.holds(c, &e)?,
+        None => true,
+    };
+    Ok(inside.then_some(e))
 }
 
-pub fn entry_json(c: &Connection, e: &Entry) -> Result<Value> {
+/// The entry that a request names, live or deleted.
+pub fn entry_of(call: &Call, c: &Connection) -> Result<Entry> {
+    within(call, c, call.need("entry_id"))?.ok_or_else(|| ApiError::not_found("file or directory"))
+}
+
+/// The same, where a shared directory may be named as a whole.
+pub fn entry_or_top(call: &Call, c: &Connection) -> Result<Entry> {
+    match call.scope.as_ref().and_then(|s| s.root.as_ref()).filter(|r| r.id == call.need("entry_id")) {
+        Some(r) => Ok(r.clone()),
+        None => entry_of(call, c),
+    }
+}
+
+/// An entry as the caller may see it. In a share, nothing gives away what the shared item is in.
+pub fn entry_json(c: &Connection, scope: Option<&Scope>, e: &Entry) -> Result<Value> {
+    let top = scope.and_then(Scope::top);
+    // A shared directory itself has no place above it.
+    let parent = e.parent.as_deref().filter(|p| Some(*p) != top && !scope.is_some_and(|s| s.is_root(&e.id)));
     let mut v = json!({
-        "entry_id": e.id, "folder_id": e.folder, "parent_id": e.parent, "name": e.name, "type": e.kind.as_str(),
-        "path": index::path(c, e.parent.as_deref(), &e.name)?, "rev": e.rev,
+        "entry_id": e.id, "folder_id": scope.map_or(&e.folder, |s| &s.id), "parent_id": parent, "name": e.name,
+        "type": e.kind.as_str(), "path": index::path_from(c, top, parent, &e.name)?, "rev": e.rev,
     });
     if e.kind == Kind::File {
         v["size"] = e.size.into();
@@ -59,9 +83,9 @@ pub fn split_path(path: &str) -> Result<Vec<&str>> {
     Ok(parts)
 }
 
-/// The live entry at a path. `None` is the top level.
-pub fn at_path(c: &Connection, folder: &str, path: &str) -> Result<Option<Entry>> {
-    let mut here: Option<Entry> = None;
+/// The live entry at a path below `top`. `None` is the top level.
+pub fn at_path(c: &Connection, folder: &str, top: Option<Entry>, path: &str) -> Result<Option<Entry>> {
+    let mut here = top;
     for part in split_path(path)? {
         let parent = here.as_ref().map(|e| e.id.as_str());
         let next = live_at(c, folder, parent, part)?;
@@ -79,20 +103,27 @@ pub fn list_entries(call: &Call, c: &Connection) -> Result<Value> {
     if call.has("parent_id") && call.has("path") {
         return Err(ApiError::invalid("Give parent_id or path, and not both"));
     }
+    let (deleted, recursive) = (call.flag("deleted"), call.flag("recursive"));
+    let scope = call.scope.as_ref();
+    if let Some(e) = scope.and_then(Scope::one_file) {
+        let items = if deleted { vec![] } else { vec![entry_json(c, scope, e)?] };
+        return Ok(json!({"items": items, "next": null}));
+    }
+    let top = scope.and_then(|s| s.root.clone());
     let parent = match (call.text("parent_id"), call.text("path")) {
         (Some(id), _) => Some(
-            index::entry(c, id)?
-                .filter(|e| e.folder == folder && e.kind == Kind::Dir)
+            within(call, c, id)?
+                .filter(|e| e.kind == Kind::Dir)
                 .ok_or_else(|| ApiError::not_found("directory"))?,
         ),
-        (_, Some(p)) => at_path(c, folder, p)?,
-        _ => None,
+        (_, Some(p)) => at_path(c, folder, top, p)?,
+        _ => top,
     };
+    let at_top = parent.as_ref().is_none_or(|p| scope.is_some_and(|s| s.is_root(&p.id)));
     if parent.as_ref().is_some_and(|e| e.kind == Kind::File) {
         return Err(ApiError::invalid("That is a file and not a directory"));
     }
     let limit = call.whole("limit").unwrap_or(100);
-    let (deleted, recursive) = (call.flag("deleted"), call.flag("recursive"));
     let pid = parent.as_ref().map(|e| e.id.as_str());
     let find = call.text("q").map(name::key);
     let page = call.text("page");
@@ -104,6 +135,12 @@ pub fn list_entries(call: &Call, c: &Connection) -> Result<Value> {
     };
     let place = match (recursive, pid, deleted) {
         (true, None, _) => "?2 IS NULL",
+        // The trash of a shared directory, in the same way as below.
+        (false, Some(_), true) if at_top => {
+            "(SELECT deleted_at FROM entry p WHERE p.entry_id=entry.parent_id) IS NULL AND
+             entry_id IN (WITH RECURSIVE sub(id) AS (SELECT entry_id FROM entry WHERE parent_id=?2 UNION
+             SELECT e.entry_id FROM entry e JOIN sub ON e.parent_id=sub.id) SELECT id FROM sub)"
+        }
         (true, Some(_), _) => {
             "entry_id IN (WITH RECURSIVE sub(id) AS (SELECT entry_id FROM entry WHERE parent_id=?2 UNION
              SELECT e.entry_id FROM entry e JOIN sub ON e.parent_id=sub.id) SELECT id FROM sub)"
@@ -138,22 +175,22 @@ pub fn list_entries(call: &Call, c: &Connection) -> Result<Value> {
     });
     let mut items = Vec::with_capacity(rows.len());
     for e in &rows {
-        let mut v = entry_json(c, e)?;
+        let mut v = entry_json(c, scope, e)?;
         if let Some(d) = e.deleted_at {
             v["recoverable_until"] = at(Some(d + retention(call)));
         }
         items.push(v);
     }
     let mut out = json!({"items": items, "next": next});
-    if let Some(p) = parent {
-        out["parent"] = entry_json(c, &p)?;
+    if let Some(p) = parent.filter(|_| !at_top) {
+        out["parent"] = entry_json(c, scope, &p)?;
     }
     Ok(out)
 }
 
 pub fn get_entry(call: &Call, c: &Connection) -> Result<Value> {
     let e = entry_of(call, c)?;
-    let mut v = entry_json(c, &e)?;
+    let mut v = entry_json(c, call.scope.as_ref(), &e)?;
     let last: Option<(i64, String, String)> = c
         .query_row(
             "SELECT at, k.label, d.name FROM change JOIN key k USING (key_id) JOIN device d ON d.device_id=change.device_id
@@ -174,24 +211,93 @@ pub fn get_entry(call: &Call, c: &Connection) -> Result<Value> {
     Ok(v)
 }
 
+/// One content that a file has had: which one in order, and who brought it when.
+struct Made {
+    number: i64,
+    seq: i64,
+    at: i64,
+    key: String,
+    device: String,
+    restored_from: Option<i64>,
+}
+
+impl Made {
+    fn json(&self) -> Value {
+        json!({
+            "number": self.number, "saved_at": at(Some(self.at)), "key_label": self.key, "device_name": self.device,
+            "restored_from": self.restored_from,
+        })
+    }
+}
+
+/// Every content a file has had, oldest first. Counted from its changes, which are never deleted, so that a
+/// number stays the same when other versions go.
+fn contents(c: &Connection, entry: &str) -> Result<Vec<Made>> {
+    let mut q = c.prepare_cached(
+        "SELECT seq, at, change.kind, content_hash, k.label, d.name FROM change JOIN key k USING (key_id)
+         JOIN device d ON d.device_id=change.device_id WHERE entry_id=?1 ORDER BY seq",
+    )?;
+    let mut rows = q.query([entry])?;
+    let mut out: Vec<Made> = Vec::new();
+    let (mut last, mut seen) = (None, HashMap::new());
+    while let Some(r) = rows.next()? {
+        let hash = index::hash_col(r, 3)?;
+        // Renaming, moving, deleting and bringing back leave the content as it is.
+        if hash.is_none() || hash == last {
+            continue;
+        }
+        last = hash;
+        let number = out.len() as i64 + 1;
+        let before = seen.insert(hash, number);
+        out.push(Made {
+            number,
+            seq: r.get(0)?,
+            at: r.get(1)?,
+            key: r.get(4)?,
+            device: r.get(5)?,
+            restored_from: before.filter(|_| r.get::<_, String>(2).is_ok_and(|k| k == "restore")),
+        });
+    }
+    Ok(out)
+}
+
 pub fn list_versions(call: &Call, c: &Connection) -> Result<Value> {
     let e = entry_of(call, c)?;
     let keep = retention(call);
+    let made = contents(c, &e.id)?;
+    let mut current = Value::Null;
+    let mut shown = HashSet::new();
+    if let Some(m) = made.last().filter(|_| e.deleted_at.is_none()) {
+        current = m.json();
+        current["size"] = e.size.into();
+        current["mtime"] = at(Some(e.mtime));
+        current["content_hash"] = json!(e.content);
+        shown.insert(m.number);
+    }
     let mut q = c.prepare(
-        "SELECT v.version_id, c.size, v.mtime, v.content_hash, v.superseded_at, k.label, d.name FROM version v
-         JOIN content c ON c.content_hash=v.content_hash JOIN key k ON k.key_id=v.key_id JOIN device d ON d.device_id=v.device_id
-         WHERE v.entry_id=?1 ORDER BY v.superseded_at DESC, v.seq DESC",
+        "SELECT v.version_id, c.size, v.mtime, v.content_hash, v.superseded_at, v.seq FROM version v
+         JOIN content c ON c.content_hash=v.content_hash WHERE v.entry_id=?1 ORDER BY v.seq DESC, v.superseded_at DESC",
     )?;
-    let rows = q.query_map([&e.id], |r| {
+    let mut rows = q.query([&e.id])?;
+    let mut items = Vec::new();
+    while let Some(r) = rows.next()? {
+        let seq: i64 = r.get(5)?;
+        let Some(m) = made[..made.partition_point(|m| m.seq <= seq)].last() else { continue };
+        // A file that was deleted and brought back can have the same version twice.
+        if !shown.insert(m.number) {
+            continue;
+        }
         let superseded: i64 = r.get(4)?;
-        Ok(json!({
-            "version_id": r.get::<_, String>(0)?, "size": r.get::<_, i64>(1)?, "mtime": at(Some(r.get(2)?)),
-            "content_hash": index::hash_col(r, 3)?, "superseded_at": at(Some(superseded)),
-            "recoverable_until": at(Some(superseded + keep)), "key_label": r.get::<_, String>(5)?,
-            "device_name": r.get::<_, String>(6)?,
-        }))
-    })?;
-    Ok(json!({"items": rows.collect::<rusqlite::Result<Vec<_>>>()?, "next": null}))
+        let mut v = m.json();
+        v["version_id"] = r.get::<_, String>(0)?.into();
+        v["size"] = r.get::<_, i64>(1)?.into();
+        v["mtime"] = at(Some(r.get(2)?));
+        v["content_hash"] = json!(index::hash_col(r, 3)?);
+        v["superseded_at"] = at(Some(superseded));
+        v["recoverable_until"] = at(Some(superseded + keep));
+        items.push(v);
+    }
+    Ok(json!({"current": current, "items": items, "next": null}))
 }
 
 /// An old version of an entry: its content, size and time.
@@ -209,13 +315,50 @@ pub fn version(c: &Connection, entry: &str, id: &str) -> Result<(Hash, i64)> {
     }
 }
 
+/// Whether a link may be used: without downloading, only for what the browser shows.
+pub fn viewable(s: &Scope, e: &Entry, inline: bool) -> bool {
+    s.download || (inline && e.kind == Kind::File && crate::transfer::inline_type(&e.name).is_some())
+}
+
+const MOST_TOGETHER: usize = 10_000;
+
+/// What several entries are called together: like the place where the first of them is. For somebody it was
+/// shared with, a shared item is in no place.
+pub fn together(c: &Connection, first: &Entry, scope: Option<&Scope>) -> Result<String> {
+    if scope.is_some_and(|s| s.is_root(&first.id)) {
+        return Ok(first.name.clone());
+    }
+    let parent = first.parent.as_deref().map(|p| index::entry(c, p)).transpose()?.flatten();
+    Ok(match parent {
+        Some(p) => p.name,
+        None => index::folder(c, &first.folder)?.map_or_else(|| "Trove".into(), |f| f.name),
+    })
+}
+
 pub fn create_content_link(call: &Call, c: &Connection) -> Result<Value> {
-    let e = entry_of(call, c)?;
+    let e = entry_or_top(call, c)?;
+    if let Some(s) = &call.scope
+        && !viewable(s, &e, call.flag("inline") && !call.has("also"))
+    {
+        return Err(Scope::no_download());
+    }
     let v = call.text("version_id");
     if let Some(v) = v {
         version(c, &e.id, v)?;
     } else if e.deleted_at.is_some() {
         return Err(ApiError::invalid("It is deleted. Restore it first, or name a version_id."));
+    }
+    let also = call.texts("also");
+    if also.len() >= MOST_TOGETHER {
+        return Err(ApiError::invalid(format!("At most {MOST_TOGETHER} can be downloaded together")));
+    }
+    if v.is_some() && !also.is_empty() {
+        return Err(ApiError::invalid("Give version_id or also, and not both"));
+    }
+    for id in &also {
+        if within(call, c, id)?.is_none_or(|e| e.deleted_at.is_some()) {
+            return Err(ApiError::not_found("file or directory"));
+        }
     }
     let expires = call.now + 3_600_000;
     let code = secret::new(secret::LINK);
@@ -229,21 +372,43 @@ pub fn create_content_link(call: &Call, c: &Connection) -> Result<Value> {
             device_id: call.who().device_id.clone(),
             actor: call.actor.clone(),
             folder: e.folder.clone(),
+            share: call.scope.as_ref().map(|s| s.id.clone()),
             entry: e.id.clone(),
+            also: also.iter().map(|s| s.to_string()).collect(),
             version: v.map(String::from),
             inline: call.flag("inline"),
             expires,
         },
     );
     drop(links);
-    let name = if e.kind == Kind::Dir { format!("{}.zip", e.name) } else { e.name };
+    let name = if !also.is_empty() {
+        format!("{}.zip", together(c, &e, call.scope.as_ref())?)
+    } else if e.kind == Kind::Dir {
+        format!("{}.zip", e.name)
+    } else {
+        e.name
+    };
     let path = format!("/c/{code}/{}", percent_encode(&name));
     Ok(json!({"url": format!("{}{path}", call.app.origin()), "path": path, "expires_at": at(Some(expires))}))
 }
 
+/// Where paths start: the top level, or the shared directory.
+pub fn start(call: &Call, c: &Connection, parts: &[&str]) -> Result<Option<EntryId>> {
+    let Some(s) = &call.scope else { return Ok(None) };
+    if s.one_file().is_some() {
+        return Err(ApiError::invalid(
+            "Only this one file is shared with you, so nothing can be put beside it",
+        ));
+    }
+    if index::depth(c, s.top())? + parts.len() > name::MAX_DEPTH {
+        return Err(ApiError::invalid("The path is too deep"));
+    }
+    Ok(s.top().map(String::from))
+}
+
 /// Finds or makes every directory on the way. Existing files in the way are an error.
-pub fn make_dirs(commit: &mut Commit, parts: &[&str]) -> Result<Option<EntryId>> {
-    let mut parent: Option<EntryId> = None;
+pub fn make_dirs(commit: &mut Commit, top: Option<EntryId>, parts: &[&str]) -> Result<Option<EntryId>> {
+    let mut parent = top;
     for part in parts {
         let there = live_at(commit.tx.c, &commit.folder.id, parent.as_deref(), part)?;
         parent = Some(match there {
@@ -263,9 +428,9 @@ pub fn make_dirs(commit: &mut Commit, parts: &[&str]) -> Result<Option<EntryId>>
     Ok(parent)
 }
 
-fn show(tx: &Tx, id: &str) -> Result<Value> {
+fn show(call: &Call, tx: &Tx, id: &str) -> Result<Value> {
     let e = index::entry(tx.c, id)?.ok_or_else(|| ApiError::not_found("file or directory"))?;
-    entry_json(tx.c, &e)
+    entry_json(tx.c, call.scope.as_ref(), &e)
 }
 
 pub fn create_directory(call: &Call, tx: &mut Tx) -> Result<Value> {
@@ -274,8 +439,9 @@ pub fn create_directory(call: &Call, tx: &mut Tx) -> Result<Value> {
         return Err(ApiError::invalid("path must name a directory"));
     }
     let f = folder_of(call, tx.c)?;
-    let id = make_dirs(&mut Commit::new(tx, f)?, &parts)?.expect("there is at least one part");
-    show(tx, &id)
+    let top = start(call, tx.c, &parts)?;
+    let id = make_dirs(&mut Commit::new(tx, f)?, top, &parts)?.expect("there is at least one part");
+    show(call, tx, &id)
 }
 
 /// Turns the outcome of a sync operation into an answer for a person.
@@ -298,8 +464,21 @@ pub fn move_entry(call: &Call, tx: &mut Tx) -> Result<Value> {
     if !call.has("name") && !call.has("parent_id") {
         return Err(ApiError::invalid("Give name, parent_id or both"));
     }
-    let parent_id =
-        if call.has("parent_id") { call.text("parent_id").map(String::from) } else { e.parent.clone() };
+    let parent_id = match (&call.scope, call.text("parent_id")) {
+        _ if !call.has("parent_id") => e.parent.clone(),
+        (Some(s), _) if s.one_file().is_some() => {
+            return Err(ApiError::invalid("Only this one file is shared with you, so it cannot be moved"));
+        }
+        (Some(s), None) => s.top().map(String::from),
+        (_, Some(p)) => Some(within(call, tx.c, p)?.ok_or_else(|| ApiError::not_found("directory"))?.id),
+        (None, None) => None,
+    };
+    if let Some(s) = &call.scope
+        && parent_id != e.parent
+        && shares::leaks(tx.c, s, &call.who().key_id, parent_id.as_deref())?
+    {
+        return Err(Scope::no_download());
+    }
     let name = call.text("name").unwrap_or(&e.name).to_string();
     if live_at(tx.c, &e.folder, parent_id.as_deref(), &name)?.is_some_and(|o| o.id != e.id) {
         return Err(ApiError::new(Code::NameTaken, format!("There is already a {name:?} there.")));
@@ -313,7 +492,7 @@ pub fn move_entry(call: &Call, tx: &mut Tx) -> Result<Value> {
     let f = folder_of(call, tx.c)?;
     let r = Commit::new(tx, f)?.submit(&[Op::Move { entry_id: e.id.clone(), parent_id, name }])?;
     done(&r[0])?;
-    show(tx, &e.id)
+    show(call, tx, &e.id)
 }
 
 /// Everything below a directory that `keep` accepts, parents before children.
@@ -337,6 +516,14 @@ pub fn delete_entry(call: &Call, tx: &mut Tx) -> Result<Value> {
     let e = entry_of(call, tx.c)?;
     if e.deleted_at.is_some() {
         return Err(ApiError::not_found("file or directory"));
+    }
+    // Whoever may edit one shared file may change it, and not take it away from everybody.
+    if let Some(s) = call.scope.as_ref().filter(|s| s.is_root(&e.id) && s.role != "owner") {
+        return Err(crate::auth::denied(
+            "role",
+            "owner",
+            format!("This file was shared with you as {}, and deleting it needs owner.", s.role),
+        ));
     }
     if e.kind == Kind::Dir && !call.flag("recursive") && has_children(tx.c, &e.id)? {
         return Err(ApiError::of(Code::NotEmpty));
@@ -378,7 +565,7 @@ pub fn restore_entry(call: &Call, tx: &mut Tx) -> Result<Value> {
         // It counts as an edit made now, or a device with older clocks would think little of it.
         let d = Data { size, mtime: call.now, content_hash: hash, blocks };
         Commit::new(tx, f)?.restore_version(e.clone(), &d)?;
-        return show(tx, &e.id);
+        return show(call, tx, &e.id);
     }
     let Some(when) = e.deleted_at else {
         return Err(ApiError::invalid("It is not deleted. Name a version_id to bring back an old version."));
@@ -406,7 +593,7 @@ pub fn restore_entry(call: &Call, tx: &mut Tx) -> Result<Value> {
             lost += 1;
         }
     }
-    let mut v = show(tx, &id)?;
+    let mut v = show(call, tx, &id)?;
     v["restored"] = n.into();
     if lost > 0 {
         v["not_recoverable"] = lost.into();

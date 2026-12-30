@@ -9,7 +9,7 @@ use crate::{
     event::Actor,
     events, files, folders, guide,
     http::{Body, Response},
-    keys, mcp, setup, status, stream, transfer,
+    keys, mcp, setup, shares, status, stream, transfer,
 };
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -92,6 +92,8 @@ pub struct Call {
     pub actor: Actor,
     pub args: Map<String, Value>,
     pub now: i64,
+    /// Set when the request names a share instead of a folder. `folder_id` is the real folder by then.
+    pub scope: Option<shares::Scope>,
 }
 
 impl Call {
@@ -463,10 +465,26 @@ ops! {
         "Which keys have which role on a folder.", "items.", [FOLDER], R(folders::list_access);
     set_access PUT "/api/v1/folders/{folder_id}/access/{key_id}", "owner or admin", High, yes, "access.set",
         "Give a key a role on a folder, or change it.", "The role.",
-        [FOLDER, KEY, b("role", OneOf(crate::auth::ROLES), "viewer reads, editor also changes files, owner also controls access").need()],
+        [FOLDER, KEY, b("role", OneOf(crate::auth::ROLES), "viewer reads, editor also changes files, owner also controls access").need(),
+         b("download", Flag, "Whether files may be downloaded; default true. Without it the folder cannot be synced, only opened in a browser")],
         W(folders::set_access);
     remove_access DELETE "/api/v1/folders/{folder_id}/access/{key_id}", "owner or admin", High, yes, "access.removed",
         "Take away a key's role on a folder.", "Nothing.", [FOLDER, KEY], W(folders::remove_access);
+    list_people GET "/api/v1/people", "any", Read, yes, API,
+        "Everyone else with a key, by name, to share something with.", "items.", [], R(shares::list_people);
+    list_shared GET "/api/v1/shared", "any", Read, yes, API,
+        "Single files and directories that others shared with you. Each has a folder_id starting with shr_ that the file operations accept; paths start at the shared item.",
+        "items.", [], R(shares::list_shared);
+    list_shares GET "/api/v1/folders/{folder_id}/shares", "owner or audit.read", Read, yes, API,
+        "Files and directories in a folder that are shared one by one, and with whom.", "items.",
+        [FOLDER, q("entry_id", Text, "Only shares of this one and of the directories it is in")], R(shares::list_shares);
+    set_share PUT "/api/v1/folders/{folder_id}/entries/{entry_id}/shares/{key_id}", "owner or admin", High, yes, "share.set",
+        "Share one file or directory with a key, or change how.", "The share.",
+        [FOLDER, ENTRY, KEY, b("role", OneOf(crate::auth::ROLES), "viewer reads, editor also changes files, owner also shares it with others").need(),
+         b("download", Flag, "Whether files may be downloaded; default true. Someone who can open a file can always copy what they see")],
+        W(shares::set_share);
+    remove_share DELETE "/api/v1/folders/{folder_id}/entries/{entry_id}/shares/{key_id}", "owner or admin", High, yes, "share.removed",
+        "Stop sharing one file or directory with a key.", "Nothing.", [FOLDER, ENTRY, KEY], W(shares::remove_share);
 
     // Files
     list_entries GET "/api/v1/folders/{folder_id}/entries", "viewer", Read, yes, API,
@@ -477,10 +495,11 @@ ops! {
     get_entry GET "/api/v1/folders/{folder_id}/entries/{entry_id}", "viewer", Read, yes, API,
         "One file or directory.", "The entry with its path.", [FOLDER, ENTRY], R(files::get_entry);
     list_versions GET "/api/v1/folders/{folder_id}/entries/{entry_id}/versions", "viewer", Read, yes, API,
-        "Old versions of a file that can be restored.", "items, newest first.", [FOLDER, ENTRY], R(files::list_versions);
+        "The versions of a file, with their numbers: the current one, and the old ones that can be restored.", "current, and items, newest first.", [FOLDER, ENTRY], R(files::list_versions);
     create_content_link POST "/api/v1/folders/{folder_id}/entries/{entry_id}/link", "viewer", Read, yes, API,
-        "Make an address that opens this one file in a browser for 1 hour, without a key. For a directory it gives a zip.", "url and expires_at.",
+        "Make an address that opens this one file in a browser for 1 hour, without a key. For a directory, or several entries together, it gives a zip.", "url and expires_at.",
         [FOLDER, ENTRY, b("version_id", Text, "An old version instead of the current one"),
+         b("also", Texts, "More entry_ids of the same folder, to get all of them as one zip"),
          b("inline", Flag, "Open it in the browser instead of saving it, where that is safe")], R(files::create_content_link);
     open_link GET "/c/{code}/{name}", "public, with a link code", Read, no, "file.downloaded",
         "What a content link opens.", "The bytes.", [p("code", "The link's code"), p("name", "Its name, for the browser")],

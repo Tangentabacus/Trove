@@ -73,6 +73,19 @@ CREATE TABLE access (
 ) WITHOUT ROWID;
 CREATE INDEX access_key ON access (key_id);
 
+-- Also added later.
+CREATE TABLE IF NOT EXISTS share (                -- a file or directory shared with one key; keys.md §2
+  share_id   TEXT NOT NULL UNIQUE,                -- used by that key in place of a folder_id
+  folder_id  TEXT NOT NULL REFERENCES folder,
+  entry_id   TEXT NOT NULL,                       -- '' = the whole folder, without downloading
+  key_id     TEXT NOT NULL REFERENCES key,
+  role       TEXT NOT NULL CHECK (role IN ('viewer','editor','owner')),
+  download   INTEGER NOT NULL,
+  shared_by  TEXT NOT NULL REFERENCES key,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (key_id, folder_id, entry_id)
+) WITHOUT ROWID;
+
 -- Files (protocol.md, storage.md) ------------------------------------------------
 
 CREATE TABLE content (                            -- a file's bytes, described; removed when nothing refers to it

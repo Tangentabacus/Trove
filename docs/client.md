@@ -93,7 +93,7 @@ The app uses a link without asking only if it is for the server that it has just
 
 **Pairing again** is needed only after a revocation, or if the server lost the device in a restore. It takes a pairing link, keeps the folders and their state, and transfers nothing again.
 
-**Sleep.** While transfers are waiting and the computer is on mains power, the engine asks it not to sleep. The screen can still turn off and lock. This can be switched off.
+**Sleep.** While transfers are waiting and the computer is on mains power, the engine asks it not to sleep. The screen can still turn off and lock. This can be switched off ([§12](#12-settings)).
 
 **Pause** offers 1 hour, until tomorrow, or until resumed, with 1 hour as the default. Changes made meanwhile are found on resume.
 
@@ -134,6 +134,7 @@ The tray app offers Desktop, Documents and Pictures as checkboxes. **By default 
 | A file was changed in two places | Keep this one, for either version; Keep both. The version that goes is in Deleted files on the server. Trove refuses while one of the two is still changing |
 | A name that cannot be used everywhere | Rename to the nearest name that can; Other name |
 | The folder is not where it was | Find it; Download it again; Stop syncing it |
+| The server is so much newer that it no longer understands this app | Update Trove |
 | No access any more | Stop syncing it |
 | A disk is full, here or on the server | Free up space, or Open the server |
 | In use for long, not readable, read only, links | Try again, Show in folder or Ignore, whichever can help |
@@ -171,7 +172,7 @@ A silent device is the case that loses data: the person believes they are protec
 | macOS | [File Provider](https://developer.apple.com/documentation/updates/fileprovider.md), which can also take over Desktop and Documents if the user agrees | Where shared folders can live, and signing: Apple requires provisioning for this kind of extension, so the Developer account is probably needed by then |
 | Linux | FUSE, after the candidate | |
 
-**File Explorer.** Windows shows the state of each file in the Status column, and adds "Always keep on this device" and "Free up space" to the right-click menu. The column can be missing the very first time a new folder is opened; it is there after a refresh (F5) or the next time. Registering a folder also puts it into the sidebar, as "Trove - Files". Open and save windows show it as well, and so does every other file manager that shows Windows' own sidebar entries. Those that draw a list of their own need a favourite set by hand.
+**File Explorer.** Windows shows the state of each file in the Status column, and adds "Always keep on this device" and "Free up space" to the right-click menu. Windows sometimes leaves the column out, for example in a window that was open when the folder was added. The engine looks at the Trove folders that Explorer shows, and adds the column where it is missing, once for each folder, so that removing it by hand lasts. Registering a folder also puts it into the sidebar, as "Trove - Files". Open and save windows show it as well, and so does every other file manager that shows Windows' own sidebar entries. Those that draw a list of their own need a favourite set by hand.
 
 **Storage Sense and automatic freeing.** Two mechanisms work together, because Storage Sense is off by default for most providers and works in days, while a disk can fill in an hour.
 
@@ -183,7 +184,8 @@ A silent device is the case that loses data: the person believes they are protec
 
 - Trove registers each on-demand folder as a Windows cloud provider and sets [`AUTO_DEHYDRATION_ALLOWED`](https://learn.microsoft.com/windows/win32/api/cfapi/ns-cfapi-cf_sync_policies), which lets Windows itself free files. Trove should then have its own entry in the Storage Sense settings, next to OneDrive.
 - With that permission Windows may free any file marked **in sync** without asking. The engine therefore sets that mark only after the server has the content safely on disk, and never on a file with an issue or an edit still waiting. This mark is the safety rule for the whole feature.
-- Setup offers to open the Storage Sense settings page. Trove does not change Windows settings itself.
+- **Work with Storage Sense** in Trove's settings turns both columns off together, so that files only leave the computer when somebody asks for it. Windows then loses its permission, and a full disk becomes a `disk_full` issue. The switch closes each on-demand folder and opens it again, which tells Windows.
+- The settings page has a button that opens Storage Sense in Windows. Trove does not change Windows settings itself.
 - On macOS the system frees File Provider files by its own rules, and the engine asks it to when space is short.
 - The engine leaves alone what was used in the last 10 minutes, and files under 64 KB.
 - A download that would leave too little space first frees older files. If nothing can be freed, it becomes a `disk_full` issue and everything else continues.
@@ -217,7 +219,7 @@ This does not work if Nextcloud's server-side encryption was turned on, or if it
 
 ## 10. What is there so far
 
-Version 0.3.0 has the personal engine for Windows, with its window, tray icon and installer, and on-demand files (§7).
+Version 0.4.0 has the personal engine for Windows, with its window, tray icon and installer, and on-demand files (§7).
 
 | Part | How |
 |---|---|
@@ -245,7 +247,7 @@ Windows only so far. `Trove.exe` looks for a new release half a minute after it 
 |---|---|
 | **Update** | The installer shows its progress and asks nothing. Trove goes on syncing, and its window opens again if it was open |
 | **Not now** | The question comes back after a week, or with the next version. The window has an **Update** button meanwhile |
-| **Always** ticked | This and later updates install without a question, while the window is closed and no transfer is running, or after a day at most. The box is also at the bottom of the window, to change it later |
+| **Always** ticked | This and later updates install without a question, while the window is closed and no transfer is running, or after a day at most. The box is also in the settings, to change it later |
 
 - **Nobody is interrupted** during a presentation, a game or a film on the whole screen. The question waits.
 - **What is offered.** The latest release on GitHub that is not marked as a pre-release, once its `windows.update` file is there. The release workflow adds that file last.
@@ -255,3 +257,16 @@ Windows only so far. `Trove.exe` looks for a new release half a minute after it 
 - **What GitHub learns.** An address that asks for the latest version. Nothing about the computer, the user or the server is sent.
 
 **The key.** The private half is the repository secret `UPDATE_KEY`: an Ed25519 key as PKCS #8 in base64. The public half is `KEY` in `crates/client/src/update.rs`. Without the secret, a release is still published, but its workflow ends with an error and the app does not offer it.
+
+## 12. Settings
+
+**Settings** in the window has a switch for each of these, and nothing else. All but the last are on until somebody turns them off.
+
+| Switch | Off means |
+|---|---|
+| Work with Storage Sense | No file becomes online only unless somebody asks for it (§7) |
+| Notify me when something needs my attention | No notifications. The icon and the window still show problems |
+| Keep this computer awake while files are syncing | It sleeps when Windows says so, and transfers go on afterwards |
+| Always automatically update Trove | Trove asks before it installs a new version (§11) |
+
+The first three are in `config.json` under `settings`, and survive disconnecting from a server. A switch earns its place only if people would reasonably want both positions. That is why there is none for starting at sign-in: a computer that quietly stopped syncing is the failure this client exists to prevent (§1).

@@ -6,7 +6,7 @@ use crate::{
     error::{ApiError, Code, Result},
     event::{Actor, Event},
     ops::{self, Call, Operation, Run},
-    web,
+    shares, web,
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited, combinators::UnsyncBoxBody};
@@ -18,7 +18,7 @@ use hyper::{
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Map, Value, json};
 use std::{net::IpAddr, sync::Arc};
-use trove_core::{id, time::now_ms};
+use trove_core::{id, proto::NO_SUCH_ADDRESS, time::now_ms};
 
 pub type Out = UnsyncBoxBody<Bytes, std::io::Error>;
 pub type Response = hyper::Response<Out>;
@@ -135,6 +135,18 @@ fn query_args(q: &str) -> Result<Map<String, Value>> {
     Ok(out)
 }
 
+/// Whether an address belongs to a version of the API that this server does not have.
+fn other_version(path: &str) -> bool {
+    let v = path.strip_prefix("/api/v").and_then(|p| p.split('/').next()).unwrap_or("");
+    v != "1" && !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The version of the Trove app that sent a request.
+fn app_version(h: &HeaderMap) -> Option<&str> {
+    let v = h.get(header::USER_AGENT)?.to_str().ok()?.strip_prefix("Trove/")?;
+    (v.len() <= 20 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')).then_some(v)
+}
+
 /// The address a request comes from. Forwarded headers count only from proxies the owner has named.
 fn client_ip(app: &App, h: &HeaderMap, peer: IpAddr) -> IpAddr {
     let peer = peer.to_canonical();
@@ -207,8 +219,18 @@ async fn handle(app: &Arc<App>, req: Request<Incoming>, ip: IpAddr, request_id: 
                 *r.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
                 return Ok(r);
             }
-            return Err(ApiError::new(Code::NotFound, "There is nothing at this address.")
-                .hint("See /api/v1/openapi.json or /ai-guide."));
+            // An app of another version has to learn that this is the reason.
+            if other_version(&path) {
+                let v = env!("CARGO_PKG_VERSION");
+                return Err(ApiError::new(
+                    Code::UnsupportedVersion,
+                    format!("This server runs Trove {v}, which only knows /api/v1."),
+                )
+                .hint("Update the server."));
+            }
+            return Err(
+                ApiError::new(Code::NotFound, NO_SUCH_ADDRESS).hint("See /api/v1/openapi.json or /ai-guide.")
+            );
         }
     };
     if app.open_setup()
@@ -242,7 +264,7 @@ async fn handle(app: &Arc<App>, req: Request<Incoming>, ip: IpAddr, request_id: 
             .and_then(|v| v.split_once(' '))
             .filter(|(kind, _)| kind.eq_ignore_ascii_case("bearer"))
             .map(|(_, t)| t.trim().to_string());
-        Some(sign_in(app, token, ip, request_id, op, now).await?)
+        Some(sign_in(app, token, app_version(&head.headers), ip, request_id, op, now).await?)
     };
     let actor = match &who {
         Some(w) => w.actor(ip, request_id, op.name),
@@ -276,6 +298,7 @@ pub fn note_failure(app: &App, op: &'static Operation, actor: &Actor, ip: IpAddr
 async fn sign_in(
     app: &Arc<App>,
     token: Option<String>,
+    version: Option<&str>,
     ip: IpAddr,
     request_id: &str,
     op: &'static Operation,
@@ -298,7 +321,7 @@ async fn sign_in(
             Err(ApiError::of(Code::Unauthorized))
         }
         Ok(w) => {
-            w.seen(app, &w.actor(ip, request_id, op.name), now);
+            w.seen(app, &w.actor(ip, request_id, op.name), version, now);
             Ok(w)
         }
         Err(reason) => {
@@ -339,8 +362,8 @@ async fn answer(
     };
     if let Run::Raw(run) = op.run {
         let args = op.check(args)?;
-        let call = Call { app: app.clone(), op, who, actor, args, now };
-        let call = blocking(move || permit(&call).map(|()| call)).await?;
+        let mut call = Call { app: app.clone(), op, who, actor, args, now, scope: None };
+        let call = blocking(move || permit(&mut call).map(|()| call)).await?;
         return run(call, Body { inner: Some(body), headers, idem }).await;
     }
     let takes_body = op.params.iter().any(|p| p.at == ops::At::Body);
@@ -362,23 +385,26 @@ async fn answer(
         }
     }
     let args = op.check(args)?;
-    let call = Call { app: app.clone(), op, who, actor, args, now };
+    let mut call = Call { app: app.clone(), op, who, actor, args, now, scope: None };
     let v = blocking(move || {
-        permit(&call)?;
+        permit(&mut call)?;
         run(&call, idem)
     })
     .await?;
     Ok(json_reply(200, &v))
 }
 
-/// Checks scope and role on current data.
-pub fn permit(call: &Call) -> Result<()> {
-    match &call.who {
-        None => Ok(()),
-        Some(w) => call.app.db.read(|c| {
-            call.op.who.check(c, w, call.text("folder_id").filter(|_| call.op.path.contains("{folder_id}")))
-        }),
+/// Checks scope and role on current data. A share is replaced by the folder it is from and its limits.
+pub fn permit(call: &mut Call) -> Result<()> {
+    let Some(w) = &call.who else { return Ok(()) };
+    let folder = call.text("folder_id").filter(|_| call.op.path.contains("{folder_id}"));
+    if let Some(id) = folder.filter(|id| shares::is_share(id)) {
+        let s = call.app.db.read(|c| shares::enter(c, call.op, &w.key_id, id))?;
+        call.args.insert("folder_id".into(), s.folder.clone().into());
+        call.scope = Some(s);
+        return Ok(());
     }
+    call.app.db.read(|c| call.op.who.check(c, w, folder))
 }
 
 /// Runs an operation that takes and returns JSON, and logs the call if nothing else does.
@@ -401,6 +427,10 @@ pub fn log_call(call: &Call) {
     if call.who.is_some() && call.op.logged() {
         let mut shown = call.args.clone();
         shown.retain(|k, _| !matches!(k.as_str(), "code" | "content"));
+        // What was asked for, because the caller can read this and may not know the folder.
+        if let Some(s) = &call.scope {
+            shown.insert("folder_id".into(), s.id.clone().into());
+        }
         let msg = format!("{} called {}{}", call.actor.label(), call.op.name, call.actor.from());
         call.app.log_event(
             &call.actor,
@@ -437,7 +467,20 @@ pub fn write(
                 return Ok((v, status, true));
             }
         }
-        let v = f(call, tx)?;
+        // An upload can take hours. The share may have been taken away since, or its file renamed or changed.
+        let fresh = match &call.scope {
+            Some(s) => Some(Call {
+                scope: Some(shares::enter(tx.c, call.op, &key, &s.id)?),
+                app: app.clone(),
+                op: call.op,
+                who: call.who.clone(),
+                actor: call.actor.clone(),
+                args: call.args.clone(),
+                now: call.now,
+            }),
+            None => None,
+        };
+        let v = f(fresh.as_ref().unwrap_or(call), tx)?;
         if let (Some(i), Some(h)) = (&idem, &hash) {
             remember(tx.c, &key, i, h, 200, &v, call.now)?;
         }

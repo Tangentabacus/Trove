@@ -23,6 +23,7 @@ pub mod net;
 pub mod ops;
 pub mod server;
 pub mod setup;
+pub mod shares;
 pub mod shelf;
 pub mod status;
 pub mod stream;

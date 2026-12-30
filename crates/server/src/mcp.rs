@@ -88,8 +88,9 @@ fn run(outer: Call, op: &'static ops::Operation, args: Map<String, Value>) -> Va
     let app = outer.app.clone();
     let now = outer.now;
     let result = op.check(args).and_then(|args| {
-        let call = Call { app: outer.app, op, who: outer.who, actor: actor.clone(), args, now };
-        http::permit(&call)?;
+        let mut call =
+            Call { app: outer.app, op, who: outer.who, actor: actor.clone(), args, now, scope: None };
+        http::permit(&mut call)?;
         match (op.name, op.run) {
             ("download_file", _) => transfer::text_of(&call),
             ("upload_file", _) => text(&upload(&call)?),

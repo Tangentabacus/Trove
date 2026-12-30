@@ -71,13 +71,15 @@ fn usable(o: &Operation, w: &Caller, roles: &[String]) -> bool {
     let need = o.who.0.split(',').next().unwrap_or("");
     need.split(" or ").any(|p| match auth::role_rank(p) {
         0 => p == "any" || w.has(p),
+        rank if rank == auth::role_rank("viewer") && w.admin() => true,
         rank => roles.iter().any(|r| auth::role_rank(r) >= rank),
     })
 }
 
 /// The tools a key may use, in the form of an MCP tool list.
 pub fn tools(w: &Caller, c: &Connection, extra: bool) -> Result<Vec<Value>> {
-    let roles: Vec<String> = auth::roles(c, &w.key_id)?.into_values().collect();
+    let mut roles: Vec<String> = auth::roles(c, &w.key_id)?.into_values().collect();
+    roles.extend(crate::shares::held(c, &w.key_id)?.into_values().map(|s| s.1));
     Ok(OPERATIONS
         .iter()
         .filter(|o| o.tool && usable(o, w, &roles))

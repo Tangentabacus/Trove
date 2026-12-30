@@ -5,6 +5,7 @@ use crate::{
     auth,
     http::{Body, Response, blocking},
     ops::{Call, Later},
+    shares,
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, StreamBody};
@@ -14,7 +15,15 @@ use std::{collections::BTreeMap, io, time::Duration};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 use trove_core::time::now_ms;
 
-type Roles = BTreeMap<String, String>;
+/// The folders that a device reads, and for pages what is shared one by one. Apps know nothing of shares.
+type View = (BTreeMap<String, String>, shares::Held);
+
+/// What a change in a folder is called for this view.
+fn heads(v: &View, folder: &str) -> Vec<Bytes> {
+    let shared = v.1.iter().filter(|(_, s)| s.0 == folder).map(|(id, _)| id.as_str());
+    let own = v.0.contains_key(folder).then_some(folder);
+    own.into_iter().chain(shared).map(|f| event("head", &json!({"folder_id": f}))).collect()
+}
 
 fn event(name: &str, data: &Value) -> Bytes {
     format!("event: {name}\ndata: {data}\n\n").into()
@@ -32,14 +41,22 @@ pub fn stream_heads(call: Call, _: Body) -> Later<Response> {
             blocking(move || {
                 app.db.read(|c| {
                     let alive = auth::alive(c, &who.device_id, now_ms())?;
-                    Ok(if alive { Some(auth::roles(c, &who.key_id)?) } else { None })
+                    if !alive {
+                        return Ok(None);
+                    }
+                    let shared = if who.kind == "browser" {
+                        shares::held(c, &who.key_id)?
+                    } else {
+                        Default::default()
+                    };
+                    Ok(Some((auth::readable(c, &who.device_id)?, shared)))
                 })
             })
         };
-        let mut roles: Roles = look().await?.unwrap_or_default();
+        let mut view: View = look().await?.unwrap_or_default();
         let (tx, rx) = mpsc::channel::<Bytes>(64);
         tokio::spawn(async move {
-            for f in roles.keys() {
+            for f in view.0.keys() {
                 if tx.send(event("head", &json!({"folder_id": f}))).await.is_err() {
                     return;
                 }
@@ -50,16 +67,16 @@ pub fn stream_heads(call: Call, _: Body) -> Later<Response> {
                     _ = beat.tick() => vec![Bytes::from_static(b": here\n\n")],
                     () = tx.closed() => return,
                     h = hints.recv() => match h {
-                        Ok(Hint::Head(f)) if roles.contains_key(&f) => vec![event("head", &json!({"folder_id": f}))],
-                        Ok(Hint::Wanted(f)) if roles.contains_key(&f) => vec![event("wanted", &json!({"folder_id": f}))],
-                        Ok(Hint::Head(_) | Hint::Wanted(_)) => vec![],
+                        Ok(Hint::Head(f)) => heads(&view, &f),
+                        Ok(Hint::Wanted(f)) if view.0.contains_key(&f) => vec![event("wanted", &json!({"folder_id": f}))],
+                        Ok(Hint::Wanted(_)) => vec![],
                         // Too many at once. Hints are all alike, so one for each folder makes up for it.
                         Err(RecvError::Lagged(_)) => {
-                            roles.keys().map(|f| event("head", &json!({"folder_id": f}))).collect()
+                            view.0.keys().chain(view.1.keys()).map(|f| event("head", &json!({"folder_id": f}))).collect()
                         }
                         Ok(Hint::Access) => match look().await {
-                            Ok(Some(new)) if new != roles => {
-                                roles = new;
+                            Ok(Some(new)) if new != view => {
+                                view = new;
                                 vec![event("access", &json!({}))]
                             }
                             Ok(Some(_)) => vec![],
