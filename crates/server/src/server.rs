@@ -152,9 +152,12 @@ impl Server {
         self.app.reconfigured.notify_one();
         let (app, logger, clean) = (self.app, self.logger, self.clean);
         let _ = tokio::task::spawn_blocking(move || {
-            // Workers finish the step they are in.
+            // Workers finish the step they are in. The next server must not find them still at it.
             for h in app.handles() {
                 h.send(library::Msg::Arrived);
+            }
+            for t in std::mem::take(&mut *lock(&app.workers)) {
+                let _ = t.join();
             }
             let _ = logger.join();
             let _ = app.db.write(Actor::none(), |tx| tx.event(Event::new("server.stopped", "Trove stopped")));

@@ -493,7 +493,9 @@ let failed = 0;
       await shot(p, 'held-folder');
       await p.click('main .note.bad button:text-is("Put the files back")');
       await p.waitForSelector('main .note.bad', { state: 'detached' });
-      const letters = () => fs.readdirSync(D + '/files/Family/Letters').sort().map(f => fs.readFileSync(`${D}/files/Family/Letters/${f}`, 'latin1'));
+      // A file can be missing for a moment while the server puts the old one in its place.
+      const read = f => { try { return fs.readFileSync(f, 'latin1'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
+      const letters = () => fs.readdirSync(D + '/files/Family/Letters').sort().map(f => read(`${D}/files/Family/Letters/${f}`));
       const wait = async (what, f) => {
         for (let i = 0; i < 50; i++) { if (f()) return; await p.waitForTimeout(100); }
         throw Error(what);
