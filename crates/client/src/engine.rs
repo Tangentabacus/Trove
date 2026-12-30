@@ -1,7 +1,9 @@
 //! The whole background program: the connection to the server, the folders, and what the window asks for.
 
 use crate::{
-    Result, VERSION, cloud,
+    Result, VERSION,
+    away::{self, Away},
+    cloud,
     config::{self, Config, Folder, Server, Settings},
     folder::{self, Fix, Handle, Keep, Msg, View},
     health::{self, Since},
@@ -58,6 +60,7 @@ pub struct Shared {
     /// Whether the server tells us at once when there is news.
     pub streaming: AtomicBool,
     pub news: Newsreel,
+    pub away: Away,
     /// Bytes per second, over the last few seconds.
     speed: AtomicU64,
     /// What `get_self` said.
@@ -134,6 +137,8 @@ pub struct Engine {
     /// One change of what is synced at a time.
     changing: Mutex<()>,
     since: Mutex<Since>,
+    /// Whether the server answered at its address in the private network, when that was last tried.
+    away_works: Arc<Mutex<Option<bool>>>,
     done: (Mutex<bool>, Condvar),
     /// Locked for as long as this runs, so that there is only one.
     alone: fs::File,
@@ -164,6 +169,7 @@ impl Engine {
             online: AtomicBool::new(false),
             streaming: AtomicBool::new(false),
             news: Newsreel::default(),
+            away: Away::new(home),
             speed: AtomicU64::new(0),
             me: Mutex::new(Value::Null),
             problem: Mutex::default(),
@@ -181,12 +187,14 @@ impl Engine {
             key: Mutex::new(None),
             changing: Mutex::new(()),
             since: Mutex::default(),
+            away_works: Arc::default(),
             done: (Mutex::new(false), Condvar::new()),
             alone,
         });
         // What was removed while something went wrong.
         let ours: Vec<String> = lock(&e.shared.config).folders.iter().map(|f| f.folder_id.clone()).collect();
         cloud::detach_others(&ours);
+        e.join();
         e.connect()?;
         crate::control::serve(&e, home)?;
         let w = Arc::downgrade(&e);
@@ -220,6 +228,7 @@ impl Engine {
         let all = std::mem::take(&mut *lock(&self.folders));
         all.iter().for_each(Handle::halt);
         drop(all);
+        self.shared.away.stop();
         self.shared.log("Trove stops");
         let _ = self.alone.unlock();
     }
@@ -239,7 +248,7 @@ impl Engine {
         *lock(&self.shared.problem) = ("connecting".into(), String::new());
         let c = lock(&self.shared.config).clone();
         let Some(s) = &c.server else { return Ok(()) };
-        let net = Arc::new(Net::of(self.rt.clone(), s));
+        let net = Arc::new(self.net_of(s));
         let link = Arc::new(Link {
             net: net.clone(),
             stop: AtomicBool::new(false),
@@ -260,6 +269,9 @@ impl Engine {
         l.as_ref()
             .map(|l| l.net.clone())
             .ok_or(("not_paired", "This computer is not connected to a server".into()))
+    }
+    fn net_of(&self, s: &Server) -> Net {
+        Net::through(self.rt.clone(), s, self.shared.away.tunnel.clone())
     }
     fn hurry(&self) {
         if let Some(l) = &*lock(&self.link) {
@@ -306,6 +318,7 @@ impl Engine {
         }
         let link = lock(&self.link).clone();
         let Some(link) = link else { return };
+        self.mind_roads(m, &link);
         if shared.refresh.swap(false, Ordering::Relaxed)
             || (!hold && m.asked.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)))
         {
@@ -321,10 +334,116 @@ impl Engine {
             let _ = shared.save(|c| {
                 if let Some(s) = &mut c.server {
                     s.trust = link.net.judge.trust();
-                    s.addresses = moved.unwrap_or_else(|| s.addresses.clone());
+                    // The address in the private network is kept apart, unless it is the only one.
+                    let mut home = moved.unwrap_or_default();
+                    if home.iter().any(|a| !away::is_private(a)) {
+                        home.retain(|a| !away::is_private(a));
+                    }
+                    if !home.is_empty() {
+                        s.addresses = home;
+                    }
                 }
             });
         }
+    }
+
+    /// Joins the private network, if the user wants that.
+    fn join(&self) {
+        if lock(&self.shared.config).away
+            && let Err(e) = self.shared.away.start()
+        {
+            self.shared.log(format_args!("no access away from home: {e}"));
+        }
+    }
+
+    /// Goes back to the ordinary address when that can be reached again, and finds out while at home
+    /// whether the other one will work.
+    fn mind_roads(&self, m: &mut Minder, link: &Arc<Link>) {
+        let c = lock(&self.shared.config).clone();
+        let Some(s) = c.server else { return };
+        let joined = self.shared.away.news.swap(false, Ordering::Relaxed);
+        if joined {
+            self.shared.log("connected to Tailscale");
+            self.hurry();
+        }
+        let old = |t: Option<Instant>, secs| t.is_none_or(|t| t.elapsed() > Duration::from_secs(secs));
+        let home: Vec<String> = s.addresses.iter().filter(|a| !away::is_private(a)).cloned().collect();
+        if !away::is_private(&link.net.address()) {
+            m.home = None;
+        } else if !home.is_empty() && old(m.home, 15) {
+            m.home = Some(Instant::now());
+            let (shared, link) = (self.shared.clone(), link.clone());
+            let nets = home.into_iter().map(|a| {
+                let one = Server { addresses: vec![a.clone()], away: None, ..s.clone() };
+                (a, self.net_of(&one))
+            });
+            let nets: Vec<(String, Net)> = nets.collect();
+            let _ = std::thread::Builder::new().name("home".into()).spawn(move || {
+                if let Some((a, _)) = nets.iter().find(|(_, n)| answers(n)) {
+                    link.net.prefer(a);
+                    shared.log("the server is on this network again");
+                }
+            });
+        }
+        let Some(afar) = s.away.clone() else {
+            m.afar = None;
+            *lock(&self.away_works) = None;
+            return;
+        };
+        let works = *lock(&self.away_works);
+        let secs = match works {
+            Some(true) => 3600,
+            // Somebody may be waiting to see that it works.
+            _ if c.away => 20,
+            _ => 300,
+        };
+        let same = m.afar.as_ref().filter(|(_, a)| *a == afar).map(|(t, _)| *t);
+        if joined || old(same, secs) {
+            m.afar = Some((Instant::now(), afar.clone()));
+            let net = self.net_of(&Server { addresses: vec![afar], away: None, ..s });
+            let works = self.away_works.clone();
+            let _ = std::thread::Builder::new().name("afar".into()).spawn(move || {
+                let found = answers(&net);
+                *lock(&works) = Some(found);
+            });
+        }
+    }
+
+    /// Joins the private network, or leaves it.
+    fn set_away(&self, on: Option<bool>) -> Reply {
+        let _one = lock(&self.changing);
+        let on = on.ok_or(("invalid", "Say whether it should be on or off".to_string()))?;
+        *lock(&self.away_works) = None;
+        self.shared.save(|c| (c.away, c.away_seen) = (on, true)).map_err(wrong)?;
+        if on {
+            self.shared.away.start().map_err(wrong)?;
+        } else {
+            self.shared.away.log_out();
+        }
+        Ok(json!({}))
+    }
+
+    /// Where the user has to sign in, if anywhere. The window opens it.
+    fn away_sign_in(&self) -> Reply {
+        if !lock(&self.shared.config).away {
+            self.set_away(Some(true))?;
+        }
+        Ok(json!({"url": self.shared.away.sign_in().map_err(wrong)?}))
+    }
+
+    fn away(&self, c: &Config) -> Value {
+        let address = c.server.as_ref().and_then(|s| s.away.clone());
+        if address.is_none() && !c.away {
+            return Value::Null;
+        }
+        let s = self.shared.away.state().unwrap_or_default();
+        let used = self.net().is_ok_and(|n| away::is_private(&n.address()));
+        json!({
+            "address": address, "on": c.away, "seen": c.away_seen, "possible": Away::possible(),
+            "state": if c.away { s.state.as_str() } else { "off" }, "account": s.account,
+            "expires_at": (s.expires > 0).then_some(s.expires), "trouble": s.trouble,
+            "works": *lock(&self.away_works), "used": used && self.shared.online.load(Ordering::Relaxed),
+        })
     }
 
     // ---- What the window and the command line can ask
@@ -338,6 +457,12 @@ impl Engine {
                 let mut h = self.health();
                 h["notify"] = self.shared.settings().notifications.into();
                 Ok(h)
+            }
+            "away" => self.set_away(v["on"].as_bool()),
+            "away_sign_in" => self.away_sign_in(),
+            "away_seen" => {
+                self.shared.save(|c| c.away_seen = true).map_err(wrong)?;
+                Ok(json!({}))
             }
             "set" => self.set(&text("name"), v["on"].as_bool()),
             "rename" => self.fix(&text("folder_id"), Fix::Rename { path: text("path"), name: text("name") }),
@@ -422,6 +547,7 @@ impl Engine {
             disk: view.cause != "missing" || f.path.ancestors().last().is_some_and(Path::exists),
             view,
         });
+        let afar = self.shared.away.state().unwrap_or_default();
         let facts = health::Facts {
             now: now_ms(),
             server: c.server.as_ref().map(|s| health::Server {
@@ -436,6 +562,12 @@ impl Engine {
             network: online || system::has_network(address),
             folders: folders.collect(),
             ignored: &c.ignored,
+            away: health::Away {
+                there: c.server.as_ref().is_some_and(|s| s.away.is_some()) && Away::possible(),
+                on: c.away,
+                sign_in: afar.state == "sign_in",
+                expires: afar.expires,
+            },
             speed: self.shared.speed.load(Ordering::Relaxed),
             moved_at: self.shared.news.latest(),
         };
@@ -486,7 +618,7 @@ impl Engine {
             "paused": paused, "paused_until": (paused && c.paused_until < i64::MAX).then_some(c.paused_until),
             "folders": folders, "available": available, "news": self.shared.news.json(50),
             "computer": system::computer_name(), "health": health, "moving": moving,
-            "settings": c.settings,
+            "settings": c.settings, "away": self.away(&c),
             "speed": self.shared.speed.load(Ordering::Relaxed),
         })
     }
@@ -496,7 +628,10 @@ impl Engine {
         let l = pairing::parse(link).map_err(|e| ("link", e))?;
         let judge = Judge::new(l.trust.clone());
         let old = lock(&self.shared.config).clone();
-        let connect = |token: &str| Net::new(self.rt.clone(), judge.clone(), vec![l.address.clone()], token);
+        let connect = |token: &str| {
+            let tunnel = self.shared.away.tunnel.clone();
+            Net::new(self.rt.clone(), judge.clone(), vec![l.address.clone()], token, tunnel)
+        };
         let name =
             name.map(str::trim).filter(|n| !n.is_empty()).map_or_else(system::computer_name, String::from);
         let body =
@@ -527,6 +662,7 @@ impl Engine {
         let server = Server {
             name: me["server_name"].as_str().unwrap_or("Trove").into(),
             addresses,
+            away: me["away"]["address"].as_str().map(String::from),
             trust: judge.trust(),
             device_id: id.into(),
             token: token.into(),
@@ -582,7 +718,8 @@ impl Engine {
         if !key.starts_with("trv_") {
             return Err(("invalid", "A Trove key starts with trv_".into()));
         }
-        let me = Net::of(self.rt.clone(), &Server { token: key.into(), ..server })
+        let me = self
+            .net_of(&Server { token: key.into(), ..server })
             .call("GET", "/api/v1/self", &Value::Null)
             .map_err(refused)?;
         if me["key_id"] != lock(&self.shared.me)["key_id"] {
@@ -681,11 +818,7 @@ impl Engine {
                 let made = match key {
                     Some(k) => {
                         let server = lock(&self.shared.config).server.clone().expect("there is a connection");
-                        Net::of(self.rt.clone(), &Server { token: k, ..server }).call(
-                            "POST",
-                            "/api/v1/folders",
-                            &body,
-                        )
+                        self.net_of(&Server { token: k, ..server }).call("POST", "/api/v1/folders", &body)
                     }
                     None => net.call("POST", "/api/v1/folders", &body),
                 };
@@ -873,8 +1006,8 @@ impl Engine {
         if server.trust == Trust::Public {
             return Err(("address", "Use “Connect again” with the new address".into()));
         }
-        let probe = Server { addresses: vec![address.clone()], ..server };
-        Net::of(self.rt.clone(), &probe).call("GET", "/api/v1/self", &Value::Null).map_err(|f| match f {
+        let probe = Server { addresses: vec![address.clone()], away: None, ..server };
+        self.net_of(&probe).call("GET", "/api/v1/self", &Value::Null).map_err(|f| match f {
             Fail::Stranger => ("stranger", "Another server answers at that address, and not yours".into()),
             Fail::Offline(_) => ("offline", format!("Nothing answers at {address}. Check the address")),
             f => refused(f),
@@ -946,6 +1079,7 @@ impl Engine {
         self.shared
             .save(|c| *c = Config { settings: c.settings.clone(), ..Config::default() })
             .map_err(wrong)?;
+        self.shared.away.log_out();
         self.connect().map_err(wrong)?;
         Ok(self.status())
     }
@@ -1000,8 +1134,16 @@ struct Minder {
     hold: Option<bool>,
     awake: bool,
     asked: Option<Instant>,
+    /// When the way home and the way from afar were last tried, and for which address.
+    home: Option<Instant>,
+    afar: Option<(Instant, String)>,
     /// How much had gone over the line, and when.
     carried: VecDeque<(Instant, u64)>,
+}
+
+/// Whether the right server is there.
+fn answers(net: &Net) -> bool {
+    net.send("GET", "/api/v1/health", &[], Bytes::new()).is_ok()
 }
 
 /// Asks the server who we are and what we may use.
@@ -1021,11 +1163,15 @@ fn look_up(shared: &Shared, net: &Net) -> std::result::Result<(), Fail> {
         .server
         .as_ref()
         .is_some_and(|s| Some(&s.name) != server.as_ref() || Some(&s.label) != label.as_ref());
+    let afar = text(&me["away"]["address"]);
+    let news = news || c.server.as_ref().is_some_and(|s| s.away != afar);
     if news || c.folders.iter().any(renamed) {
+        net.set_away(afar.as_deref());
         let _ = shared.save(|c| {
             if let Some(s) = &mut c.server {
                 s.name = server.unwrap_or_default();
                 s.label = label.unwrap_or_default();
+                s.away = afar;
             }
             for f in &mut c.folders {
                 f.name = names.get(&f.folder_id).unwrap_or(&f.name).clone();

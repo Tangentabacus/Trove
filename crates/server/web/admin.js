@@ -37,6 +37,10 @@ function problems(s) {
   for (const d of s.silent_devices) notes.push(['warn', `${d.name} (${d.key_label}) has not connected since ${moment(d.last_seen_at)}. Its files are not being protected.`]);
   for (const f of s.missing_folders) notes.push(['bad', `The disk of ${f.name} is not there (${f.directory}). Syncing of that folder goes on by itself when it is back.`]);
   for (const d of s.disks.filter(d => d.low)) notes.push(['bad', `${d.path} is nearly full: ${size(d.free_bytes)} left. New files are refused until there is more than ${size(d.min_free_bytes)}.`]);
+  // An address to sign in at is only for whoever runs the server, so this leads to the settings.
+  const settings = text => h('a', { href: '#/settings' }, text), left = s.away?.expires_at ? new Date(s.away.expires_at) - Date.now() : Infinity;
+  if (s.away?.state === 'sign_in') notes.push(['warn', ['Computers cannot reach this server away from home until it is signed in to Tailscale. ', settings('Sign in')]]);
+  else if (left < 14 * 864e5) notes.push(['warn', [`Access away from home ends on ${moment(s.away.expires_at)}, when the server’s sign-in to Tailscale runs out. `, settings('Renew it')]]);
   if (s.damaged_files) notes.push(['bad', `${count(s.damaged_files, 'file')} on the server’s disk ${s.damaged_files === 1 ? 'is' : 'are'} damaged. They are repaired as soon as a computer with a good copy connects. Check the disk.`]);
   return notes;
 }
@@ -262,6 +266,7 @@ export async function settings(main, me) {
     const c = await api('GET', 'config').catch(() => null);
     if (c) add(main, serverSettings(c, me.scopes.includes('admin') || me.scopes.includes('config.write')));
   }
+  if (me.scopes.includes('admin')) add(main, away());
   add(main, h('div.card', h('h2', 'You'), h('p', `You are signed in as ${me.label}.`),
     h('p.soft.small', 'Closing this tab signs you out here. Your computers stay connected.'), button([icon('out'), 'Sign out'], async () => {
       // Without keep_added, the computers connected from this page would be cut off too.
@@ -269,6 +274,49 @@ export async function settings(main, me) {
       session.token = null;
       location.reload();
     })));
+}
+
+// Reaching the server from anywhere, through a Tailscale of its own.
+function away() {
+  const box = h('div', { role: 'status' }), card = h('div.card', { id: 'away' }, h('h2', 'Away from home'), box);
+  const link = (href, text, cls = '') => h(`a${cls}`, { href, target: '_blank', rel: 'noreferrer' }, text);
+  let last = '', renewing = false;
+  const change = async want => { const v = await attempt(() => api('PATCH', 'away', want)); if (v) draw(v); return v; };
+  const off = async () => {
+    if (await confirm('Turn off access away from home?', ['Computers reach this server only on its own network then. They go on syncing when they are back.', 'The server signs out of Tailscale. To turn it on again, you sign in again.'], 'Turn off')) await change({ on: false });
+  };
+  const draw = v => {
+    if (JSON.stringify(v) === last) return;
+    last = JSON.stringify(v);
+    const signIn = v.sign_in_url && /^https?:/.test(v.sign_in_url) && link(v.sign_in_url, 'Sign in to Tailscale', '.button.main');
+    const stop = button('Turn off', off);
+    if (!v.on) {
+      box.replaceChildren(...[h('p', 'Your computers can keep syncing when they are on another network, such as in a café or at work. Trove uses Tailscale for this, a service that connects your own devices privately. It is free for personal use, and nothing on your router has to change.'),
+        h('p.small.soft', 'Your files stay encrypted between your computer and this server. Tailscale cannot read them, and this opens nothing to the rest of the internet.'),
+        v.why_not ? h('p.warn', v.why_not) : h('p', button('Turn on', () => change({ on: true }), 'main'))]);
+    } else if (v.state === 'sign_in') {
+      box.replaceChildren(h('p', h('b', 'One step left: '), 'sign in to Tailscale and confirm that this server may join. If you have no account yet, you can make one there with Google, Microsoft, Apple or GitHub.'),
+        h('div.row', signIn, stop), h('p.small.soft', 'Use your own account. Whoever signs in here takes the server into their network. This page goes on by itself.'));
+    } else if (v.state === 'approve') {
+      box.replaceChildren(h('p', 'The server is signed in and waits until you approve it in ', link('https://login.tailscale.com/admin/machines', 'your list of machines at Tailscale'), '.'), h('div.row', stop));
+    } else if (v.state === 'on') {
+      box.replaceChildren(...[h('div.row', sign('ok'), h('span', 'This server can be reached from anywhere', v.account && `, by devices of ${v.account}`, '.')),
+        h('p', 'In Trove on each computer, choose ', h('b', 'Set up'), ' when it offers this, or look in its settings. Computers and phones that already use Tailscale can open ', h('a.mono', { href: `https://${v.address}` }, `https://${v.address}`), ' in a browser.'),
+        v.expires_at && h('p.small.soft', `Tailscale asks you to sign in again on ${moment(v.expires_at)}. To avoid that, open `, link('https://login.tailscale.com/admin/machines', 'your machines at Tailscale'), `, find ${v.name?.split('.')[0] ?? 'this server'} and choose “Disable key expiry” in its menu.`),
+        h('div.row', signIn || (v.expires_at && button('Sign in again now', async () => { renewing = true; await change({ sign_in: true }); })), stop)].filter(Boolean));
+    } else {
+      box.replaceChildren(...[h('p', v.state === 'unavailable' ? v.why_not ?? 'It could not be started.' : 'Connecting to Tailscale…'), v.state === 'starting' && v.trouble && h('p.small.soft', v.trouble), h('div.row', stop)].filter(Boolean));
+    }
+  };
+  (async () => {
+    // Follows along while somebody signs in on another page.
+    for (let first = true; first || card.isConnected; first = false) {
+      const v = await api('GET', 'away').catch(() => null);
+      if (v && card.isConnected) draw(v);
+      await new Promise(r => setTimeout(r, !v || (v.on && (v.state !== 'on' || renewing)) ? 1500 : 10000));
+    }
+  })();
+  return card;
 }
 
 function serverSettings(c, may) {

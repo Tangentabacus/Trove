@@ -3202,6 +3202,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-rustls",
+ "tower-service",
  "trove-core",
  "trove-engine",
  "trove-server",
@@ -3227,6 +3228,7 @@ version = "0.4.0"
 dependencies = [
  "rustix",
  "serde",
+ "serde_json",
  "trove-core",
  "windows-sys 0.61.2",
 ]

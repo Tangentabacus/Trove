@@ -6,5 +6,6 @@ docker logs trove
 test "$(docker inspect -f '{{.State.Health.Status}}' trove)" = healthy
 docker logs trove 2>&1 | grep -q "Setup code:"
 curl -ksf https://localhost:8443/api/v1/health
+docker exec trove /trove-away version
 docker stop trove
 test "$(docker inspect -f '{{.State.ExitCode}}' trove)" = 0

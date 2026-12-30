@@ -230,6 +230,15 @@ impl App {
                 let web = link.starts_with("https://") || link.starts_with("http://");
                 done(if web { open(link) } else { Err("The server gave no web address".into()) })
             }
+            "away_sign_in" => {
+                let a = self.engine(v);
+                self.hurry();
+                match a["ok"]["url"].as_str() {
+                    // Never anything else than a web page, whatever was said.
+                    Some(u) if u.starts_with("https://") || u.starts_with("http://") => done(open(u)),
+                    _ => a,
+                }
+            }
             "open_server" => {
                 let text = |k: &str| v[k].as_str().unwrap_or("");
                 match pairing::page(text("address"), text("name")) {

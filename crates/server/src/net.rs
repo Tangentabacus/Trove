@@ -1,6 +1,6 @@
 //! Connections: accepting them, encrypting them and ending them.
 
-use crate::{app::App, app::Hint, http};
+use crate::{app::App, app::Hint, away, http};
 use hyper::service::service_fn;
 use hyper_util::{
     rt::{TokioExecutor, TokioIo, TokioTimer},
@@ -36,18 +36,19 @@ fn builder(app: &App) -> Builder<TokioExecutor> {
     b
 }
 
-/// Serves until `stop` completes, and then lets requests that are under way finish for a while.
-pub async fn run(app: Arc<App>, listener: TcpListener, stop: impl Future<Output = ()>) {
+/// Serves until `stop` completes, also what `trove-away` brings to `door`, and then lets requests that are under way finish for a while.
+pub async fn run(app: Arc<App>, listener: TcpListener, door: TcpListener, stop: impl Future<Output = ()>) {
     let builder = Arc::new(builder(&app));
     let graceful = GracefulShutdown::new();
     let room = Arc::new(Semaphore::new(if app.machine.memory < 1 << 30 { 256 } else { 4096 }));
     let mut stop = std::pin::pin!(stop);
     loop {
         let accepted = tokio::select! {
-            a = listener.accept() => a,
+            a = listener.accept() => a.map(|(s, from)| (s, Some(from.ip()))),
+            a = door.accept() => a.map(|(s, _)| (s, None)),
             () = &mut stop => break,
         };
-        let (tcp, peer) = match accepted {
+        let (mut tcp, peer) = match accepted {
             Ok(a) => a,
             Err(e) => {
                 // Usually too many open files. Waiting lets some close.
@@ -60,14 +61,21 @@ pub async fn run(app: Arc<App>, listener: TcpListener, stop: impl Future<Output 
         let _ = tcp.set_nodelay(true);
         let (app, builder, watcher) = (app.clone(), builder.clone(), graceful.watcher());
         tokio::spawn(async move {
+            let peer = match peer {
+                Some(p) => p,
+                None => match away::admit(&app, &mut tcp).await {
+                    Some(p) => p,
+                    None => return,
+                },
+            };
             match app.tls.as_ref().map(crate::tls::Tls::config) {
                 Some(config) => {
                     let hello = tokio_rustls::TlsAcceptor::from(config).accept(tcp);
                     if let Ok(Ok(s)) = tokio::time::timeout(Duration::from_secs(10), hello).await {
-                        serve(app, &builder, watcher, s, peer.ip()).await;
+                        serve(app, &builder, watcher, s, peer).await;
                     }
                 }
-                None => serve(app, &builder, watcher, tcp, peer.ip()).await,
+                None => serve(app, &builder, watcher, tcp, peer).await,
             }
             drop(place);
         });

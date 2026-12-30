@@ -9,6 +9,7 @@
 //! 5. [`apply`] brings the disk to the state of the index.
 
 pub mod apply;
+pub mod away;
 pub mod client;
 pub mod fs;
 pub mod memfs;

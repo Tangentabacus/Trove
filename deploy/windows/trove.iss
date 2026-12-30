@@ -51,6 +51,7 @@ Name: desktop; Description: "Put an icon on the desktop"; Flags: unchecked
 [Files]
 Source: "{#Programs}\Trove.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Programs}\trove-engine.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Programs}\trove-away.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\icon.png"; DestDir: "{app}"; DestName: "trove.png"; Flags: ignoreversion
 
 [Icons]
@@ -81,7 +82,7 @@ const
 
 var
   Download: TDownloadWizardPage;
-  Stopped, Installed, AppAside, EngineAside: Boolean;
+  Stopped, Installed, AppAside, EngineAside, AwayAside: Boolean;
   { Where Trove is, known from the first step that needs it. }
   Dir: String;
 
@@ -118,6 +119,7 @@ begin
   Hidden(Dir + '\trove-engine.exe', 'quit');
   Sleep(1500);
   Hidden(ExpandConstant('{sys}\taskkill.exe'), '/F /IM trove-engine.exe' + Mine);
+  Hidden(ExpandConstant('{sys}\taskkill.exe'), '/F /IM trove-away.exe' + Mine);
   Sleep(300);
 end;
 
@@ -161,6 +163,7 @@ begin
   StopTrove;
   AppAside := Aside('Trove.exe');
   EngineAside := Aside('trove-engine.exe');
+  AwayAside := Aside('trove-away.exe');
 end;
 
 procedure CurStepChanged(Step: TSetupStep);
@@ -170,10 +173,11 @@ begin
     { What is still open somewhere stays until the next time. }
     DeleteFile(InApp('Trove.exe.old'));
     DeleteFile(InApp('trove-engine.exe.old'));
+    DeleteFile(InApp('trove-away.exe.old'));
   end;
 end;
 
-{ Both programs or none: a new one next to an old one would think that everything is up to date. }
+{ All programs or none: a new one next to an old one would think that everything is up to date. }
 procedure PutBack(Name: String);
 begin
   if DeleteFile(InApp(Name)) or not FileExists(InApp(Name)) then
@@ -190,6 +194,8 @@ begin
       PutBack('Trove.exe');
     if EngineAside then
       PutBack('trove-engine.exe');
+    if AwayAside then
+      PutBack('trove-away.exe');
   end;
   if Stopped and not Installed and FileExists(Dir + '\trove-engine.exe') then begin
     Hidden(Dir + '\trove-engine.exe', 'autostart on');

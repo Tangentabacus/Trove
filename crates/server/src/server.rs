@@ -2,6 +2,7 @@
 
 use crate::{
     app::{App, lock, print_code},
+    away,
     config::Config,
     db::{Db, set_meta},
     error::{ApiError, Code, Result},
@@ -127,7 +128,8 @@ pub fn start(s: &Settings, machine: Machine) -> Result<Server> {
     tokio::spawn(mdns::run(app.clone()));
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let listener = tokio::net::TcpListener::from_std(listener)?;
-    let net = tokio::spawn(net::run(app.clone(), listener, async {
+    let door = tokio::net::TcpListener::from_std(away::begin(&app)?)?;
+    let net = tokio::spawn(net::run(app.clone(), listener, door, async {
         let _ = stopped.await;
     }));
     Ok(Server { app, addr, stop, net, logger, clean, _lock: held })
@@ -136,6 +138,7 @@ pub fn start(s: &Settings, machine: Machine) -> Result<Server> {
 impl Server {
     pub async fn stop(self) {
         let _ = self.stop.send(());
+        away::end(&self.app);
         let _ = self.net.await;
         self.app.reconfigured.notify_one();
         let (app, logger, clean) = (self.app, self.logger, self.clean);

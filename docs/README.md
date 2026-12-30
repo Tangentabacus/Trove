@@ -10,6 +10,7 @@ The test for every goal: **scrappy, universal, and it just works.** The same fil
 | [protocol.md](protocol.md) | Sync protocol: entries, blocks, batches, conflicts, client algorithm |
 | [platforms.md](platforms.md) | Servers, computers and browsers supported, the browser app, and the build order |
 | [client.md](client.md) | How the client runs: background service, shared computers, staying connected, Desktop and Documents |
+| [away.md](away.md) | Reaching the server from other networks, through Tailscale |
 | [storage.md](storage.md) | How the server keeps files as ordinary files; old versions, verification, backup |
 | [schema.sql](schema.sql) | The server's SQLite schema |
 | [keys.md](keys.md) | Keys, devices, scopes, roles; issue → use → roll → revoke; TLS and pairing |
