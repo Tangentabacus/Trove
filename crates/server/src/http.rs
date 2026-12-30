@@ -234,7 +234,16 @@ async fn handle(app: &Arc<App>, req: Request<Incoming>, ip: IpAddr, request_id: 
         }
     };
     if app.open_setup()
-        && !matches!(op.name, "get_health" | "check_setup" | "run_setup" | "get_openapi" | "get_ai_guide")
+        && !matches!(
+            op.name,
+            "get_health"
+                | "check_setup"
+                | "run_setup"
+                | "check_restore"
+                | "run_restore"
+                | "get_openapi"
+                | "get_ai_guide"
+        )
     {
         return Err(ApiError::of(Code::SetupRequired).hint("Open the server's address in a browser."));
     }
@@ -426,7 +435,7 @@ pub fn run(call: &Call, idem: Option<Idem>) -> Result<Value> {
 pub fn log_call(call: &Call) {
     if call.who.is_some() && call.op.logged() {
         let mut shown = call.args.clone();
-        shown.retain(|k, _| !matches!(k.as_str(), "code" | "content"));
+        shown.retain(|k, _| !matches!(k.as_str(), "code" | "content" | "email" | "push"));
         // What was asked for, because the caller can read this and may not know the folder.
         if let Some(s) = &call.scope {
             shown.insert("folder_id".into(), s.id.clone().into());

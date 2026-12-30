@@ -122,7 +122,7 @@ Give an agent an `audit.read` key first, and an `admin` key only once its approv
 **Corrects** the brief's "Cloud Files MiniFilter (C)". The filter driver, `cldflt.sys`, ships with Windows 10 1709 and later. A sync engine is a [desktop app that calls the Cloud Files API](https://learn.microsoft.com/windows/win32/cfapi/build-a-cloud-file-sync-engine), which Rust can do directly. Phase 3 should need no C on Windows.
 
 ### D19. Subfolders can be skipped
-A device can leave out any subfolder. This complicates the client a little. It is contained in one place: skipped entries look absent when applying, and leave the device's records, so they can never be mistaken for deletions. *Fast* for people with small disks.
+A device can leave out any subfolder. This complicates the client a little. It is contained in one place: skipped entries look absent when applying, and leave the device's records, so they can never be mistaken for deletions. The simulated devices of the convergence test leave out and restore directories in half of all runs. *Fast* for people with small disks.
 
 ### D20. mDNS is best effort
 Docker's default bridge network does not pass multicast, so discovery works only with host networking or the plain binary. Typing the address is the main path (D30), and a pairing link is the fallback. *Simple.*
@@ -201,6 +201,59 @@ From the owner, 2026-12-30: see the versions of a file with date, time and numbe
 **Every save counts, and age decides what stays.** A version every so many minutes would miss the save that mattered. Keeping each one for 30 days costs a full copy per save (D1), which a large file that is saved often turns into a full disk. So everything stays for a day, when mistakes are usually noticed, and less and less after that ([storage.md §5](storage.md#5-old-versions-and-trash)).
 
 **No settings for it.** Only the number of days can be changed, as before. The cost: of several saves within an hour, only the last can be had after the first day. *Simple, durable.*
+
+### D37. Alerts by email and ntfy
+**Adds**, from the owner, 2026-12-30: the server tells people about serious problems while they are not looking ([alerts.md](alerts.md)).
+
+**Problems are states, not events.** A list of what is wrong now, compared with what people were told, gives new problems, reminders and "solved" with the same few lines. The overview page shows the same list, so the two cannot disagree. Sending a message for each failed event would repeat itself and never say that something is over.
+
+**ntfy for phones.** Trove has no phone app, and a push message needs one. ntfy is open source, free, needs no account, and can be self-hosted. Its weakness is that messages can be read by the service and by whoever knows the topic. So topics are random, and messages contain no file names.
+
+**Email needs somebody's mail server.** One run by Trove would cost money and see everybody's problems, and mail sent straight from a home connection is refused almost everywhere. `lettre` is used instead of code of our own, because mail servers differ in many small ways.
+
+### D38. How the shared service is kept in its place
+Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
+
+**Its own account, not `SYSTEM`.** The service works in a folder that ordinary users control. If somebody finds a way to mislead it there, it can do little more than they could. The cost is one privilege, to restore permissions, which is on only while an item's permissions are changed.
+
+**One set of permissions for the whole location.** Windows keeps private permissions on a file that is moved in, and then nobody else can open it. So Trove replaces them there. Whoever wants different rights for different people uses different folders. *Simple.*
+
+**An administrator sets it up, everybody can look after it.** Adding or stopping a folder changes the computer for all. Settling a conflict only changes files that everybody can change anyway, and should not wait for an administrator.
+
+**It updates itself, on request.** An app that is newer asks it to, and the service takes only a program with the release's signature. Otherwise every update would need an administrator, and shared computers would fall behind. *Secure, simple.*
+
+### D39. A Tailscale of its own
+**Adds**, from the owner, 2026-12-30: reach the server from anywhere, with a Tailscale that Trove sets up by itself ([away.md](away.md)).
+
+**Built in on both sides.** Telling people to install Tailscale next to Trove is less work for us and more for them: another program, a container with extra rights on many servers, and an address to copy. Now it is one button and one sign-in for each machine.
+
+**A second program, in Go.** Tailscale's library exists in Go. Its Rust version calls itself experimental and only talks through relays. A separate program costs 23 MB, keeps Go out of ours, and can fail without taking anything with it. An own way through routers, or a library such as iroh, would need no account, but would leave us to run or trust relays and to secure who may connect.
+
+**The home address stays first**, because it is faster and does not depend on anybody's service.
+
+**Not public.** Tailscale's Funnel would let people in without an account of their own, and everybody else to the sign-in page. *Simple, secure.*
+
+### D40. A backup to a second place
+**Adds**, asked for by the owner, 2026-12-30: a scheduled backup of the files to another disk, server or cloud storage, with a check that it restores ([storage.md §8](storage.md#8-backup-and-restore)). Before, Trove only wrote a snapshot of its database and left the rest to other tools, and many people would never have set one up.
+
+**Ordinary files, not an archive.** Tools like restic and Borg save space and encrypt, but only they can read what they write. Here a disk pulled out of a dead server shows the files on any computer, in keeping with D1. The cost: no encryption by Trove, a full copy for each kept version, and a backup that must be guarded like the server. *Simple, durable.*
+
+**S3 for all clouds.** Amazon, Backblaze, Cloudflare, Wasabi and self-hosted servers speak it, so one small client reaches them all. It is our own code on top of `ureq`, because the official library would bring in a hundred more packages. Azure does not speak S3 and has to wait for the work on cloud servers. A server elsewhere is reached as a mounted share.
+
+**Only places that were mounted for it.** The admin can choose among the disks that the server sees, and cannot type a path. So a stolen admin key cannot make Trove write anywhere on the machine.
+
+**One way to restore.** A dead server and a dead disk are the same procedure, so the one that is needed in the worst hour is the one that is tested. For one file, copying it by hand is easier than any page we could make. *Simple.*
+
+### D41. A mass change waits for an answer
+**Adds**, from the owner, 2026-12-30: notice when unusually many files change or disappear at once, and put a folder back to a date and time.
+
+**The server decides, per computer and folder.** It sees every change before the other computers do, keeps the old contents, and cannot be switched off by what runs on the computer. It works with older apps, because they already try again what is rejected. Only the suspicious kind of change of that one computer waits, so that one odd thing never holds up the rest.
+
+**High limits, and one low one.** A question that comes up in ordinary work is soon answered without reading. So deleting or changing takes a thousand files, and files younger than an hour do not count. Files that stop being readable have no ordinary cause, so 50 are enough there. There is no setting. *Simple.*
+
+**Undo by applying and reverting.** The computer hears "applied" and then gets the old contents as a normal change. Telling it to put files back by itself would need new code in every app, and what it had would be lost.
+
+**Going back uses the change log.** Snapshots of the whole folder would need a schedule and a file system that has them. The log has every moment for free. The cost: how exact it is depends on which versions are kept (D36). *Durable.*
 
 ## What v1 does not sync
 

@@ -63,13 +63,31 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `get_status` | `GET /api/v1/status` | audit.read | read | yes | `api.called` |
 | `get_config` | `GET /api/v1/config` | audit.read | read | yes | `api.called` |
 | `update_config` | `PATCH /api/v1/config` | config.write | high | yes | `config.updated` |
+| `get_away` | `GET /api/v1/away` | admin | read | no | `api.called` |
+| `update_away` | `PATCH /api/v1/away` | admin | high | no | `config.updated` |
 | `create_snapshot` | `POST /api/v1/snapshot` | admin | low | yes | `server.snapshot` |
+| `get_alerts` | `GET /api/v1/alerts` | admin | read | yes | `api.called` |
+| `update_alerts` | `PATCH /api/v1/alerts` | admin | high | no | `config.updated` |
+| `test_alerts` | `POST /api/v1/alerts/test` | admin | low | yes | `server.alert` |
+| `get_backup` | `GET /api/v1/backup` | audit.read | read | yes | `api.called` |
+| `set_backup` | `PUT /api/v1/backup` | admin | high | no | `config.updated` |
+| `remove_backup` | `DELETE /api/v1/backup` | admin | high | yes | `config.updated` |
+| `run_backup` | `POST /api/v1/backup/run` | admin | low | yes | `server.backup` |
+| `restore_backup` | `POST /api/v1/backup/restore` | admin | high | no | `server.restored` |
+| `check_restore` | `POST /api/v1/setup/backup` | public, with setup code | read | no | none |
+| `run_restore` | `POST /api/v1/setup/restore` | public, with setup code | high | no | `server.restored` |
 
 - `get_health` returns `{"status": "ok" | "setup_required", "version", "api": ["v1"]}`.
 - `check_setup` takes `code`. It returns the checks with their results, the places files could live with their free space, and a suggested value for every answer `run_setup` takes.
 - `run_setup` takes `code`, `label`, and optionally `server_name`, `address`, `library`, `folder` (a new name, or a `directory` to adopt), `retention_days` and `min_free_bytes`. Anything left out gets the suggested value. It returns the same as `create_key`.
-- `get_status` returns uptime, disk use and free space, counts of keys, devices, folders and files, space used by old versions, the last snapshot and scrub, damaged files, missing folders, silent devices, open issues, and the number of `denied` and `failed` events in the last 24 hours.
+- `get_status` returns uptime, disk use and free space, counts of keys, devices, folders and files, space used by old versions, the last snapshot and scrub, damaged files, missing folders, silent devices, open issues, the number of `denied` and `failed` events in the last 24 hours, `problems` ([alerts.md §1](alerts.md#1-problems)), and `away` with its `state` and `expires_at`.
+- `get_away` tells how access from other networks goes ([away.md](away.md)): `on`, `state` (`off`, `unavailable`, `starting`, `sign_in`, `approve` or `on`), `why_not`, `address`, `name`, `account`, `expires_at`, `sign_in_url` and `trouble`.
+- `update_away` takes `on`, and `sign_in` to ask for a new `sign_in_url`. It returns the same as `get_away`. Neither is offered to agents, because whoever opens the sign-in link takes the server into their own network.
 - `update_config` is `high` because shortening a retention period destroys data.
+- `get_alerts`, `update_alerts` and `test_alerts` are described in [alerts.md](alerts.md).
+- `get_backup` returns `target` and `where` it is in words, `keep_days`, when the last backup was tried and finished, its `error`, how many files it holds, the last `check`, the `progress` of what is running, and `choices`: the disks and shares that could be used. It never returns the secret key. `get_status` has the same under `backup`, without the choices.
+- `set_backup` takes `kind`. With `directory` it needs `path`, one of the choices. With `s3` it needs `endpoint`, `bucket`, `access_key` and `secret_key`, and may take `region` and `prefix`. It writes and reads a test file there before it changes anything, and then starts a backup.
+- `restore_backup`, `check_restore` and `run_restore` are described in [storage.md §8](storage.md#8-backup-and-restore). `check_restore` with only `code` lists the backups found on the server's disks. With a place as in `set_backup`, it says what is in that backup.
 
 ## 4. Self, keys and devices
 
@@ -94,7 +112,7 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `revoke_device` | `DELETE /api/v1/devices/{device_id}` | any | high | yes | `device.revoked` |
 | `create_handoff` | `POST /api/v1/handoff` | any | low | no | `api.called` |
 
-- `get_self` returns the key's ID, label and scopes, its folders with roles, and the calling device.
+- `get_self` returns the key's ID, label and scopes, its folders with roles, the calling device, and `away`: the `address` for other networks, or null.
 - `create_key` takes `label`, `scopes` (default none) and `access`, a list of `{folder_id, role}`. It returns the key, its `secret` and a `pairing_link`. This, `roll_key` and `claim_key` are the only times a secret is shown.
 - `request_key`, `claim_key` and the other three are the way back for somebody who lost their key ([keys.md §3](keys.md#3-lifecycle-of-a-key)). `request_key` takes `name` and returns a `token` and a `code`. `claim_key` takes the `token` and returns `state`: `waiting`, or `approved` with the new `secret`. `approve_key_request` takes `key_id` and the `code`, which `list_key_requests` never shows.
 - `update_key` takes `label` and `scopes`.
@@ -117,6 +135,10 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `create_folder` | `POST /api/v1/folders` | folders.create | low | yes | `folder.created`, `access.set` |
 | `update_folder` | `PATCH /api/v1/folders/{folder_id}` | owner or admin | low | yes | `folder.updated` |
 | `remove_folder` | `DELETE /api/v1/folders/{folder_id}` | owner or admin | high | yes | `folder.removed` |
+| `list_holds` | `GET /api/v1/holds` | any | read | yes | `api.called` |
+| `answer_hold` | `POST /api/v1/holds/{hold_id}/answer` | any | high | yes | `folder.answered` |
+| `preview_rewind` | `GET /api/v1/folders/{folder_id}/rewind` | editor | read | yes | `api.called` |
+| `rewind_folder` | `POST /api/v1/folders/{folder_id}/rewind` | editor | high | yes | `folder.rewound` |
 | `list_access` | `GET /api/v1/folders/{folder_id}/access` | owner or audit.read | read | yes | `api.called` |
 | `set_access` | `PUT /api/v1/folders/{folder_id}/access/{key_id}` | owner or admin | high | yes | `access.set` |
 | `remove_access` | `DELETE /api/v1/folders/{folder_id}/access/{key_id}` | owner or admin | high | yes | `access.removed` |
@@ -131,6 +153,9 @@ The dashboard, the client and official tools must always send it. Scripts may le
 - `list_directories` lists directories in the library that are not synced yet.
 - `create_folder` takes `name` and makes the caller its owner. With `directory`, it adopts an existing directory in place. That needs `admin`, because it gives access to files already there.
 - `remove_folder` stops syncing a folder. All files stay where they are, on the server and on every device. Old versions and trash go after `retention_days`. Adding it back means adopting the directory, after which devices join it again.
+- `list_holds` returns the mass changes that wait for an answer ([protocol.md §6.5](protocol.md#65-mass-changes)): `hold_id`, folder, device, `kind` (`damaged`, `changed` or `deleted`), the number of `files` and up to 20 `paths`. A key sees those of its own computers and of the folders it owns, and an admin sees all.
+- `answer_hold` takes `answer`: `undo` puts the files back, and `allow` lets the change through.
+- `rewind_folder` puts a folder back to how it was `at` a time, or with `entry_id` one directory in it ([storage.md §5](storage.md#5-old-versions-and-trash)). Files added since stay, unless `remove_added=true` moves them to the trash. `preview_rewind` takes the same `at` and `entry_id` and changes nothing. Both return the numbers of files `changed`, `deleted`, `moved` and `added` since then, of `directories` that come back or go to their old place and `added_directories`, of those that come back `older` than asked, and of those that are `not_recoverable`, with up to 20 paths of these. `rewind_folder` also returns `undo_at`: going back to that time with `remove_added=true` undoes it.
 - `set_access` takes `role`, and `download` (default true). With `download: false` the folder is not among the key's folders any more, so no computer syncs it. It appears in `list_shared` instead.
 - `list_people` returns the ID and name of every other key in use, and nothing else about them.
 - `list_shared` returns what is shared with the caller one by one. The `folder_id` of each item starts with `shr_` ([keys.md §2](keys.md#sharing-one-file-or-directory)).
@@ -211,7 +236,7 @@ Filters, paging and visibility are in [events.md](events.md#4-who-sees-what).
 | `trusted_proxies` | `[]` | Addresses whose forwarded headers are believed |
 | `mdns` | true | Announce the server on the local network |
 
-Changes apply at once. A few things are needed before the API is up, so they are environment variables: `TROVE_DATA` (`/data`), `TROVE_LISTEN` (`0.0.0.0:8443`), `TROVE_SETUP_CODE` and `TROVE_PLAIN_HTTP` ([keys.md §7](keys.md#7-tls-and-trust)).
+Changes apply at once. A few things are needed before the API is up, so they are environment variables: `TROVE_DATA` (`/data`), `TROVE_LISTEN` (`0.0.0.0:8443`), `TROVE_SETUP_CODE`, `TROVE_PLAIN_HTTP` ([keys.md §7](keys.md#7-tls-and-trust)), `TROVE_BACKUP`, a directory to offer for backups that is not a disk of its own ([storage.md §8](storage.md#8-backup-and-restore)), and those in [away.md §6](away.md#6-settings-and-limits).
 
 ## 8. Error codes
 

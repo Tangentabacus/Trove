@@ -20,7 +20,7 @@ export function ulid(prefix = '') {
   return prefix + out;
 }
 
-const wait = ms => new Promise(r => setTimeout(r, ms));
+export const wait = ms => new Promise(r => setTimeout(r, ms));
 let ended = () => {};
 export const onSignedOut = f => { ended = f; };
 

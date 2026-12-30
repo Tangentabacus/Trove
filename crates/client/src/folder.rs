@@ -16,7 +16,7 @@ use crate::{
 use bytes::Bytes;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs,
     path::Path,
     sync::{
@@ -35,7 +35,7 @@ use trove_core::{
 use trove_engine::{
     Issue,
     apply::{Get, Source},
-    client::{Api, Client, KEPT, Store, Tended, Want, untouched},
+    client::{Api, Client, KEPT, Pushed, Store, Tended, Want, untouched},
     fs::{Fs, STAGING, join, split},
     realfs::{self, RealFs},
     scan::{Marks, Options},
@@ -46,6 +46,8 @@ use trove_engine::{
 pub enum Msg {
     /// The server has news.
     Pull,
+    /// The server's disk may have damaged files, and wants good copies.
+    Wanted,
     /// Something happened at this path.
     At(String),
     /// Look at this path right away.
@@ -64,6 +66,8 @@ pub enum Msg {
     Nudge,
     /// Somebody wants everything tried again now.
     Now,
+    /// Somebody chose which directories to leave out: these, and no others.
+    Skip(BTreeSet<EntryId>),
     /// Somebody chose how to settle a problem, and waits to hear whether it worked.
     Fix(Fix, Sender<std::result::Result<(), String>>),
 }
@@ -97,6 +101,16 @@ pub struct Pair {
     pub files: bool,
 }
 
+/// A mass change by this computer that waits until somebody says whether it is meant.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Question {
+    pub hold_id: String,
+    /// `damaged`, `changed` or `deleted`.
+    pub kind: String,
+    pub files: usize,
+    pub paths: Vec<String>,
+}
+
 /// What to show of a folder.
 #[derive(Clone, Debug, Default)]
 pub struct View {
@@ -107,6 +121,7 @@ pub struct View {
     pub cause: &'static str,
     pub issues: Vec<Issue>,
     pub conflicts: Arc<Vec<Pair>>,
+    pub questions: Vec<Question>,
     pub progress: Progress,
     pub moving: Vec<Moving>,
     /// Large files that are being read before they can be compared or sent.
@@ -220,6 +235,8 @@ struct Open {
     compared: bool,
     pull: bool,
     pull_at: Instant,
+    /// When to ask next whether the server wants good copies of damaged files.
+    wanted_at: Instant,
     /// Nothing is sent before then, because the server had trouble with the last batch.
     push_at: Instant,
     apply: bool,
@@ -230,6 +247,9 @@ struct Open {
     later: HashMap<EntryId, (u32, i64, Issue)>,
     /// The same for changes that could not be sent, by path.
     refused: HashMap<String, (u32, i64, Issue)>,
+    /// Entries whose change the server holds back, and what it wants to know.
+    held: HashSet<EntryId>,
+    questions: Vec<Question>,
     found: BTreeMap<String, Issue>,
     /// Files that another program had locked: how often, and when to look again. Nothing tells when that ends.
     locked: HashMap<String, (u32, Instant)>,
@@ -348,6 +368,9 @@ impl Worker {
             if o.pull {
                 t = now;
             }
+            if o.compared {
+                t = t.min(o.wanted_at);
+            }
             if !o.marks.is_empty() {
                 t = t.min(o.push_at);
             }
@@ -371,6 +394,18 @@ impl Worker {
     }
 
     fn hear(&mut self, m: Msg) {
+        if let Msg::Skip(ids) = m {
+            // If the folder is not open, this happens when it is.
+            self.folder.skip = ids;
+            if self.open.is_some()
+                && let Err(e) = self.skip()
+            {
+                self.log(format_args!("starting over: {e}"));
+                self.close();
+                self.open_at = Instant::now();
+            }
+            return;
+        }
         let Some(o) = &mut self.open else {
             match m {
                 Msg::Now => self.open_at = Instant::now(),
@@ -382,6 +417,8 @@ impl Worker {
         let soon = Instant::now() + Duration::from_secs(2);
         match m {
             Msg::Pull => o.pull = true,
+            // Damage rarely comes alone, so there may be more in a moment.
+            Msg::Wanted => o.wanted_at = o.wanted_at.min(soon),
             Msg::At(p) => {
                 // What happens in Trove's own directory is its own business.
                 let own = p.split('/').next().is_some_and(|f| f.eq_ignore_ascii_case(".trove"));
@@ -409,7 +446,7 @@ impl Worker {
                 }
                 self.open.as_mut().expect("it was open just now").sent.push(p);
             }
-            Msg::Nudge => {}
+            Msg::Nudge | Msg::Skip(_) => {}
             Msg::Fix(f, reply) => {
                 let done = self.fix(f);
                 if let Err(e) = &done {
@@ -431,6 +468,22 @@ impl Worker {
         }
     }
 
+    /// Leaves out what the settings say (docs/protocol.md §7.6).
+    fn skip(&mut self) -> Result<()> {
+        let ids = self.folder.skip.clone();
+        if !self.within(|o, _| o.client.skip(ids))?.0 {
+            return Ok(());
+        }
+        let o = self.open.as_mut().expect("it is open");
+        // What waited for a download may be left out now.
+        o.waiting.clear();
+        o.later.clear();
+        // What is on this disk and not yet on the server is found before anything goes.
+        o.compare_at = Instant::now();
+        o.apply = true;
+        Ok(())
+    }
+
     /// Opens the folder if its directory is there, and notices when it goes.
     fn look(&mut self) -> Result<bool> {
         let now = Instant::now();
@@ -438,7 +491,12 @@ impl Worker {
         if self.open.as_ref().is_some_and(|o| now < o.look_at) {
             return Ok(true);
         }
-        let place = realfs::identity(&dir).unwrap_or((0, 0));
+        // For everybody on a computer it has to be the very directory that was chosen: one that somebody put in
+        // its place, or a link, could lead the service to files that are none of its business.
+        let place = realfs::identity(&dir)
+            .ok()
+            .filter(|p| self.folder.everyone.as_ref().is_none_or(|e| e.place == *p))
+            .unwrap_or((0, 0));
         let ours = owner(&dir).is_some_and(|(f, d)| f == self.folder.folder_id && d.is_some());
         if !ours || place == (0, 0) {
             if self.open.is_some() {
@@ -460,8 +518,13 @@ impl Worker {
         Ok(true)
     }
 
-    fn start(&self, dir: &Path, place: (u64, u64)) -> Result<Open> {
-        let real = Arc::new(RealFs::open(dir)?);
+    fn start(&mut self, dir: &Path, place: (u64, u64)) -> Result<Open> {
+        let mut real = RealFs::open(dir)?;
+        if real.place()? != place {
+            return Err("the folder was replaced just now".into());
+        }
+        self.open_up(&mut real)?;
+        let real = Arc::new(real);
         real.set_readers(2);
         let _ = real.mkdir(STAGING);
         let mut store = Sql::open(&self.shared.state_file(&self.folder.folder_id))?;
@@ -473,6 +536,7 @@ impl Worker {
         let mut client = Client::new(disk.clone(), store);
         client.saved.begin()?;
         client.restart()?;
+        client.skip(self.folder.skip.iter().cloned())?;
         // Downloads that nobody wants any more.
         for n in disk.names(STAGING)? {
             let hash =
@@ -507,12 +571,15 @@ impl Worker {
             compared: false,
             pull: true,
             pull_at: now,
+            wanted_at: now,
             push_at: now,
             apply: true,
             apply_at: now,
             waiting: HashMap::new(),
             later: HashMap::new(),
             refused: HashMap::new(),
+            held: HashSet::new(),
+            questions: vec![],
             found: BTreeMap::new(),
             locked: HashMap::new(),
             restless: HashMap::new(),
@@ -528,6 +595,29 @@ impl Worker {
             tend_later: HashMap::new(),
             room_at: now + Duration::from_secs(20),
             informed: false,
+        })
+    }
+
+    /// Gives a folder for everybody on this computer the permissions that go with the key's role.
+    fn open_up(&mut self, real: &mut RealFs) -> Result<()> {
+        let role = self.role();
+        let Some(e) = &mut self.folder.everyone else { return Ok(()) };
+        if let Some(r) = role {
+            let change = r != "viewer";
+            e.done &= e.change == change;
+            e.change = change;
+        }
+        real.share(e.change)?;
+        if !e.done {
+            real.open_up_all(&self.stop)?;
+            e.done = true;
+        }
+        let new = Some(e.clone());
+        self.shared.save(|c| {
+            c.folders
+                .iter_mut()
+                .filter(|f| f.folder_id == self.folder.folder_id)
+                .for_each(|f| f.everyone.clone_from(&new));
         })
     }
 
@@ -589,6 +679,12 @@ impl Worker {
             return Ok(());
         }
         let Some(role) = self.role() else { return Ok(()) };
+        if self.folder.everyone.as_ref().is_some_and(|e| e.change != (role != "viewer")) {
+            self.log("what people may do here has changed");
+            self.close();
+            self.open_at = Instant::now();
+            return Ok(());
+        }
         let now = Instant::now();
         let o = self.open.as_mut().expect("it was just looked at");
         o.wire.retry(false);
@@ -615,6 +711,9 @@ impl Worker {
         let due = o.later.values().any(|l| l.1 <= now_ms());
         if o.compared && now >= o.apply_at && (o.apply || due) {
             return self.apply();
+        }
+        if o.compared && now >= o.wanted_at {
+            return self.heal(&role);
         }
         if o.compared && (!o.tend.is_empty() || o.tend_later.values().any(|l| l.1 <= now)) {
             return self.tend();
@@ -677,7 +776,97 @@ impl Worker {
                 o.pull_at = Instant::now() + Duration::from_secs(15);
                 self.trouble_with(&f);
             }
-            None => {}
+            None => self.ask_about_held(),
+        }
+        Ok(())
+    }
+
+    /// Finds out what the server wants to know about changes that it holds back. When it has its answer,
+    /// they are sent again, and it does with them what the answer was.
+    fn ask_about_held(&mut self) {
+        let o = self.open.as_mut().expect("it is open");
+        if o.held.is_empty() {
+            return;
+        }
+        let device = self.shared.device();
+        let Ok(v) = self.net.call("GET", "/api/v1/holds", &Value::Null) else { return };
+        let ours = |i: &&Value| {
+            i["folder_id"] == self.folder.folder_id.as_str() && i["device_id"].as_str() == device.as_deref()
+        };
+        let before = o.questions.len();
+        o.questions = v["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(ours)
+            .map(|i| Question {
+                hold_id: i["hold_id"].as_str().unwrap_or("").into(),
+                kind: i["kind"].as_str().unwrap_or("").into(),
+                files: i["files"].as_u64().unwrap_or(0) as usize,
+                paths: i["paths"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| Some(p.as_str()?.trim_start_matches('/').to_string()))
+                    .collect(),
+            })
+            .collect();
+        if o.questions.is_empty() || o.questions.len() < before {
+            o.held.clear();
+            o.compare_at = Instant::now();
+        }
+    }
+
+    /// Sends good copies of files that the server's disk damaged (docs/storage.md §6).
+    fn heal(&mut self, role: &str) -> Result<()> {
+        let o = self.open.as_mut().expect("it is open");
+        o.wanted_at = Instant::now() + 60 * MINUTE;
+        if role == "viewer" {
+            return Ok(());
+        }
+        #[derive(serde::Deserialize)]
+        struct Wanted {
+            contents: HashSet<Hash>,
+        }
+        let mut line = Line { net: &self.net, folder: &self.folder.folder_id, fail: None };
+        let path = format!("/api/v1/folders/{}/wanted", self.folder.folder_id);
+        let Some(Wanted { mut contents }) = line.ask("GET", &path, Bytes::new()) else {
+            if let Some(f) = line.fail {
+                self.trouble_with(&f);
+            }
+            return Ok(());
+        };
+        if contents.is_empty() {
+            return Ok(());
+        }
+        let many = contents.len();
+        let mut sent = Vec::new();
+        for b in o.client.saved.having(&contents)? {
+            let (Some(h), Some(path)) = (b.content, o.client.saved.base_path(Some(&b.id))?) else { continue };
+            // Reading a file that is online only would ask the server for the very thing it lacks.
+            let good = matches!(o.wire.disk.stat(&path), Ok(Some(m)) if !m.cloud.online && m.stat.unchanged(&b.stat));
+            if good
+                && let Some(c) = o.client.saved.content(&h)?
+                && contents.remove(&h)
+            {
+                // What was sent before is of no use, or the server would not ask.
+                if o.wire.offer(&c, &path) {
+                    o.wire.forget_upload(&h);
+                    o.wire.offer(&c, &path);
+                }
+                sent.push(path);
+            }
+        }
+        if !sent.is_empty() {
+            // The server names only so many at a time.
+            o.wanted_at = Instant::now() + 5 * MINUTE;
+        }
+        self.log(format_args!(
+            "files that the server's disk damaged: {many}, of which a good copy is here: {}",
+            sent.len()
+        ));
+        for p in sent.iter().take(20) {
+            self.log(format_args!("sending a good copy of {p}"));
         }
         Ok(())
     }
@@ -695,17 +884,27 @@ impl Worker {
         let (done, fail) = self.within(|o, line| o.client.push(line))?;
         let o = self.open.as_mut().expect("it is open");
         let now = Instant::now();
-        if let Some((issues, missing)) = done {
+        if let Some(Pushed { refused, missing, held }) = done {
             o.strikes = 0;
             o.most = (o.most * 2).min(MOST);
             for h in &missing {
                 o.wire.forget_upload(h);
             }
-            for i in issues {
+            let again: HashSet<&str> = refused.iter().map(|i| i.path.as_str()).collect();
+            for op in sent.iter().flat_map(|s| &s.batch.ops) {
+                let path = sent.as_ref().and_then(|s| Some(s.seen.get(op.entry_id())?.path.as_str()));
+                // It got through this time.
+                if !again.contains(path.unwrap_or("")) {
+                    o.refused.remove(path.unwrap_or(""));
+                }
+            }
+            for i in refused {
                 let n = o.refused.get(&i.path).map_or(0, |r| r.0);
                 o.refused.insert(i.path.clone(), (n + 1, now_ms() + backoff(n), i));
             }
-            for op in sent.iter().flat_map(|s| &s.batch.ops) {
+            o.held.extend(held.iter().cloned());
+            let held: HashSet<EntryId> = held.into_iter().collect();
+            for op in sent.iter().flat_map(|s| &s.batch.ops).filter(|op| !held.contains(op.entry_id())) {
                 let path = sent.as_ref().and_then(|s| Some(s.seen.get(op.entry_id())?.path.as_str()));
                 if let (Some(p), false) = (path, o.refused.contains_key(path.unwrap_or(""))) {
                     if let Some(d) = op.data().filter(|d| !missing.contains(&d.content_hash)) {
@@ -804,8 +1003,12 @@ impl Worker {
             let found = if viewer {
                 o.client.revert(&marks, &opt)?
             } else {
-                let (wire, refused) = (o.wire.clone(), &o.refused);
-                let stuck = |_: &Op, path: &str| refused.get(path).is_some_and(|r| r.1 > now);
+                let (wire, refused, held) = (o.wire.clone(), &o.refused, &o.held);
+                let stuck = |op: &Op, path: &str| {
+                    // What a held file is called may change meanwhile, but not what is in it or that it is there.
+                    let mass = matches!(op, Op::Modify { .. } | Op::Delete { .. });
+                    (mass && held.contains(op.entry_id())) || refused.get(path).is_some_and(|r| r.1 > now)
+                };
                 let upload = |_: &Arc<Disk>, c: &_, path: &str| wire.offer(c, path);
                 o.client.prepare(&marks, &opt, o.most, stuck, upload)?
             };
@@ -817,6 +1020,13 @@ impl Worker {
             o.found.clear();
         }
         o.found.retain(|p, _| !dirs.iter().any(|d| d == split(p).0));
+        for i in &found.issues {
+            if i.issue == "name_skipped" {
+                // Nobody looks into it any more.
+                let inside = format!("{}/", i.path);
+                o.found.retain(|p, _| !p.starts_with(&inside));
+            }
+        }
         o.found.extend(found.issues.into_iter().map(|i| (i.path.clone(), i)));
 
         let found_locked = o.found.values().filter(|i| i.issue == "file_busy").map(|i| i.path.clone());
@@ -1042,6 +1252,7 @@ impl Worker {
         if let Some(o) = &self.open {
             v.issues = o.issues();
             v.conflicts = o.conflicts.clone();
+            v.questions = o.questions.clone();
             v.moving = o.wire.moving(5);
             if let Some(path) = o.wire.disk.reading() {
                 v.reading_now = path;

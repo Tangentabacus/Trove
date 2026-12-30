@@ -86,6 +86,8 @@ Periods go by when a version was saved. The newest old version of a file always 
 
 **Numbers.** Versions are numbered from 1 by counting the contents in the `change` table, so nothing is stored for it, and files that were there before have numbers too. Renaming, moving and deleting do not count. A number is missing if its version was thinned out, was replaced directly on the disk, or became a conflict copy.
 
+**Going back to a date.** `rewind_folder` puts a whole folder or one directory back to a time. The `change` table is never thinned, so names, places and contents at any time since the folder was added are known, and the bytes come from `versions/`. If the version of that very moment was thinned out, the newest older one that is kept is used and counted as `older`. What has none left is listed as not recoverable, and stays as it is. It is one transaction, it goes to all computers like any other change, and it can itself be undone. If a name is taken by a newer file, a conflict name is used.
+
 When something else on the server overwrites or deletes a file directly, the old content is gone from the server before Trove sees it. The index records the change as `lost_at`, and any device holding a copy from before it moves that copy to its own `.trove/kept/` for the same period, instead of discarding it ([protocol.md §7.4](protocol.md#74-apply)). A snapshot feature of the server's file system is the full answer for people who edit heavily there.
 
 **Space comes first.** If free space falls below `min_free_bytes` (default 10 GB, or 5% of a disk under 200 GB), versions replaced more than an hour ago are first thinned to one an hour, so that one file that is saved often does not push out the old versions of all the others. Then the oldest are purged early, which logs `file.purged` with cause `space`. If that is not enough, the server logs `server.disk_low` and refuses new uploads to that disk with `disk_full`. Everything else keeps working.
@@ -96,21 +98,73 @@ The `entry` row of a deleted file stays forever as a tombstone, so a device retu
 
 Every `scrub_interval_days` (default 30) the server reads each library file and checks it. If the hash is wrong and everything else, including the file system's change time, is as recorded, the disk has damaged the file. The ordinary scan applies the same test ([protocol.md §7.3](protocol.md#73-push)), so damage is never mistaken for an edit and sent to devices, whichever finds it first. The server logs `server.file_damaged`, stops serving that content, and asks devices for a good copy through `list_wanted_contents`. When one arrives it replaces the damaged file and logs `server.file_healed`.
 
+The app asks for that list whenever it connects, when the server sends `wanted`, and once an hour. It sends a file only if it is unchanged since it was in step, the user may change the folder, and all of it is on the computer. Each block is checked while it is sent, so a copy that is damaged too never counts as a good one. A file that is online only on every computer can come only from an old version, another file with the same content, or a backup.
+
 ## 7. Database
 
 `journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`. All writes go through one writer task; reads use a pool. The server refuses to start if `meta.schema_version` is newer than it knows. If it is older, it takes a snapshot and migrates in one transaction.
 
 ## 8. Backup and restore
 
+Retention and versions help against mistakes, but they live on the same disk as the files. So Trove can copy everything to a second place every night: another disk, a share on another server, or cloud storage that speaks S3. It is set up on the Backup page.
+
+### What is in it
+
+```
+trove-backup/
+  README.txt             what this is, in plain words
+  backup.json            whose backup it is, and when it last finished; written last
+  Files/<Folder>/…       every synced file under its own name, as of the last backup
+  Older/<date>/…         files that were replaced or deleted, by the backup that moved them here
+  Server/                trove.db, places.db (what is where), and the certificate in tls/
+```
+
+**Everything is an ordinary file.** One lost file is copied back by hand, with no Trove around. The price: whoever can read the place can read every file, so it has to be as safe as the server. The Backup page says so.
+
+Older versions that are only in `.trove` are not copied. The backup builds its own history in `Older`, kept for `keep_days` (90).
+
+### How it is made
+
+- **When:** at night, and once started when the last one is more than 30 hours old, or on "Back up now". After a failure it tries again every hour. A change of place takes effect at once.
+- **Only what changed** is copied, found by comparing the index with `backup/places.db`, a small database that says what the backup holds. A renamed or moved file is moved in the backup and not sent again.
+- **At any moment the backup can be restored.** A file that has to go is moved to `Older` and never overwritten. Moves are written down in the backup before they are done, and the list of what is where arrives before the database that needs it. So a run that broke off can still be read.
+- **A disk that is not there is never mistaken for an empty one.** Without `backup.json` with the right ID, nothing is written. Otherwise a copy would fill the directory that the disk is usually mounted on. A backup of another server is never touched.
+- **A missing library is not a deletion.** The backup keeps what it has of a folder that is unavailable. A file that is damaged on the server, cannot be read or keeps changing also keeps its last good copy, and the page lists it.
+- **When the place is full**, the oldest `Older` go first. If that is not enough, the backup fails with a problem that people are told about.
+
+### How it is checked
+
+A backup that was never read may not be one. After each run Trove fetches the copy of the database from the backup, opens it and checks it. Then it reads files back and compares their hashes, those not read for the longest first. On a disk or share that is enough each night to get through everything in `scrub_interval_days`. From the cloud, where reading costs money, it is up to 500 MB a week. A damaged file is copied again by the next backup, and people are told ([alerts.md](alerts.md)).
+
+This checks the pieces and not a whole restore. The restore itself is run in the tests of each release, with files, versions, users and connected computers.
+
+### Bringing it back
+
+| What was lost | What to do |
+|---|---|
+| A file | Copy it out of `Files` or `Older` |
+| The server | Install Trove on any machine, give it the backup, and choose "Bring a server back" on its first page |
+| A disk with folders on it | Put in a new one and choose "Bring everything back" on the Backup page |
+
+The last two do the same. The database and the certificate come first, and the server starts again with them. Keys and connected computers work from then on. Then each folder whose `.trove/root` is missing is filled from the backup. Its files appear as they arrive, and the mark is written last, so a restore that breaks off goes on after the next start. Folders that are still there keep their files.
+
+**Nothing is deleted from computers because the backup is older than they are.** The index forgets files that the backup did not have, and every device's cursor stops being valid. Devices then reconcile ([protocol.md §8](protocol.md#8-reconcile)) and send what the server lacks. The other side of it: a file deleted since the last backup comes back. Events since then are lost, and so are changes to keys and shares, so a key that was revoked after the last backup has to be revoked again.
+
+**Access from other networks** ([away.md](away.md)) needs a new sign-in on a new machine, because that machine's pass to the private network is not in the backup.
+
+**The old server must not run again** beside the new one. They have the same identity, and computers could not tell them apart.
+
+### With a program of your own
+
 A snapshot of the database is written nightly, before migrations, and on `create_snapshot`. It uses `VACUUM INTO` a temporary file, which then replaces `backup/trove.db`.
 
-**To back up**, copy `/data` and every directory that holds synced files outside it, with any tool, while the server runs. Those are directories mounted into it and, on a native server, libraries chosen in setup or with `add-library`. Include the hidden `.trove` directories, which hold old versions. Each snapshot also writes the full list of paths to `backup/paths.txt`, and the settings page shows it. The live `trove.db` may be unusable in the copy, and `backup/trove.db` is always sound.
+Copy `/data` and every directory that holds synced files outside it, with any tool, while the server runs. Those are directories mounted into it and, on a native server, libraries chosen in setup or with `add-library`. Include the hidden `.trove` directories, which hold old versions. Each snapshot also writes the full list of paths to `backup/paths.txt`, and the Backup page shows it. The live `trove.db` may be unusable in the copy, and `backup/trove.db` is always sound.
 
-**To restore**, put everything in place and run `trove-server restore`, which replaces `trove.db` with the snapshot. If a library is now at a different path, name it with `--library <path>`: folders are recognised by `.trove/root`, not by where they are. A folder that cannot be found is marked unavailable, and nothing in it is treated as deleted. The engine then compares the library with the older index and commits what differs. Devices notice that their cursors no longer match and reconcile ([protocol.md §8](protocol.md#8-reconcile)). Events since the snapshot are lost.
+To restore, put everything in place and run `trove-server restore`, which replaces `trove.db` with the snapshot. If a library is now at a different path, name it with `--library <path>`: folders are recognised by `.trove/root`, not by where they are. A folder that cannot be found is marked unavailable, and nothing in it is treated as deleted. The engine then compares the library with the older index and commits what differs. Devices notice that their cursors no longer match and reconcile. Events since the snapshot are lost.
 
-**If the database is lost entirely**, the files are not. Start fresh, adopt the directories, and pair devices again. Their files merge with what is there.
+If the database is lost entirely, the files are not. Start fresh, adopt the directories, and pair devices again. Their files merge with what is there.
 
-The directory contains the TLS private key, so protect the backup like the server.
+The directory contains the TLS private key, so protect the copy like the server.
 
 ## 9. Performance targets
 

@@ -1,4 +1,5 @@
 // The first visit: a few questions, all of them already answered.
+import { bringBack } from '/backup.js';
 import { api, h, button, words, field, size, count, newKey } from '/lib.js';
 
 export function setup(root, finished) {
@@ -30,6 +31,12 @@ export function setup(root, finished) {
     h('p', 'Trove keeps your files the same on all your computers. They stay ordinary files on this server. Setting it up takes about a minute, and everything can be changed later.'),
     field('Setup code', h('input.mono', { name: 'code', required: true, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', value: code }),
       'It is in the server’s log, so that only you can do this. On Unraid, click the Trove icon and choose Logs. With Docker, run: docker logs trove'),
+    h('p.small', 'Did your old server die, and do you have its backup? ', button('Bring a server back', async e => {
+      const f = e.target.form, error = f.querySelector('[role=alert]');
+      if (!f.reportValidity()) return;
+      code = f.elements.code.value;
+      try { await bringBack(page, code, hello); } catch (x) { error.textContent = words(x); error.hidden = false; }
+    })),
   ], { run: async v => {
     found = await api('POST', 'setup/check', { code: v.code }, { token: '' });
     code = v.code;

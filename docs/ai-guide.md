@@ -81,6 +81,8 @@ Send `Authorization: Bearer <your key>` with each request. Start with get_self t
 
 **Sync a directory that already exists on the server.** list_directories, then create_folder with directory set to it. Nothing is copied. It needs admin.
 
+**Many files are wrong or gone.** list_holds first. If a mass change waits there, tell the user which computer it came from, and use answer_hold only with what they decide. For what has already happened, find the time before it with list_events, show the user preview_rewind, then use rewind_folder with the same time.
+
 **The disk is full.** get_status. Suggest emptying the trash with purge_entry or shortening retention_days. Both destroy data and are HIGH. Trove already removes the oldest versions by itself when space runs low.
 ```
 

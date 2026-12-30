@@ -36,7 +36,7 @@ Two independent parts.
 | | viewer | editor | owner |
 |---|---|---|---|
 | List, download, see versions and trash | ✓ | ✓ | ✓ |
-| Create, change, move, delete, restore | | ✓ | ✓ |
+| Create, change, move, delete, restore, go back to a date | | ✓ | ✓ |
 | Rename the folder, manage who has access, purge, delete the folder | | | ✓ |
 
 **Scopes**, server-wide:

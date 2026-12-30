@@ -234,6 +234,8 @@ struct Sim {
     shelf: Shelf<MemFs>,
     clients: Vec<Client<MemFs>>,
     failed: Vec<Vec<(String, Issue)>>,
+    /// Whether people leave out directories on some devices.
+    skips: bool,
     skew: Vec<i64>,
     r: Rng,
     w: World,
@@ -278,6 +280,7 @@ impl Sim {
             db,
             shelf,
             failed: vec![vec![]; clients.len()],
+            skips: r.chance(0.5),
             clients,
             skew,
             r,
@@ -406,6 +409,11 @@ impl Sim {
                 for p in &found.incomplete {
                     c.fs.open(p);
                 }
+                // Placed just before a crash, and replaced on the server since. The app removes these once it has
+                // heard everything from the server.
+                for p in found.stale.iter().filter(|_| step == 9) {
+                    c.fs.remove(p)?;
+                }
                 for id in &found.tend {
                     let t = c.tend(id, false)?;
                     fill(&c.fs, t);
@@ -521,6 +529,45 @@ impl Sim {
         Ok(false)
     }
 
+    /// Somebody leaves out a directory of the server on a device, or wants one back.
+    fn choose(&mut self, i: usize) -> Result<(), Failure> {
+        let c = &mut self.clients[i];
+        let mut ids = c.saved.st.skipped.clone();
+        let mut out: Vec<String> = ids.iter().cloned().collect();
+        out.sort();
+        if !out.is_empty() && self.r.chance(0.4) {
+            ids.remove(self.r.pick(&out));
+        } else {
+            let remote = c.saved.st.remote.values();
+            let mut dirs: Vec<_> =
+                remote.filter(|r| !r.deleted && r.kind.is_dir()).map(|r| r.id.clone()).collect();
+            dirs.sort();
+            if dirs.is_empty() {
+                return Ok(());
+            }
+            ids.insert(self.r.pick(&dirs).clone());
+        }
+        if self.w.trace {
+            println!("  d{i} leaves out {ids:?}");
+        }
+        c.skip(ids).map(drop).map_err(|e| format!("skip: {e}"))
+    }
+
+    /// What a device should have: the index without what it leaves out.
+    fn wanted_tree(&self, i: usize) -> Vec<(String, Option<Vec<u8>>)> {
+        let st = &self.clients[i].saved;
+        let mut out: Vec<String> = Vec::new();
+        for id in &st.st.skipped {
+            if let Some(e) = self.db.read(|c| index::entry(c, id)).unwrap().filter(|e| e.deleted_at.is_none())
+            {
+                let p = self.db.read(|c| index::path(c, e.parent.as_deref(), &e.name)).unwrap();
+                out.push(p[1..].to_string());
+            }
+        }
+        let inside = |p: &str| out.iter().any(|o| p == o || p.starts_with(&format!("{o}/")));
+        self.index_tree().into_iter().filter(|(p, _)| !inside(p)).collect()
+    }
+
     fn sendable(&self, data: &[u8]) -> bool {
         let hash = Content::of(data).hash;
         let place = self.db.read(|c| trove_server::shelf::locate(&self.shelf.fs, c, FOLDER, &hash)).unwrap();
@@ -602,6 +649,9 @@ fn run(seed: u64, trace: bool) -> Result<(), Failure> {
             }
             continue;
         }
+        if s.skips && s.r.chance(0.05) {
+            s.choose(who)?;
+        }
         match what {
             0..50 => {
                 s.say(&format!("d{who}"));
@@ -643,6 +693,39 @@ fn run(seed: u64, trace: bool) -> Result<(), Failure> {
                 net.deliver(d, &body);
             }
             _ => {}
+        }
+    }
+
+    if s.skips {
+        // With nothing stuck, a device has exactly what it did not leave out. What people made under the
+        // name of something left out stays where it is, and does not sync.
+        let poison = std::mem::take(&mut s.w.poison);
+        if !s.calm(40)? {
+            let mut why = "does not come to rest with directories left out".to_string();
+            for (i, c) in s.clients.iter().enumerate() {
+                for id in c.saved.pending.iter() {
+                    let (b, r) = (c.saved.base(id).unwrap(), c.saved.remote(id).unwrap());
+                    let hidden = c.saved.hidden(id).unwrap();
+                    why += &format!("\n d{i} waits for {id}, hidden {hidden}\n  {b:?}\n  {r:?}");
+                }
+            }
+            return Err(why);
+        }
+        for (i, c) in s.clients.iter().enumerate() {
+            let opt = Options { settle_ms: 0, ..Options::new(s.t) };
+            let d = trove_engine::scan::scan(&c.fs, &c.saved, &Marks::everything(), &opt).unwrap();
+            let own: Vec<String> =
+                d.issues.iter().filter(|i| i.issue == "name_skipped").map(|i| i.path.clone()).collect();
+            let mut tree = c.fs.tree();
+            tree.retain(|(p, _)| !own.iter().any(|o| p == o || p.starts_with(&format!("{o}/"))));
+            let wanted = s.wanted_tree(i);
+            if tree != wanted {
+                return Err(format!("d{i} leaves out the wrong things{}", compare(&wanted, &tree)));
+            }
+        }
+        s.w.poison = poison;
+        for c in &mut s.clients {
+            c.skip([]).map_err(|e| format!("skip: {e}"))?;
         }
     }
 

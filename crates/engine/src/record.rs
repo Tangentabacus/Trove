@@ -23,7 +23,8 @@ pub enum Fix {
     /// The server has this file's content under an entry that is elsewhere on this disk.
     DropFile { path: String, stat: Stat, content: Hash, twin: EntryId },
     /// Put the contents of this directory into the entry `into`, and that entry in its place.
-    MergeDir { path: String, into: EntryId },
+    /// `was` is where that entry is, as far as `base` knew.
+    MergeDir { path: String, into: EntryId, was: Option<String> },
 }
 
 pub struct Recorded {
@@ -31,6 +32,8 @@ pub struct Recorded {
     pub issues: Vec<(EntryId, Issue)>,
     /// Contents the server says it does not have.
     pub missing: Vec<Hash>,
+    /// Changes that wait on the server until somebody says that they are meant.
+    pub held: Vec<EntryId>,
     /// Entries whose `base` changed.
     pub touched: Vec<EntryId>,
 }
@@ -43,7 +46,7 @@ pub fn record<S: State>(
     results: &[OpResult],
     alias: &mut HashMap<EntryId, EntryId>,
 ) -> Result<Recorded> {
-    let mut r = Recorded { fixes: vec![], issues: vec![], missing: vec![], touched: vec![] };
+    let mut r = Recorded { fixes: vec![], issues: vec![], missing: vec![], held: vec![], touched: vec![] };
     let gone: HashSet<&EntryId> = diff.gone.iter().collect();
     for (op, res) in ops.iter().zip(results) {
         let al = |id: &str| alias.get(id).cloned().unwrap_or_else(|| id.into());
@@ -53,6 +56,7 @@ pub fn record<S: State>(
             let path = diff.seen.get(op.entry_id()).map_or("", |s| &s.path);
             match (res.reason.as_deref(), op.data()) {
                 (Some("missing_content"), Some(d)) => r.missing.push(d.content_hash),
+                (Some("held"), _) => r.held.push(op.entry_id().clone()),
                 (Some("invalid_name" | "too_deep"), _) => {
                     let i = Issue::new("name_invalid", path, "The server does not accept this name");
                     r.issues.push((op.entry_id().clone(), i));
@@ -86,7 +90,8 @@ pub fn record<S: State>(
                 match twin.filter(|t| !gone.contains(&t.id)) {
                     None => st.put_base(sent)?,
                     Some(t) if *kind == Kind::Dir && t.kind == Kind::Dir => {
-                        r.fixes.push(Fix::MergeDir { path: seen.path.clone(), into: t.id.clone() });
+                        let was = st.base_path(Some(&t.id))?;
+                        r.fixes.push(Fix::MergeDir { path: seen.path.clone(), into: t.id.clone(), was });
                         // Inside itself it cannot go. Then it stays, and takes in what the new one has.
                         if !inside(st, sent.parent.as_deref(), &t.id)? {
                             st.put_base(Base { parent: sent.parent, name: sent.name, ..t })?;
@@ -165,16 +170,16 @@ pub fn fix<F: Fs, S: State>(
                     let _ = keep(&path, &content);
                 }
             }
-            Fix::MergeDir { path, into } => dirs.push((path, into)),
+            Fix::MergeDir { path, into, was } => dirs.push((path, into, was)),
         }
     }
     // Inner directories first, so that the paths of outer ones stay right.
-    dirs.sort_by_key(|(p, _)| std::cmp::Reverse(p.matches('/').count()));
-    for (from, into) in dirs {
+    dirs.sort_by_key(|(p, ..)| std::cmp::Reverse(p.matches('/').count()));
+    for (from, into, was) in dirs {
         let to = match diff.seen.get(&into) {
             Some(s) => s.path.clone(),
             // `base` already names the new place, so look the old one up by identity.
-            None => match find_dir(fs, st, &into)? {
+            None => match find_dir(fs, st, &into)?.or(was) {
                 Some(p) => p,
                 None => continue,
             },

@@ -91,6 +91,9 @@ Secrets never appear. Values under `data` only gain fields over time.
 | `folder.removed` | No longer synced; files stay | |
 | `folder.missing` | The directory or its disk is not there, so the folder has stopped | `directory` |
 | `folder.found` | It is back | `directory` |
+| `folder.held` | A mass change by one computer waits for an answer | `hold_id`, `kind` |
+| `folder.answered` | Somebody let it through or undid it | `hold_id`, `kind`, `answer`, `files` |
+| `folder.rewound` | Put back to an earlier time, in full or one directory | `at`, `undo_at`, `changed`, `deleted`, `moved`, `added`, `directories`, `added_directories`, `older`, `not_recoverable`, `removed_added` |
 | `access.set` | Role granted or changed | `target_key_id`, `before`, `after` |
 | `access.removed` | | `target_key_id`, `before` |
 | `share.set` | One file or directory was shared, or that was changed | `target_key_id`, `before`, `after` |
@@ -107,7 +110,7 @@ These cover directories too; `data.entry_type` says which. All carry `entry_type
 | `file.renamed` | Same directory | `from` |
 | `file.moved` | Different directory | `from` |
 | `file.deleted` | | `recoverable_until`, null if deleted directly on the server's disk |
-| `file.restored` | From trash, from an old version, or by a newer edit | `cause` (`request`, `version`, `edit`, `child`) |
+| `file.restored` | From trash, from an old version, or by a newer edit | `cause` (`request`, `version`, `edit`, `child`, `rewind`) |
 | `file.conflict` | Two contents competed. Written in addition to the events for the files themselves | `winner`, `loser` (each `key_id`, `device_id`, `mtime`, `content_hash`), `copy_id`, `copy_path` |
 | `file.downloaded` | Through `download_file` or `open_link`, not by sync | `version_id` |
 | `file.purged` | Content permanently removed | `cause` (`retention`, `thinned`, `request`, `space`), `versions`, `bytes` |
@@ -131,10 +134,14 @@ A `delete` or `move` that is superseded is logged under `file.deleted`, `file.mo
 | `server.started` | | `version`, `clean_shutdown` |
 | `server.stopped` | | |
 | `server.snapshot` | Backup snapshot written | `bytes`, `ms` |
+| `server.backup` | Files copied to the backup, or that failed | `target`, `copied`, `files`, `bytes`, `left_out`, `ms` or `detail` |
+| `server.backup_checked` | Part of the backup was read back | `files`, `bytes`, `damaged` or `detail` |
+| `server.restored` | The database, or the files of a folder, came back from the backup | `target`, or for a folder `files`, `earlier`, `missing`, `directory` |
 | `server.scrub` | Verification finished | `files`, `damaged`, `ms` |
 | `server.file_damaged` | The disk damaged a file; it is withheld until a good copy arrives | `content_hash` |
 | `server.file_healed` | | `content_hash` |
 | `server.disk_low` | Once when entered, and daily while it lasts | `free_bytes` |
+| `server.alert` | People were told about problems, or that failed. A way that keeps failing is logged once | `ways` (`email`, `phone`), `titles` |
 | `server.error` | Internal error | `detail` |
 
 ## 4. Who sees what

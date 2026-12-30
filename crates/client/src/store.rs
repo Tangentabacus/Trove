@@ -2,7 +2,7 @@
 
 use crate::Result;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 use trove_core::{
     hash::{Content, Hash},
     id::EntryId,
@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS remote (
   deleted INTEGER NOT NULL, rev INTEGER NOT NULL, lost_at INTEGER
 ) STRICT;
 CREATE INDEX IF NOT EXISTS remote_content ON remote (content);
+CREATE INDEX IF NOT EXISTS remote_parent ON remote (parent);
+-- Directories that this computer leaves out, as far as `pending` knows about them.
+CREATE TABLE IF NOT EXISTS skip (entry_id TEXT PRIMARY KEY) STRICT;
 CREATE TABLE IF NOT EXISTS content (hash BLOB PRIMARY KEY, size INTEGER NOT NULL, blocks BLOB NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS pending (entry_id TEXT PRIMARY KEY) STRICT;
 -- Large files that were read but are not on the server yet, so that a restart does not read them again.
@@ -40,6 +43,18 @@ const FORMAT: i64 = 1;
 
 pub struct Sql {
     c: Connection,
+    skipped: HashSet<EntryId>,
+}
+
+/// A directory of the server, to choose from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Subfolder {
+    pub id: EntryId,
+    pub name: String,
+    /// Whether there are directories in it.
+    pub more: bool,
+    pub files: u64,
+    pub bytes: u64,
 }
 
 const BASE: &str = "entry_id, parent, name, kind, content, size, mtime_ns, change_ns, file_id";
@@ -90,7 +105,11 @@ impl Sql {
         }
         c.execute_batch(SCHEMA)?;
         c.pragma_update(None, "user_version", FORMAT)?;
-        Ok(Sql { c })
+        let skipped = c
+            .prepare("SELECT entry_id FROM skip")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Sql { c, skipped })
     }
     pub fn begin(&self) -> Result<()> {
         Ok(self.c.execute_batch("BEGIN IMMEDIATE")?)
@@ -119,7 +138,7 @@ impl Sql {
     pub fn open_to_read(path: &Path) -> Result<Sql> {
         let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         c.busy_timeout(std::time::Duration::from_secs(10))?;
-        Ok(Sql { c })
+        Ok(Sql { c, skipped: HashSet::new() })
     }
 
     /// Whether the folder was an on-demand folder the last time.
@@ -140,6 +159,44 @@ impl Sql {
         Ok(self.c.query_row("SELECT count(*), ifnull(sum(size),0) FROM base WHERE kind='file'", [], |r| {
             Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
         })?)
+    }
+
+    /// The directories that the server has in a directory, with all that is in them.
+    pub fn subfolders(&self, parent: Option<&str>) -> Result<Vec<Subfolder>> {
+        let mut q = self.c.prepare(
+            "WITH RECURSIVE t (top, id, kind, content) AS (
+               SELECT entry_id, entry_id, kind, NULL FROM remote WHERE parent IS ?1 AND kind='dir' AND NOT deleted
+               UNION SELECT t.top, r.entry_id, r.kind, r.content FROM t JOIN remote r ON r.parent=t.id
+               WHERE t.kind='dir' AND NOT r.deleted)
+             SELECT top, (SELECT name FROM remote WHERE entry_id=top), sum(t.kind='dir')>1, sum(t.kind='file'),
+             ifnull(sum(size),0) FROM t LEFT JOIN content ON hash=t.content GROUP BY top",
+        )?;
+        let row = |r: &Row| {
+            Ok(Subfolder {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                more: r.get(2)?,
+                files: r.get::<_, i64>(3)? as u64,
+                bytes: r.get::<_, i64>(4)? as u64,
+            })
+        };
+        let mut all: Vec<Subfolder> = q.query_map([parent], row)?.collect::<rusqlite::Result<_>>()?;
+        all.sort_by_cached_key(|s| (name::key(&s.name), s.id.clone()));
+        Ok(all)
+    }
+
+    /// The files here that have one of these contents, as far as this computer knows.
+    pub fn having(&self, wanted: &HashSet<Hash>) -> Result<Vec<Base>> {
+        let sql = format!("SELECT {BASE} FROM base WHERE kind='file' ORDER BY entry_id");
+        let mut q = self.c.prepare(&sql)?;
+        let mut rows = q.query([])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            if hash(r, 4)?.is_some_and(|h| wanted.contains(&h)) {
+                out.push(base_row(r)?);
+            }
+        }
+        Ok(out)
     }
 
     /// Files and directories that got a name for conflicts, as far as this computer has them.
@@ -232,6 +289,13 @@ impl State for Sql {
             .query_row([h.as_bytes()], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
         Ok(row.and_then(|(size, b)| unpack(size, &b)))
+    }
+    fn skipped(&self) -> Option<&HashSet<EntryId>> {
+        Some(&self.skipped)
+    }
+    fn remote_children(&self, id: &str) -> Result<Vec<EntryId>> {
+        let mut q = self.c.prepare_cached("SELECT entry_id FROM remote WHERE parent=?1")?;
+        Ok(q.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
     fn put_base(&mut self, b: Base) -> Result<()> {
         self.c
@@ -331,6 +395,14 @@ impl Store for Sql {
         )?;
         Ok(q.query_row([id], |r| r.get(0))?)
     }
+    fn set_skipped(&mut self, ids: HashSet<EntryId>) -> Result<()> {
+        self.c.execute("DELETE FROM skip", [])?;
+        for id in &ids {
+            self.c.prepare_cached("INSERT INTO skip VALUES (?1)")?.execute([id])?;
+        }
+        self.skipped = ids;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -420,6 +492,13 @@ mod tests {
             }
             assert_eq!(sorted(a.base_by_file_id(&[3])?), b.base_by_file_id(&[3])?);
             assert_eq!(a.pending()?, b.pending()?);
+            if roll(50) == 0 {
+                let ids: HashSet<EntryId> = (0..roll(3)).map(|_| format!("e{}", roll(30))).collect();
+                a.set_skipped(ids.clone())?;
+                b.set_skipped(ids)?;
+            }
+            assert_eq!(a.hidden(&id)?, b.hidden(&id)?);
+            assert_eq!(a.name_is_hidden(p, "b")?, b.name_is_hidden(p, "b")?);
         }
         b.tidy()?;
         b.reset()?;

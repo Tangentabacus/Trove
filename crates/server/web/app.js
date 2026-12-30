@@ -2,13 +2,14 @@
 import { api, h, icon, sign, button, session, onSignedOut, toast, words, all } from '/lib.js';
 import { filesView, addFolder } from '/files.js';
 import { health, overview, connect, people, activity, settings } from '/admin.js';
+import { backup } from '/backup.js';
 import { sharedView } from '/share.js';
 import { uploading } from '/upload.js';
 import { setup, signIn } from '/setup.js';
 
 const root = document.getElementById('app');
 let me, folders = [], shares = [], days = 30, requests = 0;
-const live = { head: null, reload: () => start() };
+const live = { head: null, reload: () => start(), check: () => check() };
 
 // What this browser is called in the list of devices.
 function name() {
@@ -74,7 +75,7 @@ function frame() {
     others.length > 0 && h('h3', 'Other people’s folders'), ...list(others),
     shares.length > 0 && to('#/shared', 'people', 'Shared with me'),
     binned().length > 0 && to('#/trash', 'trash', 'Deleted files'),
-    h('h3', 'Trove'), sees('audit.read') && to('#/server', 'heart', 'Overview'), to('#/keys', 'laptop', 'Keys and computers', requests),
+    h('h3', 'Trove'), sees('audit.read') && to('#/server', 'heart', 'Overview'), sees('audit.read') && to('#/backup', 'copies', 'Backup'), to('#/keys', 'laptop', 'Keys and computers', requests),
     to('#/activity', 'list', 'Activity'), to('#/settings', 'gear', 'Settings'),
   ].filter(Boolean));
   const foot = h('div.health', { role: 'status' }), small = h('span.health');
@@ -95,8 +96,8 @@ function tell() {
   if (lost) return chip('attention', 'No connection to the server', button('Try again', () => { check(); listen(); }));
   if (uploading()) return chip('syncing', 'Uploading');
   if (!known) return chip('syncing', 'Checking');
-  const n = known.notes.length;
-  if (n) return chip('attention', n === 1 ? 'Something needs your attention' : `${n} things need your attention`, h('a.small', { href: sees('audit.read') ? '#/server' : '#/keys' }, 'Show'));
+  const n = known.notes.length + known.held.length;
+  if (n) return chip('attention', n === 1 ? 'Something needs your attention' : `${n} things need your attention`, h('a.small', { href: known.held.length ? `#/files/${known.held[0].folder_id}` : sees('audit.read') ? '#/server' : '#/keys' }, 'Show'));
   if (known.syncing) return chip('syncing', `${known.syncing === 1 ? 'A computer is' : `${known.syncing} computers are`} syncing`);
   chip('ok', 'Everything is up to date');
 }
@@ -106,6 +107,7 @@ async function check() {
   try {
     known = await health(me);
     lost = false;
+    live.held?.(known.held);
   } catch (e) {
     if (!e.status) lost = true;
   }
@@ -129,7 +131,7 @@ async function show() {
   const mine = ++turn, fresh = h('main');
   main.replaceWith(fresh);
   main = fresh;
-  live.head = null;
+  live.head = live.held = null;
   scrollTo(0, 0);
   const usable = readable(), open = [...usable, ...shares];
   try {
@@ -144,6 +146,7 @@ async function show() {
       else await filesView(main, open.find(f => f.folder_id === folder), undefined, { trash: true, live });
     } else if (view === 'shared') { sharedView(main, shares);
     } else if (view === 'server') await overview(main, me);
+    else if (view === 'backup') await backup(main, me);
     else if (view === 'connect') await connect(main, me, folder && decodeURIComponent(folder).slice(0, 60));
     else if (view === 'keys' || view === 'computers') await people(main, me, folders);
     else if (view === 'activity') await activity(main, me, folders, params);

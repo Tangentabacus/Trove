@@ -13,7 +13,7 @@ use crate::{
 use bytes::Bytes;
 use serde_json::json;
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
     sync::{
@@ -29,7 +29,7 @@ use trove_core::{
 };
 use trove_engine::{
     Issue,
-    fs::{FileKind, Fs, Meta, STAGING},
+    fs::{FileKind, Fs, Meta, STAGING, split},
 };
 
 const THREADS: usize = 8;
@@ -57,6 +57,8 @@ enum Flow {
 struct Item {
     /// For an upload, where the file is. For a download, where it will be, as far as is known.
     path: String,
+    /// Other directories that have a file with this content, each with one of them.
+    also: BTreeMap<String, String>,
     content: Arc<Content>,
     /// For a download, the file that it will replace.
     old: Option<Arc<Old>>,
@@ -260,11 +262,16 @@ impl Wire {
             let mut all = lock(&self.items);
             if let Some(i) = all.get_mut(&(way, hash)) {
                 // The same content may be somewhere else by now.
-                (i.path, i.old) = (path.into(), old);
+                let from = std::mem::replace(&mut i.path, path.into());
+                if way == Way::Up && split(&from).0 != split(path).0 {
+                    i.also.insert(split(&from).0.into(), from);
+                }
+                i.old = old;
                 return matches!(i.flow, Flow::Done);
             }
             let item = Item {
                 path: path.into(),
+                also: BTreeMap::new(),
                 content: Arc::new(c),
                 old,
                 flow: Flow::Waiting,
@@ -386,12 +393,14 @@ impl Wire {
         self.pool.carried.fetch_add(bytes, Ordering::Relaxed);
     }
     fn done(&self, way: Way, h: &Hash) {
-        let path = {
+        let (path, also) = {
             let mut all = lock(&self.items);
             let Some(i) = all.get_mut(&(way, *h)) else { return };
             i.flow = Flow::Done;
-            i.path.clone()
+            (i.path.clone(), std::mem::take(&mut i.also))
         };
+        // Every file that waited for this content can go now.
+        also.into_values().for_each(|p| self.tell(Msg::Sent(p)));
         self.tell(if way == Way::Up { Msg::Sent(path) } else { Msg::Got(*h) });
     }
     /// The file is not what it was when it was read, so its content is not wanted any more.
@@ -399,7 +408,7 @@ impl Wire {
         let gone = lock(&self.items).remove(&(Way::Up, *h));
         if let Some(i) = gone {
             self.disk.forget(&i.path);
-            self.tell(Msg::Look(i.path));
+            i.also.into_values().chain([i.path]).for_each(|p| self.tell(Msg::Look(p)));
         }
     }
     fn failed(&self, way: Way, h: &Hash, issue: Option<Issue>) {

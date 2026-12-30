@@ -29,6 +29,11 @@ const FILES: &[File] = &[
         data: include_bytes!("../web/upload.js"),
     },
     File {
+        path: "/rewind.js",
+        kind: "text/javascript; charset=utf-8",
+        data: include_bytes!("../web/rewind.js"),
+    },
+    File {
         path: "/hasher.js",
         kind: "text/javascript; charset=utf-8",
         data: include_bytes!("../web/hasher.js"),
@@ -37,6 +42,11 @@ const FILES: &[File] = &[
         path: "/admin.js",
         kind: "text/javascript; charset=utf-8",
         data: include_bytes!("../web/admin.js"),
+    },
+    File {
+        path: "/backup.js",
+        kind: "text/javascript; charset=utf-8",
+        data: include_bytes!("../web/backup.js"),
     },
     File {
         path: "/setup.js",

@@ -135,7 +135,7 @@ fn issue(dir: &Path, db: &Db, names: &[String]) -> Result<()> {
 /// `ring` builds and runs on every machine Trove supports, including 32-bit ones. It has no post-quantum
 /// key exchange, which is why rustls advises against it where there is a choice.
 #[allow(deprecated)]
-fn algorithms() -> CryptoProvider {
+pub fn algorithms() -> CryptoProvider {
     provider::default_provider()
 }
 

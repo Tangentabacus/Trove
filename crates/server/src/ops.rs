@@ -2,14 +2,17 @@
 //! tool manifest, `/mcp` and `/ai-guide` are all made from it.
 
 use crate::{
+    alerts,
     app::App,
     auth::{Caller, Who},
+    away,
+    backup::api as backup,
     db::Tx,
     error::{ApiError, Result},
     event::Actor,
-    events, files, folders, guide,
+    events, files, folders, guard, guide,
     http::{Body, Response},
-    keys, mcp, setup, shares, status, stream, transfer,
+    keys, mcp, rewind, setup, shares, status, stream, transfer,
 };
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -320,6 +323,17 @@ const REQUEST: Param = p("request_id", "The request");
 const DEVICE: Param = p("device_id", "The device");
 const PAGE: Param = q("page", Type::Text, "The value of next from the previous page");
 const LIMIT: Param = q("limit", Type::Whole(1, 1000), "How many to return at most; default 100");
+const KIND: Param =
+    b("kind", Type::OneOf(&["directory", "s3"]), "A disk or share, or cloud storage that speaks S3");
+const PLACE: Param = b("path", Type::Text, "For a directory: one of the choices");
+const ENDPOINT: Param =
+    b("endpoint", Type::Text, "For s3: its address, such as https://s3.us-west-004.backblazeb2.com");
+const REGION: Param = b("region", Type::Text, "For s3: the region, if the storage has them");
+const BUCKET: Param = b("bucket", Type::Text, "For s3: the bucket");
+const PREFIX: Param = b("prefix", Type::Text, "For s3: a directory in the bucket; default none");
+const ACCESS_KEY: Param = b("access_key", Type::Text, "For s3: the key ID");
+const SECRET_KEY: Param =
+    b("secret_key", Type::Text, "For s3: the secret key. Left out, the one from before is used");
 const API: &str = "api.called";
 
 use Danger::{High, Low, Read};
@@ -381,9 +395,55 @@ ops! {
          b("tls_names", Texts, "Extra names and addresses for the certificate"),
          b("trusted_proxies", Texts, "Addresses whose forwarded headers are believed"),
          b("mdns", Flag, "Announce the server on the local network")], W(status::update_config);
+    get_away GET "/api/v1/away", "admin", Read, no, API,
+        "Whether computers can reach the server away from home, through its own Tailscale.",
+        "state (off, starting, sign_in, approve, on or unavailable), on, why_not, address, name, account, expires_at, sign_in_url and trouble.",
+        [], R(away::get_away);
+    update_away PATCH "/api/v1/away", "admin", High, no, "config.updated",
+        "Turn access away from home on or off, or ask for a new sign_in_url. Whoever opens that address takes the server into their Tailscale network.",
+        "The same as get_away.",
+        [b("on", Flag, "Whether the server joins the owner's Tailscale network. Turning it off also signs it out there"),
+         b("sign_in", Flag, "Ask Tailscale for an address to sign in at again")], Raw(away::update_away);
     create_snapshot POST "/api/v1/snapshot", "admin", Low, yes, "server.snapshot",
         "Write a backup snapshot of the database now. One is also written every night.", "bytes and ms.",
         [], Raw(status::create_snapshot);
+    get_alerts GET "/api/v1/alerts", "admin", Read, yes, API,
+        "Where the server sends word of serious problems. The problems themselves are in get_status.",
+        "email and push, each null if it is not used, and failed: the ways that did not work the last time, with the reason.",
+        [], R(alerts::get_alerts);
+    update_alerts PATCH "/api/v1/alerts", "admin", High, no, "config.updated",
+        "Choose where alerts go: by email, to a phone through ntfy, both or neither. Null turns a way off.", "The same as get_alerts, without failed.",
+        [b("email", Json(r#"{"type":"object","required":["to","host"],"properties":{"to":{"type":"string"},"host":{"type":"string"},"port":{"type":"integer"},"user":{"type":"string"},"password":{"type":"string"},"from":{"type":"string"}}}"#),
+           "The recipient, and the mail server that sends it").or_null(),
+         b("push", Json(r#"{"type":"object","required":["url"],"properties":{"url":{"type":"string"}}}"#),
+           "The address of an ntfy topic, such as https://ntfy.sh/a-long-secret-name").or_null()], W(alerts::update_alerts);
+    test_alerts POST "/api/v1/alerts/test", "admin", Low, yes, "server.alert",
+        "Send a test message by every way that is set up.", "For email and phone, whether it was sent, and if not, why.",
+        [], Raw(alerts::test_alerts);
+
+    get_backup GET "/api/v1/backup", "audit.read", Read, yes, API,
+        "The backup of all files to a second place: where, how the last one went, whether it could be read back, and disks that could be used.",
+        "One object with all of it. target is null when no backup is set up.", [], R(backup::get_backup);
+    set_backup PUT "/api/v1/backup", "admin", High, no, "config.updated",
+        "Choose where all files are backed up every night, and start the first backup. Whoever can read that place can read every file.",
+        "The same as get_backup.",
+        [KIND, PLACE, ENDPOINT, REGION, BUCKET, PREFIX, ACCESS_KEY, SECRET_KEY,
+         b("keep_days", Whole(1, 3650), "How long replaced and deleted files stay in the backup; default 90")], Raw(backup::set_backup);
+    remove_backup DELETE "/api/v1/backup", "admin", High, yes, "config.updated",
+        "Stop making backups. What is in the backup stays there.", "Nothing.", [], W(backup::remove_backup);
+    run_backup POST "/api/v1/backup/run", "admin", Low, yes, "server.backup",
+        "Start a backup now, without waiting for the night.", "started.", [], R(backup::run_backup);
+    restore_backup POST "/api/v1/backup/restore", "admin", High, no, "server.restored",
+        "Go back to the last backup: users, computers, folders and settings become what they were then, and folders whose disk is lost get their files back. Files that are there stay. The server restarts.",
+        "restarting.", [], Raw(backup::restore_backup);
+    check_restore POST "/api/v1/setup/backup", "public, with setup code", Read, no, "none",
+        "First run only: look for backups on the disks of the server, or see what is in one.", "found, or server_name, finished_at and folders.",
+        [b("code", Text, "The setup code from the server's log").need(), KIND, PLACE, ENDPOINT, REGION, BUCKET, PREFIX, ACCESS_KEY, SECRET_KEY],
+        Raw(backup::check_restore);
+    run_restore POST "/api/v1/setup/restore", "public, with setup code", High, no, "server.restored",
+        "First run only: bring a whole server back from its backup. The server restarts, and the old keys work again.", "restarting.",
+        [b("code", Text, "The setup code from the server's log").need(), KIND, PLACE, ENDPOINT, REGION, BUCKET, PREFIX, ACCESS_KEY, SECRET_KEY],
+        Raw(backup::run_restore);
 
     // Self, keys and devices
     get_self GET "/api/v1/self", "any", Read, yes, API,
@@ -461,6 +521,24 @@ ops! {
     remove_folder DELETE "/api/v1/folders/{folder_id}", "owner or admin", High, yes, "folder.removed",
         "Stop syncing a folder. All files stay where they are, on the server and on every device.", "The folder.",
         [FOLDER], W(folders::remove_folder);
+    list_holds GET "/api/v1/holds", "any", Read, yes, API,
+        "Mass changes by a computer that look like an accident or an attack and wait for an answer. Your own computers', and those in folders you own; all of them for an admin.",
+        "items, each with kind: damaged (files became unreadable, as ransomware does it), changed or deleted.", [], R(guard::list_holds);
+    answer_hold POST "/api/v1/holds/{hold_id}/answer", "any", High, yes, "folder.answered",
+        "Say what becomes of a held mass change. allow lets it through. undo puts the files back, also on that computer. Whoever used the computer has to say which it is; never guess.",
+        "files, how many it is about.",
+        [p("hold_id", "The held change"), b("answer", OneOf(&["allow", "undo"]), "allow or undo").need()], W(guard::answer_hold);
+    preview_rewind GET "/api/v1/folders/{folder_id}/rewind", "editor", Read, yes, API,
+        "What rewind_folder would do for a given time.",
+        "Numbers of files: changed, deleted and moved since then, which would go back; added since then; older, for which only a version from before that time is left; and not_recoverable.",
+        [FOLDER, q("at", Time, "The time to go back to").need(), q("entry_id", Text, "Only this directory; default is the whole folder")],
+        R(rewind::preview_rewind);
+    rewind_folder POST "/api/v1/folders/{folder_id}/rewind", "editor", High, yes, "folder.rewound",
+        "Put a whole folder, or one directory, back to how it was at a time. What is replaced stays available as an older version.",
+        "The same as preview_rewind, and undo_at, the time to go back to if this was a mistake.",
+        [FOLDER, b("at", Time, "The time to go back to").need(), b("entry_id", Text, "Only this directory; default is the whole folder"),
+         b("remove_added", Flag, "Also move files that were added since then to the trash; default false")],
+        W(rewind::rewind_folder);
     list_access GET "/api/v1/folders/{folder_id}/access", "owner or audit.read", Read, yes, API,
         "Which keys have which role on a folder.", "items.", [FOLDER], R(folders::list_access);
     set_access PUT "/api/v1/folders/{folder_id}/access/{key_id}", "owner or admin", High, yes, "access.set",

@@ -25,6 +25,12 @@ pub const TYPES: &[(&str, &str)] = &[
     ("folder.removed", "A folder is no longer synced; its files stay"),
     ("folder.missing", "A folder's directory or disk is not there, so it has stopped"),
     ("folder.found", "A missing folder is back"),
+    (
+        "folder.held",
+        "A computer changed or deleted very many files at once, so that part waits for an answer",
+    ),
+    ("folder.answered", "Somebody said what is to become of the held changes"),
+    ("folder.rewound", "A folder or directory was put back to how it was at an earlier time"),
     ("access.set", "A role was granted or changed"),
     ("access.removed", "A role was taken away"),
     ("share.set", "A file or directory was shared with a key, or that was changed"),
@@ -46,10 +52,14 @@ pub const TYPES: &[(&str, &str)] = &[
     ("server.started", "The server started"),
     ("server.stopped", "The server stopped"),
     ("server.snapshot", "A backup snapshot of the database was written"),
+    ("server.backup", "The files were copied to the backup, or that failed"),
+    ("server.backup_checked", "Part of the backup was read back, to see that it can be restored"),
+    ("server.restored", "The database, or the files of a folder, were brought back from the backup"),
     ("server.scrub", "Verification of the library finished"),
     ("server.file_damaged", "The disk damaged a file; it is withheld until a good copy arrives"),
     ("server.file_healed", "A damaged file was replaced by a good copy"),
     ("server.disk_low", "Free space is below the limit, so uploads are refused"),
+    ("server.alert", "People were told about problems by email or phone, or that failed"),
     ("server.error", "Internal error"),
 ];
 

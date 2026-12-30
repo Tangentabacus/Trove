@@ -4,6 +4,7 @@ use crate::{
     db::Tx,
     error::{ApiError, Code, Result},
     event::Event,
+    guard::{Guard, Verdict},
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
@@ -187,6 +188,8 @@ pub struct Commit<'t, 'c> {
     pub counts: HashMap<Status, u64>,
     /// Entries that a new item of this batch was merged into. A deletion does not mean them any more.
     pub joined: HashSet<EntryId>,
+    /// Set for what a device sends.
+    pub guard: Option<Guard>,
 }
 
 fn done(status: Status, id: impl Into<String>) -> OpResult {
@@ -226,6 +229,7 @@ impl<'t, 'c> Commit<'t, 'c> {
             retention_ms: days.unwrap_or(30) * 86_400_000,
             counts: HashMap::new(),
             joined: HashSet::new(),
+            guard: None,
         })
     }
 
@@ -311,7 +315,7 @@ impl<'t, 'c> Commit<'t, 'c> {
                 if e.kind == Kind::Dir {
                     return reject(self, kind, "unknown_entry");
                 }
-                self.modify(e, base_content, data)
+                self.guarded(op, e, |s, e| s.modify(e, base_content, data))
             }
             Op::Move { parent_id, name, .. } => {
                 let e = known.expect("looked up");
@@ -332,7 +336,36 @@ impl<'t, 'c> Commit<'t, 'c> {
             }
             Op::Delete { base_content, .. } => {
                 let e = known.expect("looked up");
-                self.delete(e, base_content.as_ref())
+                self.guarded(op, e, |s, e| s.delete(e, base_content.as_ref()))
+            }
+        }
+    }
+
+    /// Replaces or deletes a file, unless that is part of a mass change that waits for an answer.
+    fn guarded(
+        &mut self,
+        op: &Op,
+        e: Entry,
+        f: impl FnOnce(&mut Self, Entry) -> Result<OpResult>,
+    ) -> Result<OpResult> {
+        let verdict = match &mut self.guard {
+            Some(g) => g.judge(self.tx, op, &e)?,
+            None => Verdict::Go,
+        };
+        match verdict {
+            Verdict::Go => f(self, e),
+            Verdict::Hold => Ok(refused(Status::Rejected, &e.id, "held")),
+            Verdict::Undo => {
+                let old = e.clone();
+                let r = f(self, e)?;
+                let hash = old.content.expect("files have content");
+                if let (Some(now), Some((size, blocks))) =
+                    (entry(self.tx.c, &old.id)?, content(self.tx.c, &hash)?)
+                {
+                    let d = Data { size, mtime: old.mtime, content_hash: hash, blocks };
+                    self.put_back(now, old.parent, &old.name, Some(&d))?;
+                }
+                Ok(r)
             }
         }
     }
@@ -393,7 +426,7 @@ impl<'t, 'c> Commit<'t, 'c> {
         if taken(n)? { name::free_conflict(n, is_dir, taken) } else { Ok(n.into()) }
     }
 
-    fn inside(&self, id: &str, parent: Option<&str>) -> Result<bool> {
+    pub fn inside(&self, id: &str, parent: Option<&str>) -> Result<bool> {
         let mut next = parent.map(String::from);
         while let Some(p) = next {
             if p == id {
@@ -557,6 +590,31 @@ impl<'t, 'c> Commit<'t, 'c> {
             self.put(with(e, d), ChangeKind::Restore, json!({"cause": "version"}))?;
         }
         Ok(())
+    }
+
+    /// Puts an entry where it was, with the content that it had. Without `d` the content stays.
+    pub fn put_back(
+        &mut self,
+        e: Entry,
+        parent: Option<EntryId>,
+        name: &str,
+        d: Option<&Data>,
+    ) -> Result<()> {
+        let live = e.deleted_at.is_none();
+        let same = d.is_none_or(|d| e.content == Some(d.content_hash));
+        if live && same {
+            return self.move_to(e, parent, name).map(|_| ());
+        }
+        if live {
+            self.keep_version(&e)?;
+        }
+        let name = self.free(parent.as_deref(), name, e.kind.is_dir(), Some(&e.id))?;
+        let e = d.map_or(e.clone(), |d| with(e, d));
+        self.put(
+            Entry { parent, name, deleted_at: None, ..e },
+            ChangeKind::Restore,
+            json!({"cause": "rewind"}),
+        )
     }
 
     /// The content of a live file changes in place.

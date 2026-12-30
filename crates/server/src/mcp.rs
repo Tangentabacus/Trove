@@ -98,6 +98,7 @@ fn run(outer: Call, op: &'static ops::Operation, args: Map<String, Value>) -> Va
                 let (bytes, ms) = crate::status::snapshot(&call.app, call.actor)?;
                 text(&json!({"bytes": bytes, "ms": ms}))
             }
+            ("test_alerts", _) => text(&crate::alerts::test(&call)),
             (_, Run::Raw(_)) => {
                 Err(ApiError::new(Code::Internal, format!("{} cannot be used as a tool", op.name)))
             }

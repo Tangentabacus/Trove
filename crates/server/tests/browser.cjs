@@ -7,17 +7,21 @@ const W = require('path').join(require('os').tmpdir(), 'trove-browser-test');
 const D = W + '/data';
 const shot = async (p, n) => p.screenshot({ path: `${W}/${n}.png` });
 const WINDOWS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+// Stands in for Tailscale's service (docs/away.md §7).
+const TAILSCALE = 'http://127.0.0.1:8498';
 let failed = 0;
 (async () => {
   fs.rmSync(W, { recursive: true, force: true });
   fs.mkdirSync(D + '/files/Existing/Sub', { recursive: true });
   fs.writeFileSync(D + '/files/Existing/a.txt', 'hello');
   fs.writeFileSync(D + '/files/Existing/Sub/b.md', '# b');
+  fs.mkdirSync(W + '/second');
   const srv = spawn(process.argv[2] ?? 'target/debug/trove-server', [], {
-    env: { ...process.env, TROVE_DATA: D, TROVE_LISTEN: '127.0.0.1:8499', TROVE_SETUP_CODE: 'test-code-1234' },
+    env: { ...process.env, TROVE_DATA: D, TROVE_LISTEN: '127.0.0.1:8499', TROVE_SETUP_CODE: 'test-code-1234', TROVE_AWAY_CONTROL: TAILSCALE, TROVE_BACKUP: W + '/second' },
     stdio: ['ignore', fs.openSync(`${W}/log`, 'w'), fs.openSync(`${W}/log2`, 'w')],
   });
-  let b;
+  const testnet = process.env.TROVE_AWAY_TESTNET && spawn(process.env.TROVE_AWAY_TESTNET, ['127.0.0.1:8498'], { stdio: 'ignore' });
+  let b, next2;
   try {
     await new Promise(r => setTimeout(r, 2500));
     b = await chromium.launch({ args: ['--no-proxy-server'] });
@@ -443,6 +447,99 @@ let failed = 0;
       await p.waitForTimeout(300);
       await p.screenshot({ path: `${W}/keys.png`, fullPage: true });
     });
+    await step('a mass change', async () => {
+      for (const [d, make] of [['Letters', i => `This is letter number ${i}.`], ['Noise', () => require('crypto').randomBytes(3000)]]) {
+        fs.mkdirSync(`${W}/src/${d}`);
+        for (let i = 0; i < 60; i++) fs.writeFileSync(`${W}/src/${d}/${String(i).padStart(2, 0)}.txt`, make(i));
+      }
+      await p.click('.side a:has(span:text-is("Family"))');
+      for (const d of ['Letters', 'Noise']) {
+        await up(`${W}/src/${d}`, 'A whole folder');
+        await p.waitForSelector(`.item:has-text("${d}")`);
+      }
+      const folder = (await call(laptop.token, 'GET', 'folders')).items.find(f => f.name === 'Family').folder_id;
+      const inside = async d => {
+        const top = (await call(laptop.token, 'GET', `folders/${folder}/entries`)).items.find(e => e.name === d);
+        for (;;) {
+          const { items } = await call(laptop.token, 'GET', `folders/${folder}/entries?parent_id=${top.entry_id}&limit=100`);
+          if (items.length === 60) return items.sort((a, b) => a.name.localeCompare(b.name));
+        }
+      };
+      const good = await inside('Letters'), noise = await inside('Noise');
+      await p.waitForTimeout(1100);
+      const before = await p.evaluate(() => { const t = new Date(); return new Date(t - t.getTimezoneOffset() * 6e4).toISOString().slice(0, 19); });
+      await p.waitForTimeout(1100);
+      // What ransomware on the laptop would do.
+      const hashes = await p.evaluate(all => new Promise((done, fail) => {
+        const w = new Worker('/hasher.js'), out = [];
+        w.onmessage = ({ data: { id, hash, error } }) => { if (error) fail(error); out[id] = hash; if (out.filter(Boolean).length === all.length) done(out); };
+        all.forEach((b, id) => w.postMessage({ id, bytes: new Uint8Array(b).buffer }));
+      }), noise.map(e => [...fs.readFileSync(`${W}/src/Noise/${e.name}`)]));
+      const same = c => ({ content_hash: c.content_hash, size: c.size, blocks: [hashes[noise.indexOf(c)]] });
+      const locked = (batch, from, to) => call(laptop.token, 'POST', `folders/${folder}/ops`, { batch, ops: good.slice(from, to).map((e, i) =>
+        ({ op: 'modify', entry_id: e.entry_id, base_content: e.content_hash, mtime: new Date().toISOString(), ...same(noise[from + i]) })) });
+      const some = await call(laptop.token, 'POST', `folders/${folder}/uploads`, { contents: noise.map(same) });
+      if (some.status !== 200) throw Error(JSON.stringify(some));
+      const r1 = await locked(1, 0, 30), r2 = await locked(2, 30, 60);
+      const n = [...r1.results, ...r2.results].filter(r => r.reason === 'held').length;
+      if (!n) throw Error(JSON.stringify(r2).slice(0, 500));
+      await p.click('.side a:has(span:text-is("Overview"))');
+      await p.waitForSelector('main .note.bad:has-text("60 files in Family became unreadable at once on sam-laptop.")');
+      await p.waitForTimeout(300);
+      await shot(p, 'held');
+      await p.click('.side a:has(span:text-is("Family"))');
+      await p.locator('main .note.bad details summary').click();
+      await p.waitForSelector('main .note.bad pre:has-text("Letters/")');
+      await shot(p, 'held-folder');
+      await p.click('main .note.bad button:text-is("Put the files back")');
+      await p.waitForSelector('main .note.bad', { state: 'detached' });
+      const letters = () => fs.readdirSync(D + '/files/Family/Letters').sort().map(f => fs.readFileSync(`${D}/files/Family/Letters/${f}`, 'latin1'));
+      const wait = async (what, f) => {
+        for (let i = 0; i < 50; i++) { if (f()) return; await p.waitForTimeout(100); }
+        throw Error(what);
+      };
+      const whole = () => letters().length === 60 && letters().every((t, i) => t === `This is letter number ${i}.`);
+      await wait('the files are not back', whole);
+      // Another day: some files are gone, one was added, and the directory goes back to before.
+      await act('Letters', 'Open').catch(() => p.dblclick('.item:has-text("Letters")'));
+      await p.waitForSelector('.item:has-text("07.txt")');
+      for (const f of ['07.txt', '08.txt', '09.txt']) await p.check(`.item:has-text("${f}") input[type=checkbox]`);
+      await p.click('main button:text-is("Delete")');
+      await p.click('dialog button:text-is("Delete")');
+      await p.waitForSelector('.item:has-text("08.txt")', { state: 'detached' });
+      fs.writeFileSync(`${W}/src/extra.txt`, 'extra');
+      await up(`${W}/src/extra.txt`);
+      await p.waitForSelector('.item:has-text("extra.txt")');
+      await p.click('main button:text-is("Restore to a date")');
+      await p.waitForSelector('dialog');
+      await p.waitForTimeout(400);
+      await shot(p, 'rewind-early');
+      await p.evaluate(v => { const e = document.querySelector('dialog input[type=datetime-local]'); e.value = v; e.dispatchEvent(new Event('change')); }, before);
+      await p.waitForSelector('dialog li:has-text("3 files deleted since then")');
+      await p.check('dialog label:has-text("Also move 1 file added since then") input');
+      await shot(p, 'rewind');
+      await p.click('dialog button:text-is("Restore")');
+      await p.waitForSelector('.item:has-text("08.txt")');
+      await p.waitForSelector('.item:has-text("extra.txt")', { state: 'detached' });
+      await wait('the directory is not as it was', whole);
+      await shot(p, 'rewound');
+      await p.click('.toast button:text-is("Undo")');
+      await p.waitForSelector('.item:has-text("extra.txt")');
+      await wait('that was not undone', () => letters().length === 58);
+      // When only an empty directory is new, it can go too.
+      await p.waitForTimeout(1100);
+      const now = await p.evaluate(() => { const t = new Date(); return new Date(t - t.getTimezoneOffset() * 6e4).toISOString().slice(0, 19); });
+      await p.waitForTimeout(1100);
+      await call(laptop.token, 'POST', `folders/${folder}/entries`, { path: '/Letters/Empty' });
+      await p.waitForSelector('.item:has-text("Empty")');
+      await p.click('main button:text-is("Restore to a date")');
+      await p.evaluate(v => { const e = document.querySelector('dialog input[type=datetime-local]'); e.value = v; e.dispatchEvent(new Event('change')); }, now);
+      await p.check('dialog label:has-text("Also move 1 folder added since then") input');
+      await p.click('dialog button:text-is("Restore")');
+      await p.waitForSelector('.item:has-text("Empty")', { state: 'detached' });
+      await p.click('.side a:has(span:text-is("Keys and computers"))');
+      await p.waitForTimeout(300);
+    });
     await step('a computer with a problem', async () => {
       const folder = (await call(laptop.token, 'GET', 'self')).access[0].folder_id;
       await call(laptop.token, 'PUT', `folders/${folder}/status`, { cursor: '0', state: 'ok', pending: { count: 0, bytes: 0 }, issues: [{ issue: 'file_busy', path: '/plan.txt', detail: 'Another program is using it' }, { issue: 'conflict', path: '/a (conflict copy).txt', detail: 'There are two versions of a.txt' }] });
@@ -680,6 +777,90 @@ let failed = 0;
       if (o > 1200) throw Error('too wide');
       await c5.close();
     });
+    await step('alerts', async () => {
+      const got = [];
+      const ntfy = require('http').createServer((q, r) => { let b = ''; q.on('data', d => { b += d; }); q.on('end', () => { got.push(JSON.parse(b)); r.end('{}'); }); });
+      await new Promise(r => ntfy.listen(8497, '127.0.0.1', r));
+      await p.click('.side a:has(span:text-is("Settings"))');
+      const row = t => p.locator('.card:has(h2:text-is("Alerts")) .row.between', { has: p.locator(`b:text-is("${t}")`) });
+      if (/null|undefined/.test(await p.locator('main').innerText())) throw Error('something is missing');
+      await row('Phone').getByRole('button', { name: 'Set up' }).click();
+      const topic = await p.textContent('dialog b.mono');
+      if (!/^trove-[a-z2-90]{14}$/.test(topic)) throw Error(topic);
+      await shot(p, 'alerts-phone');
+      await p.click('dialog summary');
+      await p.fill('dialog [name=url]', `http://127.0.0.1:8497/${topic}`);
+      await p.click('dialog button[type=submit]');
+      await p.waitForSelector('.toast:has-text("It should reach your phone")');
+      if (got[0]?.topic !== topic) throw Error(JSON.stringify(got));
+      await row('Email').getByRole('button', { name: 'Set up' }).click();
+      await p.fill('dialog [name=user]', 'sam@gmail.com');
+      await p.fill('dialog [name=password]', 'abcd efgh');
+      await p.waitForSelector('dialog a[href*=apppasswords]');
+      if (await p.inputValue('dialog [name=host]') !== 'smtp.gmail.com') throw Error('no server');
+      await shot(p, 'alerts-email');
+      await p.fill('dialog [name=user]', 'sam@mail.invalid');
+      await p.press('dialog [name=user]', 'Tab');
+      await p.fill('dialog [name=host]', 'mail.invalid');
+      await p.click('dialog button[type=submit]');
+      await p.waitForSelector('.toast.bad:has-text("The email was not sent")', { timeout: 25000 });
+      await row('Email').locator('.bad').waitFor();
+      await p.locator('.card:has(h2:text-is("Alerts"))').scrollIntoViewIfNeeded();
+      await shot(p, 'alerts');
+      for (const t of ['Email', 'Phone']) {
+        await row(t).getByRole('button', { name: 'Turn off' }).click();
+        await row(t).getByRole('button', { name: 'Set up' }).waitFor();
+      }
+      ntfy.close();
+    });
+    await step('backup', async () => {
+      await p.click('.side a:has(span:text-is("Overview"))');
+      await p.click('main a:has-text("Set up a backup")');
+      await p.click('main button:has-text("Use a disk or share")');
+      await p.check(`dialog input[value="${W}/second"]`);
+      await p.waitForSelector('dialog :text("This is the disk that your files are on")');
+      await shot(p, 'backup-disk');
+      await p.click('dialog button[type=submit]');
+      await p.waitForSelector('h2:text-is("Backed up")', { timeout: 40000 });
+      await p.waitForSelector('td:has-text("read back unchanged")', { timeout: 20000 });
+      if (/null|undefined/.test(await p.locator('main').innerText())) throw Error('something is missing');
+      await p.screenshot({ path: `${W}/backup.png`, fullPage: true });
+      if (fs.readFileSync(W + '/second/trove-backup/Files/Existing/a.txt', 'utf8') !== fs.readFileSync(D + '/files/Existing/a.txt', 'utf8')) throw Error('not the same');
+      await p.click('main button:text-is("Change")');
+      await p.fill('dialog [name=keep_days]', '30');
+      await p.click('dialog button[type=submit]');
+      await p.waitForSelector('td:text-is("30 days")');
+      await p.waitForFunction(() => !document.querySelector('main progress') && !document.querySelector('main button.main').disabled, null, { timeout: 40000 });
+    });
+    await step('backup to the cloud', async () => {
+      await p.click('main button:text-is("Turn off")');
+      await p.click('dialog button:text-is("Turn off")');
+      await p.click('main button:has-text("Use cloud storage")');
+      await p.fill('dialog [name=endpoint]', 'http://127.0.0.1:9');
+      await p.fill('dialog [name=bucket]', 'files');
+      await p.fill('dialog [name=access_key]', 'key');
+      await p.fill('dialog [name=secret_key]', 'secret');
+      await shot(p, 'backup-cloud');
+      await p.click('dialog button[type=submit]');
+      await p.waitForSelector('dialog .bad:has-text("cannot be reached")', { timeout: 30000 });
+      await p.keyboard.press('Escape');
+    });
+    await step('away from home', async () => {
+      if (!testnet) return console.log('   left out: TROVE_AWAY_TESTNET is not set');
+      await p.click('.side a:has(span:text-is("Settings"))');
+      await shot(p, 'away-off');
+      await p.click('#away button:text-is("Turn on")');
+      const url = await p.getAttribute('#away a:text-is("Sign in to Tailscale")', 'href', { timeout: 20000 });
+      await shot(p, 'away-sign-in');
+      const r = await fetch(`${TAILSCALE}/confirm?url=${encodeURIComponent(url)}`);
+      if (!r.ok) throw Error('nobody asked for ' + url);
+      await p.waitForSelector('#away :text("can be reached from anywhere")', { timeout: 30000 });
+      await p.locator('#away').scrollIntoViewIfNeeded();
+      await shot(p, 'away-on');
+      await p.click('#away button:text-is("Turn off")');
+      await p.click('dialog button:text-is("Turn off")');
+      await p.waitForSelector('#away button:text-is("Turn on")', { timeout: 20000 });
+    });
     await step('sign out', async () => {
       await p.click('.side a:has(span:text-is("Settings"))');
       await p.click('button:has-text("Sign out")');
@@ -687,12 +868,52 @@ let failed = 0;
       const r = await call(laptop.token, 'GET', 'self');
       if (r.status !== 200) throw Error('signing out cut off a computer');
     });
+    await step('bring a server back', async () => {
+      // The old server is gone, with its disk.
+      srv.kill('SIGTERM');
+      await new Promise(r => srv.on('exit', r));
+      fs.renameSync(D, W + '/gone');
+      const D2 = W + '/data2', c6 = await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1000, height: 800 } });
+      fs.mkdirSync(D2);
+      next2 = spawn(process.argv[2] ?? 'target/debug/trove-server', [], {
+        env: { ...process.env, TROVE_DATA: D2, TROVE_LISTEN: '127.0.0.1:8497', TROVE_SETUP_CODE: 'test-code-1234', TROVE_BACKUP: W + '/second' }, stdio: ['ignore', fs.openSync(`${W}/log3`, 'w'), fs.openSync(`${W}/log4`, 'w')],
+      });
+      await new Promise(r => setTimeout(r, 2500));
+      const q = await c6.newPage();
+      q.setDefaultTimeout(8000);
+      q.on('pageerror', e => console.log('BACK', e.message));
+      await q.goto('https://localhost:8497/');
+      await shot(q, 'back-first');
+      await q.fill('[name=code]', 'nope');
+      await q.click('button:has-text("Bring a server back")');
+      await q.waitForSelector('.bad:not([hidden])');
+      await q.fill('[name=code]', 'test-code-1234');
+      await q.click('button:has-text("Bring a server back")');
+      await q.waitForSelector('h1:text-is("Where is the backup?")');
+      await shot(q, 'back-where');
+      await q.click('button[type=submit]');
+      await q.waitForSelector('h1:has-text("Bring back")');
+      await q.waitForSelector('td:text-is("Family")');
+      await shot(q, 'back-what');
+      await q.click('button[type=submit]');
+      await q.waitForSelector('[name=key]', { timeout: 30000 });
+      await q.fill('[name=key]', secret);
+      await q.click('button[type=submit]');
+      await q.waitForSelector('h2:text-is("Backed up")', { timeout: 40000 });
+      await shot(q, 'back-done');
+      await q.click('.side a:has(span:text-is("Existing"))');
+      await q.waitForSelector('.item:has-text("a.txt")');
+      if (fs.readFileSync(D2 + '/files/Existing/a.txt', 'utf8') !== fs.readFileSync(W + '/gone/files/Existing/a.txt', 'utf8')) throw Error('not the same');
+      await c6.close();
+    });
   } catch (e) {
     failed++;
     console.log('STOP', e.message);
   } finally {
     await b?.close();
     srv.kill('SIGTERM');
+    next2?.kill('SIGTERM');
+    testnet?.kill?.();
     process.exitCode = failed ? 1 : 0;
   }
 })();

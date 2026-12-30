@@ -248,8 +248,9 @@ pub fn list_shares(call: &Call, c: &Connection) -> Result<Value> {
     Ok(json!({"items": items, "next": null}))
 }
 
-type Before = Option<(String, bool)>;
-fn before(c: &Connection, folder: &str, entry: &str, key: &str) -> Result<Before> {
+pub type Before = Option<(String, bool)>;
+/// The role in a share and whether it allows downloads, before a change.
+pub fn before(c: &Connection, folder: &str, entry: &str, key: &str) -> Result<Before> {
     Ok(c.query_row(
         "SELECT role, download FROM share WHERE folder_id=?1 AND entry_id=?2 AND key_id=?3",
         [folder, entry, key],

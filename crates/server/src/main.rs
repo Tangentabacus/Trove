@@ -15,7 +15,8 @@ Trove keeps folders of ordinary files in step between computers.
   trove-server healthcheck            exit with 0 if the running server is well
   trove-server version
 
-Environment: TROVE_DATA, TROVE_LISTEN, TROVE_SETUP_CODE, TROVE_PLAIN_HTTP.
+Environment: TROVE_DATA, TROVE_LISTEN, TROVE_SETUP_CODE, TROVE_PLAIN_HTTP,
+TROVE_BACKUP.
 Everything else is set in the browser.
 ";
 

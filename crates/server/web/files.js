@@ -2,6 +2,7 @@
 import { api, all, h, add, icon, button, toast, attempt, dialog, confirm, form, field, menu, query, words, size, count, moment, ago, date, save } from '/lib.js';
 import { upload, gather, chosen } from '/upload.js';
 import { share, folderRights } from '/share.js';
+import { rewind, holds, question } from '/rewind.js';
 
 const PICTURES = /\.(jpe?g|png|gif|webp|avif|bmp|heic)$/i, FILMS = /\.(mp4|m4v|mov|webm|mkv|ogv)$/i, SOUNDS = /\.(mp3|m4a|aac|ogg|opus|oga|flac|wav)$/i;
 const TEXTS = /\.(txt|md|log|csv|tsv|json|xml|ya?ml|toml|ini|conf|cfg|sh|bat|ps1|py|rs|jsx?|tsx?|css|html?|c|h|cpp|java|go|rb|php|sql|srt|vtt|nfo|svg)$/i;
@@ -229,6 +230,7 @@ export async function filesView(main, folder, id, { trash = false, live }) {
     hands && ['Share', () => share(folder, e, load)],
     may && ['Rename', () => act.rename(e)],
     may && !single && ['Move', () => act.move([e])],
+    may && !folder.share && e.type === 'dir' && ['Restore to a date', () => rewind(folder, e, load)],
     e.type === 'file' && ['Versions', () => versions(e, load, may, save)],
     !folder.share && ['What happened', () => history(e)],
     may && (!single || all) && ['Delete', () => act.remove([e]), 'bad'],
@@ -400,8 +402,10 @@ export async function filesView(main, folder, id, { trash = false, live }) {
   addEventListener('keydown', keys);
   const head = h('div.head', bar,
     !trash && hands && !single && (here || !folder.share || folder.entry_id) && button([icon('people'), 'Share'], () => here ? share(folder, here, load) : folder.share ? share(folder, folder, load) : details(folder, live.reload), 'plain'),
+    !trash && !folder.share && may && button('Restore to a date', () => rewind(folder, here, load), 'plain'),
     !trash && !folder.share && button('Folder details', () => details(folder, live.reload), 'plain'));
   const search = h('input', { type: 'search', placeholder: 'Search names', 'aria-label': 'Search names', oninput: () => { clearTimeout(timer); timer = setTimeout(() => { find = search.value.trim(); items = []; load(); }, 250); } });
+  const held = h('div', { role: 'status' });
   const reading = h('div.note', { hidden: true }, h('p', 'Trove is still reading this folder. Files appear as they are read.'));
   add(main, h('div.head', crumbs, h('div.search', icon('search'), search)),
     folder.missing && h('div.note.bad', h('p', `The disk of this folder is not there at the moment (${folder.directory}). Nothing is lost: it goes on by itself when the disk is back.`)),
@@ -409,7 +413,9 @@ export async function filesView(main, folder, id, { trash = false, live }) {
     folder.share && !trash && h('p.small.soft', `${folder.shared_by} shared this with you.${save ? '' : ' Downloading is turned off.'}`),
     !folder.role && h('div.note.row.between', h('p', 'You can look here because you run this server. The activity log shows what you open.'),
       button('Let me change files', () => attempt(() => api('PUT', `${base}/access/${folder.me}`, { role: 'editor' }), 'You can change files here now.').then(ok => ok && live.reload()))),
-    head, box);
+    held, head, box);
+  live.held = some => held.replaceChildren(...some.filter(q => q.folder_id === folder.folder_id).map(q => question(q, () => { load(); live.check(); })));
+  if (!folder.share) holds().then(some => { live.held?.(some); if (some.length) live.check(); });
   live.head = f => { if (f === folder.folder_id && !busy) { clearTimeout(timer); timer = setTimeout(load, 300); } };
   await load();
   while (main.isConnected && !folder.share) {
