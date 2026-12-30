@@ -1,7 +1,9 @@
 //! The Trove server. See docs/README.md.
 
+pub mod alerts;
 pub mod app;
 pub mod auth;
+pub mod away;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -21,6 +23,7 @@ pub mod mcp;
 pub mod mdns;
 pub mod net;
 pub mod ops;
+pub mod problems;
 pub mod server;
 pub mod setup;
 pub mod shares;

@@ -39,6 +39,8 @@ pub struct Effects {
     /// Folders added, removed or renamed.
     pub folders: bool,
     pub config: bool,
+    /// Where alerts go.
+    pub alerts: bool,
 }
 
 /// A write transaction and who is behind it.

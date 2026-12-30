@@ -62,7 +62,7 @@ Everything here is within one folder. What exists in other folders is never reve
 
 An empty list means the content is ready to use in a batch. The server fills in blocks it already has in the folder. The device sends the rest with `upload_blocks`, in any order and in parallel. After an interruption of any length up to 7 days, calling `begin_uploads` again returns what is left. That is the whole resume mechanism, on every client including the browser.
 
-**Download.** `get_content` returns a file's bytes and accepts `Range`. `fetch_contents` returns many small files in one response. The device writes to `.trove/staging/<content_hash>.part`, verifies each block, records it as done, and after an interruption asks only for the rest. Blocks it already has, in any file it has synced, should be copied locally.
+**Download.** `get_content` returns a file's bytes and accepts `Range`. `fetch_contents` returns many small files in one response. The device writes the file from start to end into `.trove/staging/`, verifies each block, and after an interruption checks what is there and goes on behind it. Blocks that the previous version of the file has are copied from there, wherever in it they are, and only the others are requested, with one `Range` for each run of them. The old file may change or go meanwhile, so what is copied is verified too, and downloaded if it is not right. A change that shifts everything behind it, such as a byte inserted at the start, leaves no block as it was.
 
 **Framing.** `upload_blocks` requests and `fetch_contents` responses are a sequence of frames, with nothing before, between or after:
 

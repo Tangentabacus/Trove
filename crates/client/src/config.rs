@@ -20,6 +20,10 @@ pub struct Config {
     /// Files whose problem the user does not want to hear about, as [`crate::health::ignored`] names them.
     pub ignored: BTreeSet<String>,
     pub settings: Settings,
+    /// Whether this computer has joined the server's private network, to reach it from anywhere.
+    pub away: bool,
+    /// The user has seen that this is possible, and does not want to hear it again.
+    pub away_seen: bool,
 }
 
 /// What the user can switch on the settings page (docs/client.md §12). Everything is on until somebody
@@ -46,6 +50,9 @@ pub struct Server {
     pub name: String,
     /// Every address that worked, the latest first.
     pub addresses: Vec<String>,
+    /// The address in the owner's private network, for when none of the others can be reached.
+    #[serde(default)]
+    pub away: Option<String>,
     pub trust: Trust,
     pub device_id: String,
     pub token: String,
@@ -65,6 +72,20 @@ pub struct Folder {
     /// Directories in it that this computer leaves out, by the ID that the server has for them.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub skip: BTreeSet<String>,
+    /// Only in the engine that works for everybody on a computer (docs/client.md §3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub everyone: Option<Everyone>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Everyone {
+    /// The very directory that an administrator chose, as [`trove_engine::realfs::identity`] tells it. Another
+    /// one in its place may be a trap.
+    pub place: (u64, u64),
+    /// Whether the people here may change files, or only look at them.
+    pub change: bool,
+    /// Whether everything in the folder has the permissions for that.
+    pub done: bool,
 }
 fn yes() -> bool {
     true

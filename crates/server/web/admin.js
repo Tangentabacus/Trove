@@ -21,7 +21,7 @@ export async function health(me) {
       const c = conflicts.get(f.name);
       if (!c) conflicts.set(f.name, new Map(two(f)));
       else if (here) for (const [path, i] of two(f)) c.set(path, i);
-      if (f.state === 'stopped') notes.push(['warn', [`${d.name} has stopped syncing ${f.name}. ${f.reason || ''} Open Trove on that computer to settle it.`]]);
+      if (f.state === 'stopped') s || notes.push(['warn', [`${d.name} has stopped syncing ${f.name}. ${f.reason || ''} Open Trove on that computer to settle it.`]]);
       else if (n) notes.push(['warn', [`${count(n, 'item')} in ${f.name} cannot sync on ${d.name}. Open Trove on that computer to settle ${n === 1 ? 'it' : 'them'}. `, h('details', h('summary.small', 'Show'), issues.map(i => h('p.small', h('span.mono', i.path ?? ''), ' ', i.detail ?? i.issue)))]]);
     }
   }
@@ -32,23 +32,17 @@ export async function health(me) {
 }
 const two = f => (f.issues ?? []).filter(i => i.issue === 'conflict').map(i => [i.path, i]);
 
-function problems(s) {
-  const notes = [];
-  for (const d of s.silent_devices) notes.push(['warn', `${d.name} (${d.key_label}) has not connected since ${moment(d.last_seen_at)}. Its files are not being protected.`]);
-  for (const f of s.missing_folders) notes.push(['bad', `The disk of ${f.name} is not there (${f.directory}). Syncing of that folder goes on by itself when it is back.`]);
-  for (const d of s.disks.filter(d => d.low)) notes.push(['bad', `${d.path} is nearly full: ${size(d.free_bytes)} left. New files are refused until there is more than ${size(d.min_free_bytes)}.`]);
-  if (s.damaged_files) notes.push(['bad', `${count(s.damaged_files, 'file')} on the server’s disk ${s.damaged_files === 1 ? 'is' : 'are'} damaged. They are repaired as soon as a computer with a good copy connects. Check the disk.`]);
-  return notes;
-}
+const problems = s => s.problems.map(p => [p.serious ? 'bad' : 'warn', [p.text, p.detail && h('div.small.soft', p.detail)]]);
 
 export async function overview(main, me) {
   const { status: s, notes } = await health(me);
   title(main, s.server_name);
   for (const f of s.indexing_folders) notes.push(['', `Trove is still reading ${f}.`]);
   if (me.scopes.includes('admin')) {
-    const [requests, keys] = await Promise.all([all('key-requests'), all('keys')]);
+    const [requests, keys, alerts] = await Promise.all([all('key-requests'), all('keys'), api('GET', 'alerts')]);
     if (requests.length) notes.push(['warn', [`${requests.map(r => r.name).join(', ')} asked for a new key. `, h('a', { href: '#/keys' }, 'Answer')]]);
     if (onlyOne(keys)) notes.push(['warn', ['Only one key can run this server. If it is lost, nobody can help from here. ', h('a', { href: '#/keys' }, 'Make an emergency key')]]);
+    if (!alerts.email && !alerts.push) notes.push(['', ['Trove can write to you when something goes wrong. ', h('a', { href: '#/settings' }, 'Set up alerts')]]);
   }
   add(main, notes.length ? h('div', notes.map(([c, t]) => h(`div.note.said${c ? '.' + c : ''}`, c && sign('attention'), h('div.grow', t)))) : h('div.note.row', sign('ok'), h('p', 'Everything is up to date.')));
   add(main, h('div.cards',
@@ -262,6 +256,8 @@ export async function settings(main, me) {
     const c = await api('GET', 'config').catch(() => null);
     if (c) add(main, serverSettings(c, me.scopes.includes('admin') || me.scopes.includes('config.write')));
   }
+  if (me.scopes.includes('admin')) add(main, await alerts());
+  if (me.scopes.includes('admin')) add(main, away());
   add(main, h('div.card', h('h2', 'You'), h('p', `You are signed in as ${me.label}.`),
     h('p.soft.small', 'Closing this tab signs you out here. Your computers stay connected.'), button([icon('out'), 'Sign out'], async () => {
       // Without keep_added, the computers connected from this page would be cut off too.
@@ -269,6 +265,49 @@ export async function settings(main, me) {
       session.token = null;
       location.reload();
     })));
+}
+
+// Reaching the server from anywhere, through a Tailscale of its own.
+function away() {
+  const box = h('div', { role: 'status' }), card = h('div.card', { id: 'away' }, h('h2', 'Away from home'), box);
+  const link = (href, text, cls = '') => h(`a${cls}`, { href, target: '_blank', rel: 'noreferrer' }, text);
+  let last = '', renewing = false;
+  const change = async want => { const v = await attempt(() => api('PATCH', 'away', want)); if (v) draw(v); return v; };
+  const off = async () => {
+    if (await confirm('Turn off access away from home?', ['Computers reach this server only on its own network then. They go on syncing when they are back.', 'The server signs out of Tailscale. To turn it on again, you sign in again.'], 'Turn off')) await change({ on: false });
+  };
+  const draw = v => {
+    if (JSON.stringify(v) === last) return;
+    last = JSON.stringify(v);
+    const signIn = v.sign_in_url && /^https?:/.test(v.sign_in_url) && link(v.sign_in_url, 'Sign in to Tailscale', '.button.main');
+    const stop = button('Turn off', off);
+    if (!v.on) {
+      box.replaceChildren(...[h('p', 'Your computers can keep syncing when they are on another network, such as in a café or at work. Trove uses Tailscale for this, a service that connects your own devices privately. It is free for personal use, and nothing on your router has to change.'),
+        h('p.small.soft', 'Your files stay encrypted between your computer and this server. Tailscale cannot read them, and this opens nothing to the rest of the internet.'),
+        v.why_not ? h('p.warn', v.why_not) : h('p', button('Turn on', () => change({ on: true }), 'main'))]);
+    } else if (v.state === 'sign_in') {
+      box.replaceChildren(h('p', h('b', 'One step left: '), 'sign in to Tailscale and confirm that this server may join. If you have no account yet, you can make one there with Google, Microsoft, Apple or GitHub.'),
+        h('div.row', signIn, stop), h('p.small.soft', 'Use your own account. Whoever signs in here takes the server into their network. This page goes on by itself.'));
+    } else if (v.state === 'approve') {
+      box.replaceChildren(h('p', 'The server is signed in and waits until you approve it in ', link('https://login.tailscale.com/admin/machines', 'your list of machines at Tailscale'), '.'), h('div.row', stop));
+    } else if (v.state === 'on') {
+      box.replaceChildren(...[h('div.row', sign('ok'), h('span', 'This server can be reached from anywhere', v.account && `, by devices of ${v.account}`, '.')),
+        h('p', 'In Trove on each computer, choose ', h('b', 'Set up'), ' when it offers this, or look in its settings. Computers and phones that already use Tailscale can open ', h('a.mono', { href: `https://${v.address}` }, `https://${v.address}`), ' in a browser.'),
+        v.expires_at && h('p.small.soft', `Tailscale asks you to sign in again on ${moment(v.expires_at)}. To avoid that, open `, link('https://login.tailscale.com/admin/machines', 'your machines at Tailscale'), `, find ${v.name?.split('.')[0] ?? 'this server'} and choose “Disable key expiry” in its menu.`),
+        h('div.row', signIn || (v.expires_at && button('Sign in again now', async () => { renewing = true; await change({ sign_in: true }); })), stop)].filter(Boolean));
+    } else {
+      box.replaceChildren(...[h('p', v.state === 'unavailable' ? v.why_not ?? 'It could not be started.' : 'Connecting to Tailscale…'), v.state === 'starting' && v.trouble && h('p.small.soft', v.trouble), h('div.row', stop)].filter(Boolean));
+    }
+  };
+  (async () => {
+    // Follows along while somebody signs in on another page.
+    for (let first = true; first || card.isConnected; first = false) {
+      const v = await api('GET', 'away').catch(() => null);
+      if (v && card.isConnected) draw(v);
+      await new Promise(r => setTimeout(r, !v || (v.on && (v.state !== 'on' || renewing)) ? 1500 : 10000));
+    }
+  })();
+  return card;
 }
 
 function serverSettings(c, may) {
@@ -305,4 +344,80 @@ function serverSettings(c, may) {
     h('label.row', h('input', { type: 'checkbox', name: 'mdns', checked: c.mdns, disabled: !may }), 'Let computers on this network find the server by themselves'))),
   may && h('div.row.end', h('button.button.main', { type: 'submit' }, 'Save')));
   return f;
+}
+
+// Mail servers by the end of the address. Outlook and Hotmail are missing because they take no passwords from programs.
+const MAIL = { 'gmail.com': ['smtp.gmail.com', 'https://myaccount.google.com/apppasswords'], 'googlemail.com': ['smtp.gmail.com', 'https://myaccount.google.com/apppasswords'], 'icloud.com': ['smtp.mail.me.com', 'https://account.apple.com', 587], 'me.com': ['smtp.mail.me.com', 'https://account.apple.com', 587],
+  'yahoo.com': ['smtp.mail.yahoo.com', 'https://login.yahoo.com/account/security'], 'fastmail.com': ['smtp.fastmail.com', 'https://app.fastmail.com/settings/security'] };
+const NTFY = 'https://ntfy.sh/';
+const out = (href, text) => h('a', { href, target: '_blank', rel: 'noreferrer' }, text);
+
+async function alerts() {
+  const box = h('div.card');
+  const load = async () => {
+    const a = await api('GET', 'alerts'), { email, push, failed } = a;
+    const row = (name, what, way, set, off) => h('div.row.between.spaced', h('div', h('b', name), h('div.small.soft', what ?? 'Off'), failed[way] && h('p.bad.small', `The last alert did not arrive. ${failed[way]}`)),
+      h('div.row', button(what ? 'Change' : 'Set up', set), what && button('Turn off', () => attempt(() => api('PATCH', 'alerts', off), 'Turned off.').then(load))));
+    box.replaceChildren();
+    add(box, h('h2', 'Alerts'),
+      h('p.soft', 'Trove writes to you when something is seriously wrong: a disk that is full, missing or damaging files, a computer that has gone silent or stopped syncing.'),
+      row('Phone', push && `Through ntfy: ${push.url}`, 'phone', () => phone(push).then(ok => ok && load()), { push: null }),
+      row('Email', email && `To ${email.to}`, 'email', () => mail(email).then(ok => ok && load()), { email: null }),
+      (email || push) && h('p', button('Send a test', async () => { await test(); load(); })));
+  };
+  await load();
+  return box;
+}
+
+async function test(way) {
+  const r = await attempt(() => api('POST', 'alerts/test', {}));
+  if (!r) return false;
+  const all = Object.entries(r).filter(([k]) => k !== 'at' && (!way || k === way)), bad = all.filter(([, v]) => !v.sent);
+  if (bad.length) toast(h('div', bad.map(([k, v]) => [h('b', `The ${k === 'phone' ? 'message to your phone' : 'email'} was not sent.`), h('div.small', v.error, v.hint && ` ${v.hint}`)])), true);
+  else toast(`Sent. It should reach your ${all.map(([k]) => k === 'phone' ? 'phone' : 'inbox').join(' and ')} in a moment.`);
+  return !bad.length;
+}
+
+// Whoever knows the name of a topic can read it, so it has to be one that nobody guesses.
+const topic = () => 'trove-' + [...crypto.getRandomValues(new Uint8Array(14))].map(b => 'abcdefghjkmnpqrstuvwxyz234567890'[b & 31]).join('');
+
+async function phone(now) {
+  const url = now?.url ?? NTFY + topic(), name = h('b.mono', url.split('/').pop());
+  const at = h('input', { name: 'url', value: url, required: true, oninput: e => { name.textContent = e.target.value.split('/').pop(); } });
+  const ok = await form('Alerts on your phone', [
+    h('ol', h('li', 'Install the free app ntfy on your phone, from ', out('https://apps.apple.com/app/id1625396347', 'the App Store'), ' or ', out('https://play.google.com/store/apps/details?id=io.heckel.ntfy', 'Google Play'), '. It needs no account.'),
+      h('li', 'In the app, press + and enter this topic: ', h('div.row', name, button('Copy', () => copy(name.textContent))))),
+    h('p.small.soft', 'Alerts pass through the ntfy.sh service. They name your folders and computers, but no files. Keep the topic to yourself, because whoever knows it can read them.'),
+    h('details', h('summary', 'I run my own ntfy server'), field('Address of the topic', at)),
+  ], 'Save and send a test', v => api('PATCH', 'alerts', { push: { url: v.url } }));
+  if (ok) await test('phone');
+  return ok;
+}
+
+async function mail(now) {
+  const hint = h('p.small.soft'), more = h('details', { open: !!now && !Object.values(MAIL).some(m => m[0] === now.host) });
+  const input = (name, value, props = {}) => h('input', { name, value: value ?? '', autocomplete: 'off', ...props });
+  const host = input('host', now?.host, { required: true, placeholder: 'smtp.example.com' }), port = input('port', now?.port ?? 465, { type: 'number', min: '1', max: '65535', required: true });
+  const guess = address => {
+    const end = address.split('@')[1]?.toLowerCase(), m = MAIL[end];
+    if (m) { host.value = m[0]; port.value = m[2] ?? 465; more.open = false; }
+    else if (end?.includes('.')) more.open = true;
+    hint.replaceChildren(...(m ? ['Your usual password does not work here. Make an app password for Trove ', out(m[1], 'in your account'), ' and enter it here. It needs two-step sign-in to be on.']
+      : /^(outlook|hotmail|live|msn)\./.test(end ?? '') ? ['Outlook and Hotmail may refuse passwords from programs like Trove. If the test fails, use another address to send from, or alerts on your phone.'] : []));
+  };
+  const user = input('user', now?.user, { type: 'text', required: true, placeholder: 'you@example.com', onchange: e => guess(e.target.value.trim()) });
+  if (now) guess(now.user), host.value = now.host, port.value = now.port;
+  more.append(h('summary', 'Mail server'), h('div', { class: 'more' }, field('Server', host), field('Port', port, '465, or 587 for servers that want STARTTLS.'),
+    field('Sender', input('from', now && now.from !== now.user ? now.from : '', { type: 'email', placeholder: 'The same address' }))));
+  const ok = await form('Alerts by email', [
+    h('p.small.soft', 'Trove sends the emails from a mailbox of yours, so it needs to sign in to it.'),
+    field('Your email address', user), hint,
+    field('App password', h('input', { type: 'password', name: 'password', autocomplete: 'new-password', required: !now?.password_set, placeholder: now?.password_set ? 'Unchanged' : '' })),
+    field('Send alerts to', input('to', now && now.to !== now.user ? now.to : '', { type: 'email', placeholder: 'The same address' })), more,
+  ], 'Save and send a test', v => {
+    const { password, ...rest } = v;
+    return api('PATCH', 'alerts', { email: { ...rest, port: +v.port, to: v.to || v.user, ...(password ? { password } : {}) } });
+  });
+  if (ok) await test('email');
+  return ok;
 }

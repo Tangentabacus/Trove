@@ -37,7 +37,9 @@ They are separate so that no process has access to everyone's personal files ([D
 
 ## 3. Shared computers
 
-**Setup.** In the tray app, "Everyone on this computer" installs the service, after the usual administrator prompt. The engine creates the location and sets its permissions:
+On Windows so far. macOS and Linux follow with their clients.
+
+**Setup.** When somebody adds a folder of the server, "For everyone who uses this computer" makes it one copy that all of them use. Windows asks for an administrator, once. That installs the service if it is not there yet, connects it, and prepares the folder. The other users have nothing to set up and need no Trove of their own: the folder is there, in File Explorer's sidebar too.
 
 | | Default location |
 |---|---|
@@ -45,21 +47,40 @@ They are separate so that no process has access to everyone's personal files ([D
 | macOS | `/Users/Shared/Trove/<folder>` |
 | Linux | `/srv/trove/<folder>` |
 
-Another disk can be chosen, which suits large media libraries.
+Another disk can be chosen, which suits large media libraries. A place that belongs to one user, to Windows or to programs is refused, and so is one that is reached through a link.
 
-**Who can use it.** Every local user by default, or one local group. Their rights follow the key's role: `editor` gives read and write, and `viewer` gives read only.
+**Files on demand** work for every user (§7). A file that one of them opens is downloaded once and is then there for all, and Explorer shows its state to each of them.
 
-**Permissions stay right.** Files moved in from a private folder can keep their private permissions, and then nobody else can open them. The engine applies the location's permissions to every file it sees there.
+**Who can use it.** Every local user. Their rights follow the key's role: `editor` gives read and write, and `viewer` gives read only. If the role changes, so do the permissions here.
 
-**Two engines never share a location.** `.trove/root` records which device owns it, and an engine refuses a location that belongs to another, or that is inside or around another. If someone picks a team folder that this computer already shares, the tray app points to the existing copy.
+**Permissions stay right.** Windows lets a file that was moved from a private folder keep its private permissions, and then nobody else could open it. The engine puts the location's permissions on every directory it lists and every file it reads there, so what somebody moves in is open to everybody within seconds.
 
-**All users see status.** Any local user can see progress and issues for the shared location. Only a computer administrator can change it.
+**Two engines never share a location.** `.trove/root` records which device owns it, and an engine refuses a location that belongs to another, or that is inside or around another. If a folder is there for everyone already, the window shows that copy instead of offering another one.
 
-**Attribution.** The log shows the shared computer and its key, not which person changed a file, because the service cannot reliably tell. Give each shared computer its own key, labelled with its name. Naming the person needs profiles (v2).
+**All users see status.** Whoever has the Trove app sees the shared folders in it, with their problems, and can settle conflicts and odd names. They can do that to the files anyway. What changes the computer for everyone needs an administrator: adding, moving or stopping a folder. When the last one is stopped, the service removes itself. "Trove for everyone on this computer" in Windows' list of apps does the same.
 
-**Security.** The service writes in a place ordinary users control, which is a classic way to trick a privileged program. It runs under its own account with only the rights it needs, opens everything relative to the location's own handle, and never follows links. The Phase 2 tests must include planted links and junctions.
+**Attribution.** The log shows the shared computer and its key, not which person changed a file, because the service cannot reliably tell. The service gets the same access as the key of whoever sets it up. To limit it to the team's folders, connect with a key that has only those, such as one labelled with the computer's name. Naming the person needs profiles (v2).
+
+**On the server's network only.** The service has no way through Tailscale ([away.md](away.md)). Away from home, the folders for everyone wait while the user's own go on. The window says so, and syncing goes on by itself once the computer is back.
 
 **Several people editing at once.** Different files never interfere. If two people change the same file before syncing, both versions are kept. Trove does not lock files.
+
+### The service
+
+| | |
+|---|---|
+| Name | `TroveShared`, from boot, restarted by Windows if it ends |
+| Account | `NT SERVICE\TroveShared`, which Windows makes for it. It is not an administrator and sees no user's own files |
+| Program | `C:\Program Files\Trove`. Only administrators and the service can change it |
+| Settings, token, state, log | `data` in there, which other users cannot read |
+
+It writes in a place that ordinary users control, which is a classic way to trick a privileged program. Therefore:
+
+- **Few rights.** The account has one privilege beyond those of a user, to restore permissions. It is on only while the permissions of one item are changed, and never to read a file.
+- **No other file under a false name.** Everything is opened relative to the folder's own handle, and links and junctions are never followed. A file that has a second name through a hard link may be a part of Windows, so its permissions are left alone, and it is reported if the service cannot read it.
+- **The very same folder.** The service remembers which directory the administrator chose, by its number on the disk. If another one, or a link, is in its place, it stops and says that the folder is not where it was.
+- **Closed workshop.** `.trove` in a shared folder is only for the service and administrators, and nobody else can rename or delete the folder itself.
+- **Two doors.** Every user can read the file that leads to the engine's status. The file for everything else is closed ([control.rs](../crates/client/src/control.rs)). An administrator's process is started for one request at a time.
 
 ## 4. Staying connected
 
@@ -77,6 +98,7 @@ Another disk can be chosen, which suits large media libraries.
 | `unauthorized` | Tells the user, and keeps trying every 5 minutes |
 | Server identity changed | Tells the user, sends nothing, and checks every minute |
 | Role removed or folder removed | Tells the user; resumes by itself if it is given back |
+| On another network than the server | Reaches it through Tailscale, once that is set up ([away.md](away.md)) |
 | Server address changed | Tries every address it has used, and looks on the local network for the server with the same pinned key |
 
 It never deletes its token, state or local files because of an error.
@@ -129,6 +151,8 @@ The tray app offers Desktop, Documents and Pictures as checkboxes. **By default 
 | Problem | Buttons |
 |---|---|
 | The server cannot be reached | Try again; Its address has changed, which accepts only the server with the same key |
+| The same, and the server can be reached from afar | Set up access from here ([away.md](away.md)) |
+| Tailscale wants somebody to sign in, now or within a week | Sign in; Turn it off here |
 | This computer has no network | Open network settings; Try again |
 | The server does not accept this computer, or another one answers | Connect again |
 | A file was changed in two places | Keep this one, for either version; Keep both. The version that goes is in Deleted files on the server. Trove refuses while one of the two is still changing |
@@ -169,7 +193,7 @@ A silent device is the case that loses data: the person believes they are protec
 
 | | Through | Still to be proved |
 |---|---|---|
-| Windows | [Cloud Files API](https://learn.microsoft.com/windows/win32/cfapi/build-a-cloud-file-sync-engine) | That Storage Sense lists Trove and frees its files, on Windows 10 and 11: the test machines run Windows Server, which has no Storage Sense. That the shared service can offer on-demand files to every user of a computer. If not, shared folders on Windows use skipped subfolders |
+| Windows | [Cloud Files API](https://learn.microsoft.com/windows/win32/cfapi/build-a-cloud-file-sync-engine) | That Storage Sense lists Trove and frees its files, on Windows 10 and 11: the test machines run Windows Server, which has no Storage Sense. |
 | macOS | [File Provider](https://developer.apple.com/documentation/updates/fileprovider.md), which can also take over Desktop and Documents if the user agrees | Where shared folders can live, and signing: Apple requires provisioning for this kind of extension, so the Developer account is probably needed by then |
 | Linux | FUSE, after the candidate | |
 
@@ -220,21 +244,21 @@ This does not work if Nextcloud's server-side encryption was turned on, or if it
 
 ## 10. What is there so far
 
-Version 0.4.0 has the personal engine for Windows, with its window, tray icon and installer, and on-demand files (§7).
+Version 0.4.0 has both engines for Windows, with the window, tray icon and installer, and on-demand files (§7).
 
 | Part | How |
 |---|---|
-| Programs | `%LOCALAPPDATA%\Programs\Trove`: `Trove.exe` is the window and icon, `trove-engine.exe` does the syncing |
+| Programs | `%LOCALAPPDATA%\Programs\Trove`: `Trove.exe` is the window and icon, `trove-engine.exe` does the syncing, `trove-away.exe` reaches the server from other networks |
 | Settings, state, log | `%LOCALAPPDATA%\Trove`. `engine.log` is the place to look when something is odd |
 | Starting | A scheduled task for the user, at sign-in and every 5 minutes if it is not running. The tray icon starts it too |
 | Command line | `trove-engine` without arguments lists what it can do |
 
 Not there yet, and described above as if it were:
 
-- Shared computers (§3): until then, each Windows user connects their own copy.
-- Choosing subfolders before a folder is added for the first time (§7), "keep separate for this computer" (§5), bandwidth caps and finding a moved server on the network (§4).
+- Shared computers (§3) on macOS and Linux, and for one group of users only.
+- Choosing subfolders before a folder is added for the first time (§7), or for a folder that everyone on a computer shares, "keep separate for this computer" (§5), bandwidth caps and finding a moved server on the network (§4).
 - macOS and Linux. The engine runs on Linux, where the tests use it, but has no autostart there.
-- Changing one block of a large file fetches the whole file again on the other computers. Sending it transfers only what changed.
+- A changed file takes over blocks only from its own previous version on that computer. A copy of a large file is downloaded as a whole.
 - A signed installer ([platforms.md](platforms.md)).
 
 ## 11. Updates
@@ -253,7 +277,8 @@ Windows only so far. `Trove.exe` looks for a new release half a minute after it 
 - **Nobody is interrupted** during a presentation, a game or a film on the whole screen. The question waits.
 - **What is offered.** The latest release on GitHub that is not marked as a pre-release, once its `windows.update` file is there. The release workflow adds that file last.
 - **What is trusted.** `windows.update` names the version, the installer and its SHA-256, and is signed with Ed25519. The app holds the public key. It refuses a wrong signature, a file that differs, and a version that is not newer. It checks the file again right before running it.
-- **Both programs or none.** The installer moves the old programs aside first, which works even while another program has them open, and puts both back if anything goes wrong.
+- **All programs or none.** The installer moves the old programs aside first, which works even while another program has them open, and puts them back if anything goes wrong.
+- **Shared computers** (§3). The service follows the app: once somebody's app is newer than the service, it asks the service to update itself. That needs no administrator, because the service takes only a program that is signed in the same way. `windows.update` names that program too.
 - **If it fails**, the installer starts the old version again, and Trove tries again the next day. `%LOCALAPPDATA%\Trove\update.log` has the reasons.
 - **What GitHub learns.** An address that asks for the latest version. Nothing about the computer, the user or the server is sent.
 
@@ -269,5 +294,7 @@ Windows only so far. `Trove.exe` looks for a new release half a minute after it 
 | Notify me when something needs my attention | No notifications. The icon and the window still show problems |
 | Keep this computer awake while files are syncing | It sleeps when Windows says so, and transfers go on afterwards |
 | Always automatically update Trove | Trove asks before it installs a new version (§11) |
+
+**Away from home** is there too, once the server offers it. It is a sign-in and no switch ([away.md](away.md)).
 
 The first three are in `config.json` under `settings`, and survive disconnecting from a server. A switch earns its place only if people would reasonably want both positions. That is why there is none for starting at sign-in: a computer that quietly stopped syncing is the failure this client exists to prevent (§1).

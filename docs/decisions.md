@@ -202,6 +202,37 @@ From the owner, 2026-12-30: see the versions of a file with date, time and numbe
 
 **No settings for it.** Only the number of days can be changed, as before. The cost: of several saves within an hour, only the last can be had after the first day. *Simple, durable.*
 
+### D37. Alerts by email and ntfy
+**Adds**, from the owner, 2026-12-30: the server tells people about serious problems while they are not looking ([alerts.md](alerts.md)).
+
+**Problems are states, not events.** A list of what is wrong now, compared with what people were told, gives new problems, reminders and "solved" with the same few lines. The overview page shows the same list, so the two cannot disagree. Sending a message for each failed event would repeat itself and never say that something is over.
+
+**ntfy for phones.** Trove has no phone app, and a push message needs one. ntfy is open source, free, needs no account, and can be self-hosted. Its weakness is that messages can be read by the service and by whoever knows the topic. So topics are random, and messages contain no file names.
+
+**Email needs somebody's mail server.** One run by Trove would cost money and see everybody's problems, and mail sent straight from a home connection is refused almost everywhere. `lettre` is used instead of code of our own, because mail servers differ in many small ways.
+
+### D38. How the shared service is kept in its place
+Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
+
+**Its own account, not `SYSTEM`.** The service works in a folder that ordinary users control. If somebody finds a way to mislead it there, it can do little more than they could. The cost is one privilege, to restore permissions, which is on only while an item's permissions are changed.
+
+**One set of permissions for the whole location.** Windows keeps private permissions on a file that is moved in, and then nobody else can open it. So Trove replaces them there. Whoever wants different rights for different people uses different folders. *Simple.*
+
+**An administrator sets it up, everybody can look after it.** Adding or stopping a folder changes the computer for all. Settling a conflict only changes files that everybody can change anyway, and should not wait for an administrator.
+
+**It updates itself, on request.** An app that is newer asks it to, and the service takes only a program with the release's signature. Otherwise every update would need an administrator, and shared computers would fall behind. *Secure, simple.*
+
+### D39. A Tailscale of its own
+**Adds**, from the owner, 2026-12-30: reach the server from anywhere, with a Tailscale that Trove sets up by itself ([away.md](away.md)).
+
+**Built in on both sides.** Telling people to install Tailscale next to Trove is less work for us and more for them: another program, a container with extra rights on many servers, and an address to copy. Now it is one button and one sign-in for each machine.
+
+**A second program, in Go.** Tailscale's library exists in Go. Its Rust version calls itself experimental and only talks through relays. A separate program costs 23 MB, keeps Go out of ours, and can fail without taking anything with it. An own way through routers, or a library such as iroh, would need no account, but would leave us to run or trust relays and to secure who may connect.
+
+**The home address stays first**, because it is faster and does not depend on anybody's service.
+
+**Not public.** Tailscale's Funnel would let people in without an account of their own, and everybody else to the sign-in page. *Simple, secure.*
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.

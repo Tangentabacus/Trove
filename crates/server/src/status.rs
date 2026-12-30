@@ -9,6 +9,7 @@ use crate::{
     http::{Body, Response, blocking, json_reply},
     keys::at,
     ops::{Call, Later},
+    problems,
 };
 use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
@@ -30,16 +31,16 @@ pub fn space(path: &std::path::Path) -> Option<(u64, u64)> {
     Some((s.f_bavail * s.f_frsize, s.f_blocks * s.f_frsize))
 }
 
-pub fn get_status(call: &Call, c: &Connection) -> Result<Value> {
-    let app = &call.app;
-    app.flush_log();
+fn folder_name(c: &Connection, id: &str) -> Result<String> {
+    Ok(c.query_row("SELECT name FROM folder WHERE folder_id=?1", [id], |r| r.get(0))?)
+}
+
+/// The disks that Trove uses, and the folders whose disk is not there.
+pub fn disks(app: &App, c: &Connection) -> Result<(Vec<Value>, Vec<Value>)> {
+    use std::os::unix::fs::MetadataExt;
     let config = app.config();
-    let one =
-        |sql: &str| -> Result<i64> { Ok(c.query_row(sql, [], |r| r.get::<_, Option<i64>>(0))?.unwrap_or(0)) };
-    let mut disks: Vec<Value> = Vec::new();
-    let (mut missing, mut issues, mut indexing) = (Vec::new(), 0, Vec::new());
+    let (mut disks, mut missing): (Vec<Value>, Vec<Value>) = Default::default();
     let mut add = |path: &std::path::Path, holds: &str| {
-        use std::os::unix::fs::MetadataExt;
         let (Some((free, total)), Ok(m)) = (space(path), fs::metadata(path)) else { return };
         if let Some(d) = disks.iter_mut().find(|d| d["dev"] == m.dev()) {
             d["holds"].as_array_mut().expect("a list").push(holds.into());
@@ -53,21 +54,52 @@ pub fn get_status(call: &Call, c: &Connection) -> Result<Value> {
     };
     add(&app.data, "Trove's own data");
     for h in app.handles() {
-        let s = h.state();
-        let name: String =
-            c.query_row("SELECT name FROM folder WHERE folder_id=?1", [&h.id], |r| r.get(0))?;
-        if s.missing {
+        let name = folder_name(c, &h.id)?;
+        if h.state().missing {
             missing.push(json!({"folder_id": h.id, "name": name, "directory": h.directory}));
         } else {
             add(&h.directory, &name);
         }
-        if s.indexing {
-            indexing.push(name);
-        }
-        issues += s.issues.len();
     }
     for d in &mut disks {
         d.as_object_mut().expect("an object").remove("dev");
+    }
+    Ok((disks, missing))
+}
+
+pub struct Silent {
+    pub device_id: String,
+    pub name: String,
+    pub key_label: String,
+    pub last_seen_at: Option<i64>,
+}
+
+/// Computers that were last heard from before `limit`.
+pub fn silent(c: &Connection, limit: i64) -> Result<Vec<Silent>> {
+    let mut q = c.prepare_cached(
+        "SELECT d.device_id, d.name, k.label, d.last_seen_at FROM device d JOIN key k USING (key_id)
+         WHERE d.kind='sync' AND d.revoked_at IS NULL AND d.last_seen_at<?1 ORDER BY d.last_seen_at",
+    )?;
+    let rows = q.query_map([limit], |r| {
+        Ok(Silent { device_id: r.get(0)?, name: r.get(1)?, key_label: r.get(2)?, last_seen_at: r.get(3)? })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn get_status(call: &Call, c: &Connection) -> Result<Value> {
+    let app = &call.app;
+    app.flush_log();
+    let config = app.config();
+    let one =
+        |sql: &str| -> Result<i64> { Ok(c.query_row(sql, [], |r| r.get::<_, Option<i64>>(0))?.unwrap_or(0)) };
+    let (disks, missing) = disks(app, c)?;
+    let (mut issues, mut indexing) = (0, Vec::new());
+    for h in app.handles() {
+        let s = h.state();
+        if s.indexing {
+            indexing.push(folder_name(c, &h.id)?);
+        }
+        issues += s.issues.len();
     }
     let mut reports = c.prepare(
         "SELECT status FROM device_folder JOIN device USING (device_id) JOIN folder USING (folder_id)
@@ -77,17 +109,20 @@ pub fn get_status(call: &Call, c: &Connection) -> Result<Value> {
         let v: Value = serde_json::from_str(&s?).unwrap_or_default();
         issues += v["issues"].as_array().map_or(0, Vec::len);
     }
-    let limit = call.now - config.silent_after_days * DAY;
-    let mut q = c.prepare(
-        "SELECT d.device_id, d.name, k.label, d.last_seen_at FROM device d JOIN key k USING (key_id)
-         WHERE d.kind='sync' AND d.revoked_at IS NULL AND d.last_seen_at<?1 ORDER BY d.last_seen_at",
-    )?;
-    let silent = q
-        .query_map([limit], |r| {
-            Ok(json!({"device_id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?,
-                "key_label": r.get::<_, String>(2)?, "last_seen_at": at(r.get(3)?)}))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let silent: Vec<Value> = silent(c, call.now - config.silent_after_days * DAY)?
+        .into_iter()
+        .map(|d| {
+            json!({"device_id": d.device_id, "name": d.name, "key_label": d.key_label,
+            "last_seen_at": at(d.last_seen_at)})
+        })
+        .collect();
+    let problems: Vec<Value> = problems::current(app, c, call.now)?
+        .into_iter()
+        .map(|p| {
+            json!({"kind": p.kind, "about": p.about, "serious": p.serious, "title": p.title, "text": p.text,
+            "detail": p.detail, "since": at(Some(app.alerts.since(&p.id()).unwrap_or(call.now)))})
+        })
+        .collect();
     let recent = |result: &str| -> Result<i64> {
         Ok(c.query_row(
             "SELECT count(*) FROM event WHERE at>?1 AND result=?2",
@@ -98,7 +133,7 @@ pub fn get_status(call: &Call, c: &Connection) -> Result<Value> {
     let when = |name: &str| -> Result<Value> { Ok(at(meta(c, name)?.and_then(|v| v.parse().ok()))) };
     Ok(json!({
         "version": env!("CARGO_PKG_VERSION"), "server_name": config.server_name,
-        "uptime_seconds": (call.now - app.started) / 1000,
+        "uptime_seconds": (call.now - app.started) / 1000, "problems": problems,
         "disks": disks,
         "counts": {
             "keys": one("SELECT count(*) FROM key WHERE revoked_at IS NULL AND key_id<>'key_server'")?,
@@ -114,7 +149,7 @@ pub fn get_status(call: &Call, c: &Connection) -> Result<Value> {
         "missing_folders": missing, "indexing_folders": indexing, "silent_devices": silent, "open_issues": issues,
         "last_24_hours": {"denied": recent("denied")?, "failed": recent("failed")?},
         "machine": {"cores": app.machine.cores, "memory_bytes": app.machine.memory, "aes": app.machine.aes},
-        "backup_paths": backup_paths(app, c)?,
+        "backup_paths": backup_paths(app, c)?, "away": crate::away::summary(app, c)?,
     }))
 }
 
