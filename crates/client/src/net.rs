@@ -154,6 +154,10 @@ impl Net {
         all.extend(s.away.iter().filter(|a| !s.addresses.contains(a)).cloned());
         Net::new(rt, Judge::new(s.trust.clone()), all, &s.token, tunnel)
     }
+    /// Asks at this address and no other. The server's name stays the one that its certificate is for.
+    pub fn only(self, address: String) -> Net {
+        Net { addresses: Mutex::new(vec![address]), ..self }
+    }
     pub fn runtime(&self) -> &Arc<tokio::runtime::Runtime> {
         &self.rt
     }
@@ -172,10 +176,6 @@ impl Net {
             a.insert(0, address.into());
             self.moved.store(true, Ordering::Relaxed);
         }
-    }
-    /// To find out whether this one address works.
-    pub fn only(&self, address: &str) {
-        *lock(&self.addresses) = vec![address.into()];
     }
     /// The server has another address in the private network, or none any more.
     pub fn set_away(&self, address: Option<&str>) {
