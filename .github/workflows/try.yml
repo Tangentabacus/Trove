@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, windows-11-arm]
-        how: ["go side side", "go wait side sub sub", "view go view view", "view go side side view", "sort go view view side", "sort go side start side side", "keep go pic refresh pic", "go keep refresh pic sub", "go bags view bags view"]
+        how: ["go side sub side sub", "ini go view sub", "all go view sub side", "go ini view", "go nav sub", "go keep refresh pic", "mix go view sub view"]
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -50,12 +50,25 @@ jobs:
           }
           function Shut { @($sh.Windows()) | ForEach-Object { $_.Quit() }; Start-Sleep 2 }
           function Bags { reg query 'HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags' /s 2>$null | Out-String -Width 400 }
+          Get-Process | Where-Object MainWindowTitle | ForEach-Object { Write-Host "window: $($_.Name) $($_.MainWindowTitle)" }
+          New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Force | Set-ItemProperty -Name DisablePrivacyExperience -Value 1
+          Stop-Process -Name WWAHost, UserOOBEBroker, WebExperienceHostApp, CloudExperienceHost* -Force -ErrorAction SilentlyContinue
+          Start-Sleep 3
+          Get-Process | Where-Object { $_.Name -match 'OOBE|WWA|Experience|explorer' } | ForEach-Object { Write-Host "still: $($_.Name) $($_.MainWindowTitle)" }
+          if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe; Start-Sleep 8; Shut }
           $n = 0
           foreach ($step in '${{ matrix.how }}'.Split(' ')) {
             $n++
             Write-Host "step $n $step"
             switch ($step) {
               go { Set-Content "$env:TEMP\go.txt" ''; for ($k = 0; $k -lt 60 -and -not (Test-Path "$env:TEMP\ready.txt"); $k++) { Start-Sleep 1 }; Start-Sleep 5 }
+              ini {
+                [IO.File]::WriteAllText("$dir\desktop.ini", "[ViewState]`r`nFolderType=Generic`r`n", [Text.Encoding]::Unicode)
+                attrib +H +S "$dir\desktop.ini"; attrib +R $dir
+              }
+              all { New-Item 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags\AllFolders\Shell' -Force | Set-ItemProperty -Name FolderType -Value NotSpecified }
+              mix { 1..6 | ForEach-Object { Set-Content "$dir\x$_.exe" 'x'; Set-Content "$dir\x$_.abc" 'x' } }
+              nav { Open 'C:\Windows'; @($sh.Windows())[0].Navigate2($dir); Start-Sleep 4; Pic "$n-nav"; @($sh.Windows())[0].Navigate2("$dir\other"); Start-Sleep 4; Pic "$n-navsub"; Shut }
               wait { Start-Sleep 15 }
               side { Open "shell:::$(Clsid 'Trove - Probe')"; Pic "$n-side"; Shut }
               view { Open "`"$dir`""; Pic "$n-view"; Shut }
