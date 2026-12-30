@@ -143,7 +143,12 @@ mod os {
         if r != 0 {
             return None;
         }
-        let name = String::from_utf16_lossy(&info.ProviderName).to_lowercase();
+        let name = String::from_utf16_lossy(&info.ProviderName);
+        let name = name.trim_end_matches('\0').to_lowercase();
+        // Trove's own folders are known from the settings.
+        if name == "trove" {
+            return None;
+        }
         let known = [
             ("onedrive", "OneDrive"),
             ("icloud", "iCloud"),

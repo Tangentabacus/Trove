@@ -43,6 +43,15 @@ impl Issue {
             InvalidFilename => "name_unsupported",
             _ => "file_busy",
         };
+        // Windows refuses to give out data that is not on this computer.
+        #[cfg(windows)]
+        if matches!(e.raw_os_error(), Some(358..=404 | 426 | 434 | 475)) {
+            return Issue::new(
+                "cloud_only",
+                path,
+                format!("This file is online only, and it cannot be read: {e}"),
+            );
+        }
         Issue::new(issue, path, e)
     }
 }

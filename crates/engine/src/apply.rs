@@ -2,7 +2,7 @@
 
 use crate::{
     Issue, Result,
-    fs::{FileKind, Fs, STAGING, Stat, aside, join, split},
+    fs::{FileKind, Fs, STAGING, Stat, aside, hash_of, join, split},
     scan::Marks,
     state::{Base, Parent, Remote, State},
 };
@@ -19,6 +19,15 @@ pub enum Source {
     Take(String),
     /// A file that has to stay. The stat is checked after copying.
     Copy(String, Option<Stat>),
+}
+
+/// The answer to a wish for a content.
+pub enum Get {
+    Here(Source),
+    /// It has to be fetched first.
+    Missing,
+    /// There was enough to do in this round.
+    Later,
 }
 
 #[derive(Clone, Debug)]
@@ -65,7 +74,7 @@ pub fn select<F: Fs, S: State>(
     fs: &F,
     st: &S,
     pending: impl IntoIterator<Item = EntryId>,
-    mut source: impl FnMut(&Hash) -> Result<Option<Source>>,
+    mut source: impl FnMut(&Remote, Option<&From>, &Hash) -> Result<Get>,
 ) -> Result<Selection> {
     let mut sel = Selection::default();
     let mut cand: HashMap<EntryId, (Remote, Option<From>, Option<Source>)> = HashMap::new();
@@ -111,10 +120,13 @@ pub fn select<F: Fs, S: State>(
             && let Some(c) = r.content
             && from.as_ref().is_none_or(|f| f.base.content != Some(c))
         {
-            src = source(&c)?;
-            if src.is_none() {
-                sel.wanted.push((id, c));
-                continue;
+            match source(&r, from.as_ref(), &c)? {
+                Get::Here(s) => src = Some(s),
+                Get::Later => continue,
+                Get::Missing => {
+                    sel.wanted.push((id, c));
+                    continue;
+                }
             }
         }
         cand.insert(id, (r, from, src));
@@ -652,7 +664,7 @@ pub fn recover<F: Fs, S: State>(
     let mut asides = Vec::new();
     for n in fs.names(STAGING)? {
         let path = join(STAGING, &n);
-        if n.starts_with("copy-") {
+        if n.starts_with("copy-") || n.starts_with("new-") {
             fs.remove(&path)?;
         } else if let Some(name) = n.strip_prefix("merge-") {
             put_back(fs, &path, name);
@@ -680,7 +692,7 @@ pub fn recover<F: Fs, S: State>(
     for (id, path) in asides {
         let name = st.base(&id)?.map_or_else(|| format!("recovered-{id}"), |b| b.name);
         let is_file = matches!(fs.stat(&path)?, Some(m) if m.kind == FileKind::File);
-        if is_file && known(&id, &path, &fs.read(&path)?.hash)? {
+        if is_file && known(&id, &path, &hash_of(fs, &path)?)? {
             forget.push(id);
         } else {
             put_back(fs, &path, &name);

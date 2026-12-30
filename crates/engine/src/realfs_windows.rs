@@ -3,7 +3,7 @@
 //!
 //! Files are opened in a way that lets other programs read, write, rename and delete them meanwhile.
 
-use crate::fs::{FileKind, Fs, Listed, Meta, Stat, split};
+use crate::fs::{Cloud, FileKind, Fs, Listed, Meta, Stat, join, split};
 use std::{
     ffi::c_void,
     fs::File,
@@ -16,22 +16,25 @@ use std::{
     },
     path::{Path, PathBuf},
     ptr::{null, null_mut},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Once,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
-use trove_core::hash::Content;
+use trove_core::hash::{Content, Hash};
 use windows_sys::{
     Wdk::{Foundation::OBJECT_ATTRIBUTES, Storage::FileSystem as nt},
     Win32::{
         Foundation::{
-            ERROR_ACCESS_DENIED, ERROR_NO_MORE_FILES, HANDLE, LocalFree, NTSTATUS, RtlNtStatusToDosError,
-            UNICODE_STRING,
+            ERROR_ACCESS_DENIED, ERROR_CLOUD_FILE_IN_USE, ERROR_LOCK_VIOLATION, ERROR_NO_MORE_FILES,
+            ERROR_SHARING_VIOLATION, HANDLE, LocalFree, NTSTATUS, RtlNtStatusToDosError, UNICODE_STRING,
         },
         Security::{
             ACL,
             Authorization::{GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo},
             DACL_SECURITY_INFORMATION,
         },
-        Storage::FileSystem as win,
+        Storage::{CloudFilters as cf, FileSystem as win},
     },
 };
 
@@ -39,6 +42,7 @@ pub struct RealFs {
     root: PathBuf,
     dir: File,
     readers: AtomicUsize,
+    on_demand: AtomicBool,
 }
 
 const SHARE: u32 = win::FILE_SHARE_READ | win::FILE_SHARE_WRITE | win::FILE_SHARE_DELETE;
@@ -54,7 +58,8 @@ const APP_LINK: u32 = 0x8000_001B;
 const KEPT: u32 = win::FILE_ATTRIBUTE_READONLY
     | win::FILE_ATTRIBUTE_HIDDEN
     | win::FILE_ATTRIBUTE_SYSTEM
-    | win::FILE_ATTRIBUTE_ARCHIVE;
+    | win::FILE_ATTRIBUTE_ARCHIVE
+    | win::FILE_ATTRIBUTE_PINNED;
 
 fn check(status: NTSTATUS) -> io::Result<()> {
     match status {
@@ -67,6 +72,23 @@ fn check(status: NTSTATUS) -> io::Result<()> {
 }
 fn ok(result: i32) -> io::Result<()> {
     if result == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+/// What the functions for cloud files return.
+pub fn hr(result: i32) -> io::Result<()> {
+    match result as u32 {
+        0..0x8000_0000 => Ok(()),
+        // An ordinary error in another coat.
+        r @ 0x8007_0000..=0x8007_FFFF => Err(io::Error::from_raw_os_error((r & 0xFFFF) as i32)),
+        r => Err(io::Error::other(format!("Windows says {r:#x}"))),
+    }
+}
+/// Another program having the file open is not an error to give up on.
+fn busy(e: io::Error) -> io::Error {
+    let in_use = [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_CLOUD_FILE_IN_USE];
+    if e.raw_os_error().is_some_and(|n| in_use.contains(&(n as u32))) {
+        return io::ErrorKind::ResourceBusy.into();
+    }
+    e
 }
 
 /// Whether Windows programs can work with an item of this name. The file system itself would take more.
@@ -102,13 +124,24 @@ fn meta(attributes: u32, tag: u32, size: i64, mtime: i64, change: i64, id: u64, 
     let away = win::FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
         | win::FILE_ATTRIBUTE_RECALL_ON_OPEN
         | win::FILE_ATTRIBUTE_OFFLINE;
+    // The file system hides nothing about these from us, see `RealFs::open`.
+    let state = unsafe { cf::CfGetPlaceholderStateFromAttributeTag(attributes, tag) };
+    let has = |s| state != cf::CF_PLACEHOLDER_STATE_INVALID && state & s != 0;
+    let marked = has(cf::CF_PLACEHOLDER_STATE_PLACEHOLDER);
+    let cloud = Cloud {
+        marked,
+        in_sync: marked && has(cf::CF_PLACEHOLDER_STATE_IN_SYNC),
+        online: marked && attributes & win::FILE_ATTRIBUTE_DIRECTORY == 0 && attributes & away != 0,
+        keep: attributes & win::FILE_ATTRIBUTE_PINNED != 0,
+        free: attributes & win::FILE_ATTRIBUTE_UNPINNED != 0,
+    };
     let link =
         attributes & win::FILE_ATTRIBUTE_REPARSE_POINT != 0 && (tag & NAME_SURROGATE != 0 || tag == APP_LINK);
     let kind = if link {
         FileKind::Other
     } else if attributes & win::FILE_ATTRIBUTE_DIRECTORY != 0 {
         FileKind::Dir
-    } else if attributes & away != 0 {
+    } else if attributes & away != 0 && !marked {
         FileKind::Away
     } else {
         FileKind::File
@@ -118,7 +151,7 @@ fn meta(attributes: u32, tag: u32, size: i64, mtime: i64, change: i64, id: u64, 
         file_id.extend(created.to_le_bytes());
     }
     let stat = Stat { size: size as u64, mtime_ns: unix_ns(mtime), change_ns: unix_ns(change), file_id };
-    Meta { kind, stat }
+    Meta { kind, stat, cloud }
 }
 
 fn info(f: &impl AsRawHandle) -> io::Result<Info> {
@@ -151,6 +184,19 @@ fn info(f: &impl AsRawHandle) -> io::Result<Info> {
             created: basic.CreationTime,
         })
     }
+}
+
+fn listed(e: &win::FILE_ID_BOTH_DIR_INFO) -> Meta {
+    // For links and cloud files, the size of extended attributes holds what kind they are.
+    meta(
+        e.FileAttributes,
+        e.EaSize,
+        e.EndOfFile,
+        e.LastWriteTime,
+        e.ChangeTime,
+        e.FileId as u64,
+        e.CreationTime,
+    )
 }
 
 /// Having no attributes at all is one too, because zero means to leave them alone.
@@ -218,11 +264,16 @@ fn open_root(dir: &Path) -> io::Result<File> {
 
 impl RealFs {
     pub fn open(root: &Path) -> io::Result<RealFs> {
+        // Tells Windows not to disguise files that are online only.
+        static HONEST: Once = Once::new();
+        HONEST.call_once(|| unsafe {
+            nt::RtlSetProcessPlaceholderCompatibilityMode(2);
+        });
         let dir = open_root(root)?;
         if info(&dir)?.meta.kind != FileKind::Dir {
             return Err(io::ErrorKind::NotADirectory.into());
         }
-        Ok(RealFs { root: root.into(), dir, readers: AtomicUsize::new(1) })
+        Ok(RealFs { root: root.into(), dir, readers: AtomicUsize::new(1), on_demand: AtomicBool::new(false) })
     }
     pub fn root(&self) -> &Path {
         &self.root
@@ -231,7 +282,55 @@ impl RealFs {
         self.readers.store(n.max(1), Ordering::Relaxed);
     }
 
+    /// Says that the directory is registered as an on-demand folder.
+    pub fn set_on_demand(&self, on: bool) {
+        self.on_demand.store(on, Ordering::Relaxed);
+    }
+    /// What an item is to us: in an ordinary folder, a file that is online only is somebody else's.
+    fn ours(&self, m: Meta) -> Meta {
+        if self.on_demand.load(Ordering::Relaxed) {
+            return m;
+        }
+        let kind = if m.cloud.online { FileKind::Away } else { m.kind };
+        Meta { kind, cloud: Cloud::default(), ..m }
+    }
+    /// Downloads all of a file. It takes as long as it takes.
+    pub fn fill(&self, path: &str) -> io::Result<()> {
+        let f = self.item(path, win::FILE_READ_DATA)?;
+        hr(unsafe { cf::CfHydratePlaceholder(handle(&f), 0, -1, cf::CF_HYDRATE_FLAG_NONE, null_mut()) })
+    }
+    /// Files whose space may be freed: when each was last used (in ms), its size, and where it is.
+    pub fn freeable(&self) -> Vec<(i64, u64, String)> {
+        let (mut out, mut todo) = (Vec::new(), vec![String::new()]);
+        while let Some(dir) = todo.pop() {
+            // What cannot be listed has nothing to free.
+            let _ = self.walk(&dir, |e, name| {
+                let m = listed(e);
+                let Ok(name) = String::from_utf16(name) else { return };
+                let c = &m.cloud;
+                if dir.is_empty() && name.eq_ignore_ascii_case(".trove") {
+                } else if m.kind == FileKind::Dir {
+                    todo.push(join(&dir, &name));
+                } else if m.kind == FileKind::File && c.in_sync && !c.online && !c.keep {
+                    let used = e.LastAccessTime.max(e.CreationTime);
+                    out.push((unix_ns(used) / 1_000_000, m.stat.size, join(&dir, &name)));
+                }
+            });
+        }
+        out
+    }
+
     fn at(&self, path: &str, access: u32, disposition: u32, options: u32) -> io::Result<File> {
+        self.at_shared(path, access, SHARE, disposition, options)
+    }
+    fn at_shared(
+        &self,
+        path: &str,
+        access: u32,
+        share: u32,
+        disposition: u32,
+        options: u32,
+    ) -> io::Result<File> {
         let mut name = wide(path)?;
         let len = (name.len() * 2) as u16;
         unsafe {
@@ -252,7 +351,7 @@ impl RealFs {
                 &mut io,
                 null(),
                 win::FILE_ATTRIBUTE_NORMAL,
-                SHARE,
+                share,
                 disposition,
                 options | nt::FILE_SYNCHRONOUS_IO_NONALERT | nt::FILE_OPEN_FOR_BACKUP_INTENT,
                 null(),
@@ -356,10 +455,25 @@ impl RealFs {
     }
 }
 
+fn pin(f: &File, state: cf::CF_PIN_STATE) -> io::Result<()> {
+    hr(unsafe { cf::CfSetPinState(handle(f), state, cf::CF_SET_PIN_FLAG_NONE, null_mut()) }).map_err(busy)
+}
+
+impl RealFs {
+    /// How a file is after its mark was changed. If somebody else changed the file since, it is how it was
+    /// before, so that the change is noticed.
+    fn after(&self, path: &str, before: &Stat) -> io::Result<Stat> {
+        let now = self.stat(path)?.ok_or(io::ErrorKind::NotFound)?.stat;
+        let same =
+            now.size == before.size && now.mtime_ns == before.mtime_ns && now.file_id == before.file_id;
+        Ok(if same { now } else { before.clone() })
+    }
+}
+
 impl Fs for RealFs {
     fn stat(&self, path: &str) -> io::Result<Option<Meta>> {
         match self.item(path, 0).and_then(|f| info(&f)) {
-            Ok(i) => Ok(Some(i.meta)),
+            Ok(i) => Ok(Some(self.ours(i.meta))),
             Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidFilename) => {
                 Ok(None)
             }
@@ -376,16 +490,7 @@ impl Fs for RealFs {
             if e.FileAttributes & own == own && e.EaSize & NAME_SURROGATE != 0 {
                 return;
             }
-            // For links, this field holds what kind of link it is.
-            let m = meta(
-                e.FileAttributes,
-                e.EaSize,
-                e.EndOfFile,
-                e.LastWriteTime,
-                e.ChangeTime,
-                e.FileId as u64,
-                e.CreationTime,
-            );
+            let m = self.ours(listed(e));
             let name = String::from_utf16(name).map_err(|_| String::from_utf16_lossy(name));
             out.push(Listed { name, meta: Ok(m) });
         })?;
@@ -487,6 +592,121 @@ impl Fs for RealFs {
     }
     fn storable(&self, name: &str) -> bool {
         storable(name)
+    }
+
+    fn on_demand(&self) -> bool {
+        self.on_demand.load(Ordering::Relaxed)
+    }
+    fn stands_for(&self, path: &str) -> io::Result<Option<(Stat, Hash)>> {
+        let f = self.item(path, 0)?;
+        let i = info(&f)?.meta;
+        if !i.cloud.marked || i.kind != FileKind::File {
+            return Ok(None);
+        }
+        const AT: usize = offset_of!(cf::CF_PLACEHOLDER_STANDARD_INFO, FileIdentity);
+        let mut buf = [0u64; (AT + 4096).div_ceil(8)];
+        let p = unsafe {
+            let (mut n, len) = (0, size_of_val(&buf) as u32);
+            let what = cf::CF_PLACEHOLDER_INFO_STANDARD;
+            hr(cf::CfGetPlaceholderInfo(handle(&f), what, buf.as_mut_ptr().cast(), len, &mut n))?;
+            &*buf.as_ptr().cast::<cf::CF_PLACEHOLDER_STANDARD_INFO>()
+        };
+        let as_marked =
+            p.InSyncState == cf::CF_IN_SYNC_STATE_IN_SYNC || (i.cloud.online && p.ModifiedDataSize == 0);
+        let id: Vec<u8> = buf.iter().flat_map(|w| w.to_ne_bytes()).skip(AT).take(32).collect();
+        let hash = <[u8; 32]>::try_from(id).ok().filter(|_| as_marked && p.FileIdentityLength == 32);
+        Ok(hash.map(|h| (i.stat, Hash(h))))
+    }
+    fn make_online(&self, path: &str, size: u64, mtime_ms: i64, content: &Hash) -> io::Result<()> {
+        let (dir, name) = split(path);
+        let z = |p: &std::ffi::OsStr| p.encode_wide().chain([0]).collect::<Vec<u16>>();
+        let dir = z(self.root.join(dir.replace('/', "\\")).as_os_str());
+        let name = z(name.as_ref());
+        let since_1601 = |ms: i64| ms.saturating_mul(10_000).saturating_add(116_444_736_000_000_000).max(1);
+        let now = since_1601(trove_core::time::now_ms());
+        unsafe {
+            let mut p: cf::CF_PLACEHOLDER_CREATE_INFO = zeroed();
+            p.RelativeFileName = name.as_ptr();
+            p.FsMetadata.FileSize = size as i64;
+            p.FsMetadata.BasicInfo = win::FILE_BASIC_INFO {
+                CreationTime: now,
+                LastAccessTime: now,
+                LastWriteTime: since_1601(mtime_ms),
+                ChangeTime: now,
+                FileAttributes: win::FILE_ATTRIBUTE_NORMAL,
+            };
+            p.FileIdentity = content.as_bytes().as_ptr().cast();
+            p.FileIdentityLength = 32;
+            p.Flags = cf::CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC;
+            let mut n = 0;
+            hr(cf::CfCreatePlaceholders(dir.as_ptr(), &mut p, 1, cf::CF_CREATE_FLAG_NONE, &mut n))?;
+            hr(p.Result)
+        }
+    }
+    fn mark(&self, path: &str, stat: &Stat, content: Option<&Hash>, keep: bool) -> io::Result<Stat> {
+        // While this is open, nobody can have the file open for writing, so what is marked is what was read.
+        let share = if content.is_some() { SHARE & !win::FILE_SHARE_WRITE } else { SHARE };
+        let access = win::FILE_READ_DATA | win::FILE_WRITE_ATTRIBUTES | win::WRITE_DAC;
+        let f =
+            self.at_shared(path, access, share, nt::FILE_OPEN, nt::FILE_OPEN_REPARSE_POINT).map_err(busy)?;
+        let i = info(&f)?.meta;
+        if content.is_some() && !i.stat.unchanged(stat) {
+            return Err(io::ErrorKind::ResourceBusy.into());
+        }
+        let id: &[u8] = content.map_or(b"directory", |h| h.as_bytes());
+        let (p, len, h) = (id.as_ptr().cast(), id.len() as u32, handle(&f));
+        let done = unsafe {
+            if i.cloud.marked {
+                let flags = cf::CF_UPDATE_FLAG_MARK_IN_SYNC;
+                cf::CfUpdatePlaceholder(h, null(), p, len, null(), 0, flags, null_mut(), null_mut())
+            } else {
+                cf::CfConvertToPlaceholder(
+                    h,
+                    p,
+                    len,
+                    cf::CF_CONVERT_FLAG_MARK_IN_SYNC,
+                    null_mut(),
+                    null_mut(),
+                )
+            }
+        };
+        hr(done).map_err(busy)?;
+        if keep {
+            pin(&f, cf::CF_PIN_STATE_PINNED)?;
+        }
+        drop(f);
+        self.after(path, stat)
+    }
+    fn unmark(&self, path: &str) {
+        if let Ok(f) = self.item(path, win::FILE_WRITE_ATTRIBUTES | win::WRITE_DAC) {
+            let (not, none) = (cf::CF_IN_SYNC_STATE_NOT_IN_SYNC, cf::CF_SET_IN_SYNC_FLAG_NONE);
+            unsafe { cf::CfSetInSyncState(handle(&f), not, none, null_mut()) };
+        }
+    }
+    fn free(&self, path: &str) -> io::Result<Stat> {
+        let access = win::FILE_READ_DATA | win::FILE_WRITE_ATTRIBUTES | win::WRITE_DAC;
+        let look = self.stat(path)?.ok_or(io::ErrorKind::NotFound)?;
+        let is_dir = look.kind == FileKind::Dir;
+        // Nobody else may have the file open while its data goes.
+        let f = self
+            .at_shared(
+                path,
+                access,
+                if is_dir { SHARE } else { 0 },
+                nt::FILE_OPEN,
+                nt::FILE_OPEN_REPARSE_POINT,
+            )
+            .map_err(busy)?;
+        let before = info(&f)?.meta;
+        if !is_dir && !before.cloud.online {
+            let none = cf::CF_DEHYDRATE_FLAG_NONE;
+            hr(unsafe { cf::CfDehydratePlaceholder(handle(&f), 0, -1, none, null_mut()) }).map_err(busy)?;
+        }
+        if before.cloud.free {
+            pin(&f, cf::CF_PIN_STATE_UNSPECIFIED)?;
+        }
+        drop(f);
+        self.after(path, &before.stat)
     }
 }
 

@@ -2,7 +2,7 @@
 
 use crate::{
     Issue, Result,
-    fs::{FileKind, Fs, Meta, Stat, join},
+    fs::{Cloud, FileKind, Fs, Meta, Stat, join},
     state::{Base, Parent, State},
 };
 use serde::{Deserialize, Serialize};
@@ -109,6 +109,13 @@ pub struct Diff {
     pub unsettled: Vec<String>,
     /// To look at again.
     pub retry: Marks,
+    /// Items in place whose mark is missing, or for which the user asked something (docs/client.md §7).
+    pub tend: Vec<EntryId>,
+    /// Files that were changed while part of them is online only. They have to be complete to be read.
+    pub incomplete: Vec<String>,
+    /// Files that are online only, belong to no entry, and stand for a content that the index does not know.
+    /// They are left from an earlier state, and there is nothing in them.
+    pub stale: Vec<String>,
 }
 
 impl Diff {
@@ -141,6 +148,7 @@ struct ToRead {
     name: String,
     path: String,
     stat: Stat,
+    cloud: Cloud,
     known: Option<Base>,
 }
 
@@ -255,6 +263,7 @@ impl<F: Fs, S: State> Scan<'_, F, S> {
         if deep || moved {
             self.queue.push(Visit { id: Some(b.id.clone()), path, known: true, deep: true, depth });
         }
+        self.tend(&b.id, &meta.cloud);
         // Directory times change with every file in them and say nothing.
         if b.stat.file_id != meta.stat.file_id {
             self.out.restat.push(Base { stat: Stat { file_id: meta.stat.file_id, ..Stat::default() }, ..b });
@@ -425,7 +434,7 @@ impl<F: Fs, S: State> Scan<'_, F, S> {
                 (Kind::File, true) => {
                     let b = here.expect("in place");
                     self.bound.insert(b.id.clone());
-                    self.check_file(b, v.id.clone(), n, path, meta.stat);
+                    self.check_file(b, v.id.clone(), n, path, meta);
                 }
                 (Kind::Dir, false) => match self.by_identity(&meta.stat, kind)? {
                     Some(b) => {
@@ -449,15 +458,89 @@ impl<F: Fs, S: State> Scan<'_, F, S> {
     }
 
     /// A file bound to an entry: is its content still the same?
-    fn check_file(&mut self, b: Base, parent: Parent, name: String, path: String, stat: Stat) {
+    fn check_file(&mut self, b: Base, parent: Parent, name: String, path: String, meta: Meta) {
+        let Meta { stat, cloud, .. } = meta;
         self.out.seen.insert(b.id.clone(), Seen { path: path.clone(), stat: stat.clone() });
-        if b.stat.same_times(&stat) && !self.opt.verify {
+        if b.stat.same_times(&stat) && (!self.opt.verify || cloud.online) {
+            self.tend(&b.id, &cloud);
             if b.stat.file_id != stat.file_id {
                 self.out.restat.push(Base { stat, ..b });
             }
             return;
         }
-        self.read.push(ToRead { parent, name, path, stat, known: Some(b) });
+        self.read.push(ToRead { parent, name, path, stat, cloud, known: Some(b) });
+    }
+
+    fn tend(&mut self, id: &EntryId, cloud: &Cloud) {
+        if self.fs.on_demand() && !cloud.is_settled() {
+            self.out.tend.push(id.clone());
+        }
+    }
+
+    /// Files whose mark says what is in them. Freeing space and downloading change a file's times and nothing
+    /// else, and reading would download. Returns the ones that have to be read.
+    fn trust_marks(&mut self, list: Vec<ToRead>) -> Result<Vec<ToRead>> {
+        let mut rest = Vec::new();
+        for mut f in list {
+            if !f.cloud.marked || (self.opt.verify && !f.cloud.online) {
+                rest.push(f);
+                continue;
+            }
+            let (stat, hash) = match self.fs.stands_for(&f.path) {
+                Ok(Some(s)) => s,
+                Ok(None) if f.cloud.online => {
+                    self.again(&f.parent);
+                    self.out.incomplete.push(f.path.clone());
+                    self.out.unsettled.push(f.path);
+                    continue;
+                }
+                Ok(None) => {
+                    rest.push(f);
+                    continue;
+                }
+                Err(e) => {
+                    self.again(&f.parent);
+                    if e.kind() != io::ErrorKind::NotFound {
+                        self.issue(Issue::from_io(&f.path, &e));
+                    }
+                    continue;
+                }
+            };
+            if let Some(b) = f.known.as_ref().filter(|b| b.content == Some(hash) && b.stat.size == stat.size)
+            {
+                if let Some(s) = self.out.seen.get_mut(&b.id) {
+                    s.stat = stat.clone();
+                }
+                if b.stat != stat {
+                    self.out.restat.push(Base { stat, ..b.clone() });
+                }
+                let id = b.id.clone();
+                self.tend(&id, &f.cloud);
+                continue;
+            }
+            match self.st.content(&hash)? {
+                // Made shorter or longer. The rest has to come here before anything can be said about it.
+                Some(c) if c.size != stat.size && f.cloud.online => {
+                    self.again(&f.parent);
+                    self.out.incomplete.push(f.path.clone());
+                    self.out.unsettled.push(f.path);
+                }
+                Some(c) if c.size == stat.size => {
+                    if let Some(s) = f.known.as_ref().and_then(|b| self.out.seen.get_mut(&b.id)) {
+                        s.stat = stat.clone();
+                    }
+                    f.stat = stat;
+                    self.have_content(f, c)?;
+                }
+                None if f.cloud.online && f.known.is_none() => self.out.stale.push(f.path),
+                None if f.cloud.online => {
+                    let why = "The file is online only, and the server does not have it any more";
+                    self.issue(Issue::new("cloud_only", &f.path, why));
+                }
+                _ => rest.push(f),
+            }
+        }
+        Ok(rest)
     }
 
     /// Finds the entry that each unexpected file belongs to.
@@ -473,7 +556,7 @@ impl<F: Fs, S: State> Scan<'_, F, S> {
                         parent: o.parent.clone(),
                         name: o.name.clone(),
                     });
-                    self.check_file(b, o.parent, o.name, o.path, o.meta.stat);
+                    self.check_file(b, o.parent, o.name, o.path, o.meta);
                 }
                 None => rest.push(o),
             }
@@ -483,7 +566,7 @@ impl<F: Fs, S: State> Scan<'_, F, S> {
         for o in rest {
             match o.here {
                 Some(b) if self.bound.insert(b.id.clone()) => {
-                    self.check_file(b, o.parent, o.name, o.path, o.meta.stat)
+                    self.check_file(b, o.parent, o.name, o.path, o.meta)
                 }
                 _ => unknown.push(Odd { here: None, ..o }),
             }
@@ -505,13 +588,14 @@ impl<F: Fs, S: State> Scan<'_, F, S> {
                     parent: o.parent.clone(),
                     name: o.name.clone(),
                 });
-                self.check_file(b, o.parent, o.name, o.path, o.meta.stat);
+                self.check_file(b, o.parent, o.name, o.path, o.meta);
             } else {
                 self.read.push(ToRead {
                     parent: o.parent,
                     name: o.name,
                     path: o.path,
                     stat: o.meta.stat,
+                    cloud: o.meta.cloud,
                     known: None,
                 });
             }
@@ -545,6 +629,7 @@ impl<F: Fs, S: State> Scan<'_, F, S> {
     /// Reads files, several at once. Returns whether there was time for all.
     fn read_files(&mut self) -> Result<bool> {
         let list = std::mem::take(&mut self.read);
+        let list = self.trust_marks(list)?;
         let (fs, opt) = (self.fs, self.opt);
         // A file dated in the future would never settle, so only the past counts.
         let quiet = |s: &Stat| {

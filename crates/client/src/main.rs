@@ -2,7 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use serde_json::{Value, json};
-use trove_client::{Result, VERSION, config, control::Remote, engine::Engine, system};
+use trove_client::{Result, VERSION, cloud, config, control::Remote, engine::Engine, system};
 
 const HELP: &str = "trove-engine keeps folders of this computer in sync with a Trove server.
 
@@ -18,7 +18,8 @@ const HELP: &str = "trove-engine keeps folders of this computer in sync with a T
   pause [MINUTES], resume
   sync                       check everything now
   autostart on|off           start by itself
-  disconnect                 forget the server; all files stay
+  disconnect                 forget the server; all files stay, except those that are online only
+  detach                     make on-demand folders ordinary ones again, before Trove is uninstalled
   quit";
 
 fn main() {
@@ -63,6 +64,16 @@ fn main() {
                 eprintln!("error: {e}");
                 std::process::exit(1);
             }
+            return;
+        }
+        ["detach"] => {
+            // Works without an engine, because the engine must not be running.
+            for f in config::Config::load(&home).unwrap_or_default().folders {
+                if let Err(e) = cloud::detach(&f.path, &f.folder_id) {
+                    eprintln!("error: {}: {e}", f.path.display());
+                }
+            }
+            cloud::detach_others(&[]);
             return;
         }
         ["--version" | "version"] => return println!("trove-engine {VERSION}"),

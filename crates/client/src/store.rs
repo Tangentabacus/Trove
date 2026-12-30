@@ -1,7 +1,7 @@
 //! What the engine remembers about one folder, in a database of its own (docs/protocol.md §7.1).
 
 use crate::Result;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use std::path::Path;
 use trove_core::{
     hash::{Content, Hash},
@@ -109,14 +109,24 @@ impl Sql {
         self.set_position(&Position { batch, ..Position::default() })
     }
 
-    /// The blocks of a content that the server has.
-    pub fn content(&self, h: &Hash) -> Result<Option<Content>> {
-        let row: Option<(i64, Vec<u8>)> = self
-            .c
-            .prepare_cached("SELECT size, blocks FROM content WHERE hash=?1")?
-            .query_row([h.as_bytes()], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?;
-        Ok(row.and_then(|(size, b)| unpack(size, &b)))
+    /// Only for looking things up, beside the connection that writes.
+    pub fn open_to_read(path: &Path) -> Result<Sql> {
+        let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        c.busy_timeout(std::time::Duration::from_secs(10))?;
+        Ok(Sql { c })
+    }
+
+    /// Whether the folder was an on-demand folder the last time.
+    pub fn was_on_demand(&self) -> Result<bool> {
+        Ok(self.c.query_row("SELECT EXISTS (SELECT 1 FROM note WHERE name='on_demand')", [], |r| r.get(0))?)
+    }
+    pub fn set_on_demand(&self, on: bool) -> Result<()> {
+        let q = if on {
+            "INSERT OR REPLACE INTO note VALUES ('on_demand', '1')"
+        } else {
+            "DELETE FROM note WHERE name='on_demand'"
+        };
+        Ok(self.c.execute_batch(q)?)
     }
 
     /// How many files there are here, and their size.
@@ -159,7 +169,8 @@ impl Sql {
     /// Drops what nothing refers to any more.
     pub fn tidy(&self) -> Result<()> {
         self.c.execute(
-            "DELETE FROM content WHERE hash NOT IN (SELECT content FROM remote WHERE content IS NOT NULL)",
+            "DELETE FROM content WHERE hash NOT IN (SELECT content FROM remote WHERE content IS NOT NULL)
+             AND hash NOT IN (SELECT content FROM base WHERE content IS NOT NULL)",
             [],
         )?;
         Ok(())
@@ -207,6 +218,14 @@ impl State for Sql {
             })
         };
         Ok(q.query_row([id], row).optional()?)
+    }
+    fn content(&self, h: &Hash) -> Result<Option<Content>> {
+        let row: Option<(i64, Vec<u8>)> = self
+            .c
+            .prepare_cached("SELECT size, blocks FROM content WHERE hash=?1")?
+            .query_row([h.as_bytes()], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(row.and_then(|(size, b)| unpack(size, &b)))
     }
     fn put_base(&mut self, b: Base) -> Result<()> {
         self.c

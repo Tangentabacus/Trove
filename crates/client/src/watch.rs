@@ -132,6 +132,8 @@ mod windows {
         let mut buf = vec![0u32; 16 << 10];
         let what = win::FILE_NOTIFY_CHANGE_FILE_NAME
             | win::FILE_NOTIFY_CHANGE_DIR_NAME
+            // Right-clicking "Free up space" is a change of attributes.
+            | win::FILE_NOTIFY_CHANGE_ATTRIBUTES
             | win::FILE_NOTIFY_CHANGE_SIZE
             | win::FILE_NOTIFY_CHANGE_LAST_WRITE;
         while !stop.load(Ordering::SeqCst) {

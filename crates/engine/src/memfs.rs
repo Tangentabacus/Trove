@@ -1,12 +1,12 @@
 //! A file system in memory, with stuck files and crashes on demand, for the convergence tests.
 
-use crate::fs::{FileKind, Fs, Listed, Meta, Stat, join, split};
+use crate::fs::{Cloud, FileKind, Fs, Listed, Meta, Stat, join, split};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{self, ErrorKind::*},
     sync::{Mutex, MutexGuard},
 };
-use trove_core::hash::Content;
+use trove_core::hash::{Content, Hash};
 
 struct Node {
     kind: FileKind,
@@ -15,6 +15,8 @@ struct Node {
     mtime_ns: i64,
     change_ns: i64,
     birth_ns: i64,
+    cloud: Cloud,
+    stands_for: Option<Hash>,
 }
 
 struct Inner {
@@ -28,6 +30,8 @@ struct Inner {
     identity: bool,
     shift: u64,
     trace: Option<String>,
+    /// Set in an on-demand folder: what files that are online only have in them.
+    online: Option<HashMap<Hash, Vec<u8>>>,
 }
 
 pub struct MemFs(Mutex<Inner>);
@@ -44,6 +48,7 @@ impl MemFs {
             identity,
             shift: 0,
             trace: None,
+            online: None,
         };
         i.add(FileKind::Dir);
         let fs = MemFs(Mutex::new(i));
@@ -62,6 +67,51 @@ impl MemFs {
     /// The next `n` changes succeed and everything after them fails, until [`MemFs::reboot`].
     pub fn crash_after(&self, n: u32) {
         self.lock().fuse = Some(n);
+    }
+    /// Makes it an on-demand folder.
+    pub fn set_on_demand(&self) {
+        self.lock().online = Some(HashMap::new());
+    }
+    /// Says what will be downloaded for a content.
+    pub fn know(&self, h: &Hash, data: &[u8]) {
+        if let Some(o) = &mut self.lock().online {
+            o.insert(*h, data.to_vec());
+        }
+    }
+    /// The system frees every file that it may free and that `choose` picks, as Storage Sense does.
+    pub fn free_some(&self, mut choose: impl FnMut() -> bool) {
+        let mut i = self.lock();
+        let now = i.clock_ns;
+        let mut ids: Vec<u64> = i.nodes.keys().copied().collect();
+        ids.sort();
+        for id in ids {
+            let n = i.nodes.get_mut(&id).expect("listed");
+            if n.kind == FileKind::File && n.cloud.in_sync && !n.cloud.keep && choose() {
+                assert_eq!(Some(Content::of(&n.data).hash), n.stands_for, "marked in sync, but it is not");
+                n.cloud.online = true;
+                n.change_ns = now;
+            }
+        }
+    }
+    /// Downloads a file, as opening it does.
+    pub fn open(&self, path: &str) {
+        let mut i = self.lock();
+        let now = i.clock_ns;
+        if let Ok(Some(id)) = i.find(path) {
+            let n = i.nodes.get_mut(&id).expect("found");
+            if std::mem::take(&mut n.cloud.online) {
+                n.change_ns = now;
+            }
+        }
+    }
+    /// What a right click in the file manager does.
+    pub fn wish(&self, path: &str, keep: bool) {
+        let mut i = self.lock();
+        let now = i.clock_ns;
+        if let Ok(Some(id)) = i.find(path) {
+            let n = i.nodes.get_mut(&id).expect("found");
+            (n.cloud.keep, n.cloud.free, n.change_ns) = (keep, !keep, now);
+        }
     }
     /// Prints every change from now on, under this name.
     pub fn trace(&self, name: &str) {
@@ -99,6 +149,7 @@ impl MemFs {
         };
         let n = i.nodes.get_mut(&id).expect("linked");
         (n.data, n.mtime_ns, n.change_ns) = (data.to_vec(), mtime_ms * 1_000_000, now);
+        (n.cloud.in_sync, n.cloud.online) = (false, false);
         Ok(())
     }
     pub fn data(&self, path: &str) -> io::Result<Vec<u8>> {
@@ -161,7 +212,16 @@ impl Inner {
     }
     fn add(&mut self, kind: FileKind) -> u64 {
         let t = self.clock_ns;
-        let n = Node { kind, data: vec![], kids: BTreeMap::new(), mtime_ns: t, change_ns: t, birth_ns: t };
+        let n = Node {
+            kind,
+            data: vec![],
+            kids: BTreeMap::new(),
+            mtime_ns: t,
+            change_ns: t,
+            birth_ns: t,
+            cloud: Cloud::default(),
+            stands_for: None,
+        };
         self.nodes.insert(self.next, n);
         self.next += 1;
         self.next - 1
@@ -219,7 +279,10 @@ impl Inner {
             file_id.extend(n.birth_ns.to_le_bytes());
         }
         let stat = Stat { size: n.data.len() as u64, mtime_ns: n.mtime_ns, change_ns: n.change_ns, file_id };
-        Meta { kind: n.kind, stat }
+        Meta { kind: n.kind, stat, cloud: n.cloud }
+    }
+    fn here(&self, id: u64) -> io::Result<()> {
+        if self.nodes[&id].cloud.online { Err(io::Error::other("this would download it")) } else { Ok(()) }
     }
     fn usable(&self, id: u64) -> io::Result<()> {
         if self.locked.contains(&id) { Err(ResourceBusy.into()) } else { Ok(()) }
@@ -249,6 +312,7 @@ impl Fs for MemFs {
         let i = self.lock();
         let id = i.find(path)?.ok_or(NotFound)?;
         i.usable(id)?;
+        i.here(id)?;
         Ok(Content::of(&i.nodes[&id].data))
     }
     fn mkdir(&self, path: &str) -> io::Result<()> {
@@ -298,6 +362,7 @@ impl Fs for MemFs {
         i.tick()?;
         let src = i.find(from)?.ok_or(NotFound)?;
         i.usable(src)?;
+        i.here(src)?;
         let id = i.add(FileKind::File);
         let data = i.nodes[&src].data.clone();
         i.nodes.get_mut(&id).expect("added").data = data;
@@ -313,5 +378,59 @@ impl Fs for MemFs {
     }
     fn sync_dir(&self, _: &str) -> io::Result<()> {
         if self.lock().crashed { Err(io::Error::other("crashed")) } else { Ok(()) }
+    }
+    fn on_demand(&self) -> bool {
+        self.lock().online.is_some()
+    }
+    fn stands_for(&self, path: &str) -> io::Result<Option<(Stat, Hash)>> {
+        let i = self.lock();
+        let id = i.find(path)?.ok_or(NotFound)?;
+        let n = &i.nodes[&id];
+        let h = n.stands_for.filter(|_| n.cloud.in_sync || n.cloud.online);
+        Ok(h.map(|h| (i.meta(id).stat, h)))
+    }
+    fn make_online(&self, path: &str, size: u64, mtime_ms: i64, content: &Hash) -> io::Result<()> {
+        let mut i = self.lock();
+        i.tick()?;
+        let data = i.online.as_ref().and_then(|o| o.get(content).cloned()).ok_or(NotFound)?;
+        assert_eq!(data.len() as u64, size);
+        let id = i.add(FileKind::File);
+        let n = i.nodes.get_mut(&id).expect("added");
+        (n.data, n.mtime_ns, n.stands_for) = (data, mtime_ms * 1_000_000, Some(*content));
+        n.cloud = Cloud { marked: true, in_sync: true, online: true, ..Cloud::default() };
+        i.link(path, id)
+    }
+    fn mark(&self, path: &str, stat: &Stat, content: Option<&Hash>, keep: bool) -> io::Result<Stat> {
+        let mut i = self.lock();
+        i.tick()?;
+        let id = i.find(path)?.ok_or(NotFound)?;
+        i.usable(id)?;
+        if i.nodes[&id].kind == FileKind::File && !i.meta(id).stat.unchanged(stat) {
+            return Err(ResourceBusy.into());
+        }
+        let now = i.clock_ns;
+        let n = i.nodes.get_mut(&id).expect("found");
+        (n.cloud.marked, n.cloud.in_sync, n.change_ns) = (true, true, now);
+        n.cloud.keep |= keep;
+        n.stands_for = content.copied();
+        Ok(i.meta(id).stat)
+    }
+    fn free(&self, path: &str) -> io::Result<Stat> {
+        let mut i = self.lock();
+        i.tick()?;
+        let id = i.find(path)?.ok_or(NotFound)?;
+        i.usable(id)?;
+        let now = i.clock_ns;
+        let n = i.nodes.get_mut(&id).expect("found");
+        assert!(n.cloud.in_sync);
+        n.cloud.online = n.kind == FileKind::File;
+        (n.cloud.free, n.change_ns) = (false, now);
+        Ok(i.meta(id).stat)
+    }
+    fn unmark(&self, path: &str) {
+        let mut i = self.lock();
+        if let Ok(Some(id)) = i.find(path) {
+            i.nodes.get_mut(&id).expect("found").cloud.in_sync = false;
+        }
     }
 }
