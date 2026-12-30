@@ -284,7 +284,7 @@ const choose = async first => {
     shared.length > 0 && [h('h2', 'On this computer already, for everyone'), shared.map(f => h('div.card', h('div.row', h('div.grow', h('b', f.name), h('div.soft.small.path', f.path)), button('Open', () => ask('open_folder', { folder_id: f.folder_id, everyone: true }), 'plain'))))],
     h('h2', 'Folders on this computer'),
     h('p.soft.small', 'These stay where they are. Trove keeps a copy on the server, and on your other computers if you add them there.'),
-    key, p.personal.map(f => row(f, false)), more].flat().filter(Boolean));
+    key, p.personal.map(f => row(f, false)), more].flat(2).filter(Boolean));
   show('choose', h('h1', first ? 'What should be on this computer?' : 'Add a folder'), h('p', 'You can change this at any time.'), list,
     h('div.row', { style: 'margin-top:1.1rem' }, start, button(first ? 'Later' : 'Cancel', async () => { await ask('setup_done'); view = 'main'; shown = ''; await tick(); })));
 };
