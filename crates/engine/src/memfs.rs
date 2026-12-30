@@ -129,6 +129,9 @@ impl MemFs {
         (i.fuse, i.crashed) = (fuse, crashed);
         v
     }
+    pub fn crashed(&self) -> bool {
+        self.lock().crashed
+    }
     pub fn reboot(&self) -> bool {
         let mut i = self.lock();
         i.fuse = None;

@@ -311,7 +311,7 @@ If one entry fails to apply, such as a file open in another program, it becomes 
 
 **Never overwrite blindly.** Before replacing or deleting a file, check that its size, mtime, change time and file ID still match. Then rename the old file into `staging/`, put the new one in place without replacing anything that has appeared there, and check the old one again. If it changed at the last moment, put it back under a conflict name, and the next scan uploads it. Only then discard it, with two exceptions: the server keeps it as an old version, and any device moves it to `.trove/kept/` for 30 days if its `base` is older than the entry's `lost_at`, or during a reconcile (§8), because the server may have no copy. New files are flushed to disk before `base` is updated.
 
-After a crash, items left in `staging/` are compared with `base` and either finished or put back. `base` is never ahead of the disk, so the worst case is repeated work.
+The old file leaves `staging/` only after the round is safely written down in `base`. After a crash, items left in `staging/` are compared with `base` and either finished or put back. Without the old file, a name that now holds another file would look like an edit by the user. `base` is never ahead of the disk, so the worst case is repeated work.
 
 ### 7.5 Viewers
 

@@ -486,6 +486,11 @@ impl Sim {
                     },
                 )?;
                 self.failed[i] = applied.failed;
+                if !c.fs.crashed() {
+                    // Written down, and only then the old files go.
+                    saved = c.saved.clone();
+                    c.clear(applied.old);
+                }
                 for (id, new) in applied.settled {
                     if !lossy || rng.chance(0.8) {
                         let t = c.tend(&id, new)?;
@@ -497,7 +502,7 @@ impl Sim {
         })();
         if self.clients[i].fs.reboot() {
             self.clients[i].saved = saved;
-            self.clients[i].restart().map_err(|e| format!("restart: {e}"))?;
+            self.clients[i].restart(now).map_err(|e| format!("restart: {e}"))?;
             return Ok(());
         }
         run.map_err(|e| format!("device {i}: {e}"))

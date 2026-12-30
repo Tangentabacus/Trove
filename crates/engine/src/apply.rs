@@ -95,7 +95,9 @@ pub fn select<F: Fs, S: State>(
             }
             None => None,
             Some(b) if r.matches(&b) => {
-                sel.settled.push(id);
+                // In a directory that `base` does not know, it is at no place at all.
+                let there = st.base_path(Some(&id))?.is_some();
+                if there { &mut sel.settled } else { &mut sel.forget }.push(id);
                 continue;
             }
             Some(b) => {
@@ -139,6 +141,8 @@ pub fn select<F: Fs, S: State>(
     let mut names: HashMap<EntryId, HashMap<String, String>> = HashMap::new();
     let mut top_names: Option<HashMap<String, String>> = None;
     let mut checked = HashSet::new();
+    // Whether the parents that stay where they are, are there.
+    let mut dirs: HashMap<EntryId, bool> = HashMap::new();
     loop {
         let mut bad = Vec::new();
         for (id, (r, from, _)) in &cand {
@@ -168,9 +172,28 @@ pub fn select<F: Fs, S: State>(
             }
             // The parent has to be on this disk, now or after this round.
             if let Some(p) = &r.parent {
-                let there = match cand.get(p) {
-                    Some((pr, ..)) => !pr.deleted,
-                    None => st.base(p)?.is_some(),
+                let there = match (cand.get(p), dirs.get(p)) {
+                    (Some((pr, ..)), _) => !pr.deleted,
+                    (None, Some(known)) => *known,
+                    (None, None) => {
+                        // `base` can be behind the disk. Another directory may be about to take the place.
+                        let there = match (st.base(p)?, st.base_path(Some(p))?) {
+                            (Some(b), Some(path)) => {
+                                let there = is_dir_at(fs, &path);
+                                if !there {
+                                    sel.look.dirs.insert(b.parent);
+                                }
+                                there
+                            }
+                            (Some(_), None) => {
+                                sel.forget.push(p.clone());
+                                false
+                            }
+                            (None, _) => false,
+                        };
+                        dirs.insert(p.clone(), there);
+                        there
+                    }
                 };
                 if !there {
                     bad.push(id.clone());
@@ -677,13 +700,14 @@ pub fn put_back<F: Fs>(fs: &F, spot: &str, to: &str) -> Option<String> {
 
 /// After a crash, puts back or retires whatever was left in staging. Call before the first scan.
 ///
-/// `known` says whether a content is accounted for elsewhere, and takes the file if so. The entries
+/// `known` says whether a content is accounted for elsewhere, and takes the file if so. Its last argument is
+/// whether the round was written down, so that only taking the file was left to do. The entries
 /// returned must be forgotten in `base`: their file was in between two places, and forgetting makes it
 /// arrive again, where a missing file would look like a deletion.
 pub fn recover<F: Fs, S: State>(
     fs: &F,
     st: &S,
-    mut known: impl FnMut(&str, &str, &Hash) -> Result<bool>,
+    mut known: impl FnMut(&str, &str, &Hash, bool) -> Result<bool>,
 ) -> Result<Vec<EntryId>> {
     let mut asides = Vec::new();
     for n in fs.names(STAGING)? {
@@ -716,7 +740,14 @@ pub fn recover<F: Fs, S: State>(
     for (id, path) in asides {
         let name = st.base(&id)?.map_or_else(|| format!("recovered-{id}"), |b| b.name);
         let is_file = matches!(fs.stat(&path)?, Some(m) if m.kind == FileKind::File);
-        if is_file && known(&id, &path, &hash_of(fs, &path)?)? {
+        // The file that took its place is the one that `base` has.
+        let done = match (st.base(&id)?, st.base_path(Some(&id))?) {
+            (Some(b), Some(p)) => matches!(fs.stat(&p), Ok(Some(m)) if is_clean(&b, m.kind, &m.stat)),
+            _ => false,
+        };
+        if is_file && done {
+            known(&id, &path, &hash_of(fs, &path)?, true)?;
+        } else if is_file && known(&id, &path, &hash_of(fs, &path)?, false)? {
             forget.push(id);
         } else {
             put_back(fs, &path, &name);
