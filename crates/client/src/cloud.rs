@@ -270,6 +270,10 @@ mod windows_side {
             source.log(&format!("File Explorer does not take the folder: {e}"));
             if !registered(dir) {
                 register_plainly(dir, folder, frees)?;
+            } else if windows_frees(dir) != Some(frees)
+                && let Err(e) = register_plainly(dir, folder, frees)
+            {
+                source.log(&format!("Windows does not hear whether it may free files: {e}"));
             }
         }
         in_sync(dir);
