@@ -27,7 +27,7 @@ HTTP/2 over TLS 1.3 with the device token as a bearer credential. TLS pinning is
 | Event | Data | The device then |
 |---|---|---|
 | `head` | `{"folder_id"}` | pulls that folder |
-| `wanted` | `{"folder_id"}` | calls `list_wanted_contents` |
+| `wanted` | `{"folder_id"}` | calls `list_wanted_contents`, as it also does after connecting and once an hour ([storage.md §6](storage.md#6-verification)) |
 | `access` | `{}` | calls `get_self`, because its folders or roles changed |
 | `bye` | `{"reason"}` | for `shutdown`, reconnects; for `revoked`, follows [client.md §4](client.md#4-staying-connected) |
 

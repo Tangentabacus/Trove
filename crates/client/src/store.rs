@@ -185,6 +185,20 @@ impl Sql {
         Ok(all)
     }
 
+    /// The files here that have one of these contents, as far as this computer knows.
+    pub fn having(&self, wanted: &HashSet<Hash>) -> Result<Vec<Base>> {
+        let sql = format!("SELECT {BASE} FROM base WHERE kind='file' ORDER BY entry_id");
+        let mut q = self.c.prepare(&sql)?;
+        let mut rows = q.query([])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            if hash(r, 4)?.is_some_and(|h| wanted.contains(&h)) {
+                out.push(base_row(r)?);
+            }
+        }
+        Ok(out)
+    }
+
     /// Files and directories that got a name for conflicts, as far as this computer has them.
     pub fn conflicts(&self) -> Result<Vec<Base>> {
         let sql = format!("SELECT {BASE} FROM base WHERE name LIKE '% (conflict copy%' ORDER BY entry_id");

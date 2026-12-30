@@ -1037,3 +1037,60 @@ async fn for_everybody() {
     }
     c.stop().await;
 }
+
+/// The server's disk damages files while no computer is there, and while one is (docs/storage.md §6).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_good_copy_repairs_the_server() {
+    use std::os::unix::fs::{FileExt, MetadataExt};
+    let w = World::new().await;
+    let mut a = Computer::new(&w, &w.admin.token.clone()).await;
+    let all = [("small.txt", body(5000, 1)), ("film.mov", body(9_000_000, 2)), ("edited.txt", body(6000, 3))];
+    for (n, data) in &all {
+        fs::write(a.at(n), data).unwrap();
+        has(&w.files().join(n), data, || a.status()).await;
+    }
+    a.settled().await;
+    // The disk changes a byte. The file system does not notice, so its recorded times are set to match.
+    let damage = |n: &str| {
+        let file = w.files().join(n);
+        fs::OpenOptions::new().write(true).open(&file).unwrap().write_all_at(b"X", 100).unwrap();
+        let m = fs::metadata(&file).unwrap();
+        let times = [m.mtime() * 1_000_000_000 + m.mtime_nsec(), m.ctime() * 1_000_000_000 + m.ctime_nsec()];
+        let sql = "UPDATE library SET mtime_ns=?1, change_ns=?2, verified_at=1 WHERE name=?3";
+        assert_eq!(w.db().execute(sql, (times[0], times[1], n)).unwrap(), 1);
+    };
+    let damaged = || {
+        let q = "SELECT count(*) FROM library WHERE damaged=1";
+        w.db().query_row(q, [], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    let verify = || {
+        let app = w.app().clone();
+        std::thread::spawn(move || trove_server::library::verify(&app));
+    };
+
+    // Nobody hears about it at first.
+    a.stop().await;
+    damage("film.mov");
+    damage("edited.txt");
+    verify();
+    until("the damage is noticed", || damaged() == 2).await;
+    // What was edited here since is no good copy of what the server had.
+    fs::write(a.at("edited.txt"), "a newer version").unwrap();
+    a.start();
+    has(&w.files().join("film.mov"), &all[1].1, || a.status()).await;
+    has(&w.files().join("edited.txt"), b"a newer version", || a.status()).await;
+    until("nothing is damaged", || damaged() == 0).await;
+    a.settled().await;
+
+    // The computer is there and hears about it. It is the same file that was repaired before.
+    damage("film.mov");
+    damage("small.txt");
+    // Verification looks for the files that were read the longest ago every few minutes.
+    verify();
+    has(&w.files().join("film.mov"), &all[1].1, || a.status()).await;
+    has(&w.files().join("small.txt"), &all[0].1, || a.status()).await;
+    until("nothing is damaged", || damaged() == 0).await;
+    a.settled().await;
+    a.feels("ok").await;
+    assert_eq!(names(&a.at("")), ["edited.txt", "film.mov", "small.txt"]);
+}
