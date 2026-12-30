@@ -546,7 +546,7 @@ fn tell(h: &Value, told: &mut HashSet<String>, shown: Option<&Shown>) {
     let id = |p: &Value| p["id"].as_str().unwrap_or("").to_string();
     let new: Vec<&&Value> = here.iter().filter(|p| !told.contains(&id(p))).collect();
     let looking = shown.is_some_and(|s| unsafe { GetForegroundWindow() } as isize == s.window.hwnd());
-    if let (Some(p), false) = (new.first(), looking) {
+    if let (Some(p), false, true) = (new.first(), looking, h["notify"] != false) {
         let title = match new.len() {
             1 => p["title"].as_str().unwrap_or("").to_string(),
             n => format!("{n} things need your attention"),
