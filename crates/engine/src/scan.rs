@@ -7,7 +7,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map::Entry, hash_map},
     io,
     sync::{
         Mutex,
@@ -113,8 +113,9 @@ pub struct Diff {
     pub tend: Vec<EntryId>,
     /// Files that were changed while part of them is online only. They have to be complete to be read.
     pub incomplete: Vec<String>,
-    /// Files that are online only, belong to no entry, and stand for a content that the index does not know.
-    /// They are left from an earlier state, and there is nothing in them.
+    /// Files that are online only and stand for a content that the index does not know, while their entry is
+    /// unknown, deleted, or has moved on to another content. They are left from an earlier state, and there is
+    /// nothing in them.
     pub stale: Vec<String>,
 }
 
@@ -279,6 +280,7 @@ impl<F: Fs, S: State> Scan<'_, F, S> {
         if !stat.has_identity() {
             return Ok(None);
         }
+        let mut found = None;
         for b in self.st.base_by_file_id(&stat.file_id)? {
             if b.kind != kind || self.bound.contains(&b.id) {
                 continue;
@@ -288,10 +290,22 @@ impl<F: Fs, S: State> Scan<'_, F, S> {
                 None => false,
             };
             if !still_there {
-                return Ok(Some(b));
+                if self.stands(&b)? {
+                    return Ok(Some(b));
+                }
+                found = found.or(Some(b));
             }
         }
-        Ok(None)
+        Ok(found)
+    }
+
+    /// Whether an entry still is what `base` says, for all that is known here.
+    ///
+    /// A scan that did not get to the end can take a moved file for a new one, and then two entries in `base`
+    /// mean the same file. The file has to go to one that stands. Otherwise that one looks deleted, the other
+    /// gets its newer content, and nobody has what was in the file.
+    fn stands(&self, b: &Base) -> Result<bool> {
+        Ok(self.st.remote(&b.id)?.is_some_and(|r| !r.deleted && r.content == b.content))
     }
 
     /// An item that cannot sync must not look deleted.
@@ -536,7 +550,9 @@ impl<F: Fs, S: State> Scan<'_, F, S> {
                     f.stat = stat;
                     self.have_content(f, c)?;
                 }
-                None if f.cloud.online && f.known.is_none() => self.out.stale.push(f.path),
+                None if f.cloud.online && !f.known.as_ref().map_or(Ok(false), |b| self.stands(b))? => {
+                    self.out.stale.push(f.path)
+                }
                 None if f.cloud.online => {
                     let why = "The file is online only, and the server does not have it any more";
                     self.issue(Issue::new("cloud_only", &f.path, why));
@@ -578,7 +594,11 @@ impl<F: Fs, S: State> Scan<'_, F, S> {
         // 3. A file that went from one place and turned up in another with the same times.
         let mut lost: HashMap<(String, u64, i64, i64), Base> = HashMap::new();
         for b in self.lost_files()? {
-            lost.insert((b.name.clone(), b.stat.size, b.stat.mtime_ns, b.stat.change_ns), b);
+            match lost.entry((b.name.clone(), b.stat.size, b.stat.mtime_ns, b.stat.change_ns)) {
+                hash_map::Entry::Vacant(e) => drop(e.insert(b)),
+                hash_map::Entry::Occupied(mut e) if self.stands(&b)? => drop(e.insert(b)),
+                hash_map::Entry::Occupied(_) => {}
+            }
         }
         for o in unknown {
             let s = &o.meta.stat;
@@ -750,6 +770,14 @@ impl<F: Fs, S: State> Scan<'_, F, S> {
             {
                 by_content.entry(c).or_default().push(b.clone());
             }
+        }
+        for v in by_content.values_mut().filter(|v| v.len() > 1) {
+            // Taken from the end, so those that stand come last.
+            let mut stand = Vec::new();
+            for b in std::mem::take(v) {
+                if self.stands(&b)? { stand.push(b) } else { v.push(b) }
+            }
+            v.append(&mut stand);
         }
         if !by_content.is_empty() {
             let mut still_new = Vec::new();

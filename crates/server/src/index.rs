@@ -327,6 +327,11 @@ impl<'t, 'c> Commit<'t, 'c> {
                     return reject(self, kind, "unknown_parent");
                 };
                 if self.inside(&e.id, parent.as_deref())? {
+                    if e.name.starts_with(name::TEMP_PREFIX) {
+                        // It stepped aside for this move, and nothing else would give it a real name again.
+                        let parent = e.parent.clone();
+                        return self.move_to(e, parent, name);
+                    }
                     return self.superseded(&e, kind, "would_cycle");
                 }
                 if depth(self.tx.c, parent.as_deref())? >= name::MAX_DEPTH {

@@ -190,7 +190,7 @@ If an earlier operation in the batch was merged into another entry, later refere
 | Case | Result |
 |---|---|
 | The entry is deleted | `superseded: deleted` |
-| The target is inside the entry itself | `superseded: would_cycle` |
+| The target is inside the entry itself | `superseded: would_cycle`. An entry with a temporary name (§7.3) gets the name that was sent, where it is |
 | The target name is taken | Move it under a conflict name. `applied` |
 | Otherwise | `applied` |
 
@@ -285,7 +285,7 @@ Only these stop a whole folder: the user paused it, the device lost access, the 
 
 **Plan.** The difference between disk and `base`, less what is not ready, becomes operations. They are ordered so that each is valid when replayed in sequence against `base`: parents before children, a name vacated before it is reused, a directory emptied before it is deleted. A `base` parent that no longer exists counts as nowhere. When no operation can go next:
 
-1. If moves form a loop, such as two files swapping names, one goes first to a temporary top-level name, `.trove-move-<entry_id>`.
+1. If moves form a loop, such as two files swapping names, one goes first to a temporary top-level name, `.trove-move-<entry_id>`. This is done only when nothing in the loop is held back, so that the real name follows.
 2. If a new item is waiting only for its name, because the item that had it is stuck, create it under a conflict name (§6.4). Its data is then safe. Its local name is unchanged, so a later loop renames it on the server once the name is free.
 3. Otherwise, what remains waits for the next loop.
 

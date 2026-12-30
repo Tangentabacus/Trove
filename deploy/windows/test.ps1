@@ -64,7 +64,9 @@ function Explorer($path, $name) {
 function Sidebar {
     Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace' -ErrorAction SilentlyContinue | ForEach-Object {
         $k = "HKCU:\Software\Classes\CLSID\$($_.PSChildName)"
-        if ((Get-ItemProperty $k -ErrorAction SilentlyContinue).'System.IsPinnedToNameSpaceTree') { (Get-Item $k).GetValue('') }
+        # Read in one go, because Trove may be putting it up anew at this moment.
+        $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+        if ($p.'System.IsPinnedToNameSpaceTree') { $p.'(default)' }
     } | Where-Object { $_ -like 'Trove*' }
 }
 # Ends all of Trove. The icon goes first, because it would start the background program again.
