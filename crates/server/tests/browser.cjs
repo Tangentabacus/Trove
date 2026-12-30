@@ -680,6 +680,42 @@ let failed = 0;
       if (o > 1200) throw Error('too wide');
       await c5.close();
     });
+    await step('alerts', async () => {
+      const got = [];
+      const ntfy = require('http').createServer((q, r) => { let b = ''; q.on('data', d => { b += d; }); q.on('end', () => { got.push(JSON.parse(b)); r.end('{}'); }); });
+      await new Promise(r => ntfy.listen(8498, '127.0.0.1', r));
+      await p.click('.side a:has(span:text-is("Settings"))');
+      const row = t => p.locator('.card:has(h2:text-is("Alerts")) .row.between', { has: p.locator(`b:text-is("${t}")`) });
+      if (/null|undefined/.test(await p.locator('main').innerText())) throw Error('something is missing');
+      await row('Phone').getByRole('button', { name: 'Set up' }).click();
+      const topic = await p.textContent('dialog b.mono');
+      if (!/^trove-[a-z2-90]{14}$/.test(topic)) throw Error(topic);
+      await shot(p, 'alerts-phone');
+      await p.click('dialog summary');
+      await p.fill('dialog [name=url]', `http://127.0.0.1:8498/${topic}`);
+      await p.click('dialog button[type=submit]');
+      await p.waitForSelector('.toast:has-text("It should reach your phone")');
+      if (got[0]?.topic !== topic) throw Error(JSON.stringify(got));
+      await row('Email').getByRole('button', { name: 'Set up' }).click();
+      await p.fill('dialog [name=user]', 'sam@gmail.com');
+      await p.fill('dialog [name=password]', 'abcd efgh');
+      await p.waitForSelector('dialog a[href*=apppasswords]');
+      if (await p.inputValue('dialog [name=host]') !== 'smtp.gmail.com') throw Error('no server');
+      await shot(p, 'alerts-email');
+      await p.fill('dialog [name=user]', 'sam@mail.invalid');
+      await p.press('dialog [name=user]', 'Tab');
+      await p.fill('dialog [name=host]', 'mail.invalid');
+      await p.click('dialog button[type=submit]');
+      await p.waitForSelector('.toast.bad:has-text("The email was not sent")', { timeout: 25000 });
+      await row('Email').locator('.bad').waitFor();
+      await p.locator('.card:has(h2:text-is("Alerts"))').scrollIntoViewIfNeeded();
+      await shot(p, 'alerts');
+      for (const t of ['Email', 'Phone']) {
+        await row(t).getByRole('button', { name: 'Turn off' }).click();
+        await row(t).getByRole('button', { name: 'Set up' }).waitFor();
+      }
+      ntfy.close();
+    });
     await step('sign out', async () => {
       await p.click('.side a:has(span:text-is("Settings"))');
       await p.click('button:has-text("Sign out")');

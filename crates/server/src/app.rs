@@ -1,6 +1,7 @@
 //! What every part of the server shares.
 
 use crate::{
+    alerts::Alerts,
     auth::{Limiter, Seen},
     config::Config,
     db::{Db, Effects},
@@ -97,6 +98,7 @@ pub struct App {
     /// Requests that move data right now. Background work steps aside for them.
     pub busy: AtomicU64,
     pub last_scrub: AtomicI64,
+    pub alerts: Alerts,
     /// Settings changed, so names may have to be announced or certificates renewed.
     pub reconfigured: tokio::sync::Notify,
     pub stopping: AtomicBool,
@@ -131,6 +133,7 @@ impl App {
     ) -> Result<Arc<App>> {
         let config = db.read(Config::load)?;
         let setup = db.read(no_keys)?;
+        let alerts = db.read(Alerts::load)?;
         let transfer_total = machine.transfer_bytes();
         Ok(Arc::new(App {
             db,
@@ -153,6 +156,7 @@ impl App {
             transfer_total,
             busy: AtomicU64::new(0),
             last_scrub: AtomicI64::new(0),
+            alerts,
             reconfigured: tokio::sync::Notify::new(),
             stopping: AtomicBool::new(false),
         }))
@@ -229,6 +233,9 @@ impl App {
         {
             *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(c);
             self.reconfigured.notify_one();
+        }
+        if fx.alerts {
+            crate::alerts::reload(self);
         }
         if self.open_setup() {
             self.recheck_setup();

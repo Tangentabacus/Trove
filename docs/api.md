@@ -64,12 +64,16 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `get_config` | `GET /api/v1/config` | audit.read | read | yes | `api.called` |
 | `update_config` | `PATCH /api/v1/config` | config.write | high | yes | `config.updated` |
 | `create_snapshot` | `POST /api/v1/snapshot` | admin | low | yes | `server.snapshot` |
+| `get_alerts` | `GET /api/v1/alerts` | admin | read | yes | `api.called` |
+| `update_alerts` | `PATCH /api/v1/alerts` | admin | high | no | `config.updated` |
+| `test_alerts` | `POST /api/v1/alerts/test` | admin | low | yes | `server.alert` |
 
 - `get_health` returns `{"status": "ok" | "setup_required", "version", "api": ["v1"]}`.
 - `check_setup` takes `code`. It returns the checks with their results, the places files could live with their free space, and a suggested value for every answer `run_setup` takes.
 - `run_setup` takes `code`, `label`, and optionally `server_name`, `address`, `library`, `folder` (a new name, or a `directory` to adopt), `retention_days` and `min_free_bytes`. Anything left out gets the suggested value. It returns the same as `create_key`.
-- `get_status` returns uptime, disk use and free space, counts of keys, devices, folders and files, space used by old versions, the last snapshot and scrub, damaged files, missing folders, silent devices, open issues, and the number of `denied` and `failed` events in the last 24 hours.
+- `get_status` returns uptime, disk use and free space, counts of keys, devices, folders and files, space used by old versions, the last snapshot and scrub, damaged files, missing folders, silent devices, open issues, `problems` ([alerts.md §1](alerts.md#1-problems)), and the number of `denied` and `failed` events in the last 24 hours.
 - `update_config` is `high` because shortening a retention period destroys data.
+- `get_alerts`, `update_alerts` and `test_alerts` are described in [alerts.md](alerts.md).
 
 ## 4. Self, keys and devices
 

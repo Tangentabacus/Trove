@@ -2,6 +2,7 @@
 //! tool manifest, `/mcp` and `/ai-guide` are all made from it.
 
 use crate::{
+    alerts,
     app::App,
     auth::{Caller, Who},
     db::Tx,
@@ -384,6 +385,19 @@ ops! {
     create_snapshot POST "/api/v1/snapshot", "admin", Low, yes, "server.snapshot",
         "Write a backup snapshot of the database now. One is also written every night.", "bytes and ms.",
         [], Raw(status::create_snapshot);
+    get_alerts GET "/api/v1/alerts", "admin", Read, yes, API,
+        "Where the server sends word of serious problems. The problems themselves are in get_status.",
+        "email and push, each null if it is not used, and failed: the ways that did not work the last time, with the reason.",
+        [], R(alerts::get_alerts);
+    update_alerts PATCH "/api/v1/alerts", "admin", High, no, "config.updated",
+        "Choose where alerts go: by email, to a phone through ntfy, both or neither. Null turns a way off.", "The same as get_alerts, without failed.",
+        [b("email", Json(r#"{"type":"object","required":["to","host"],"properties":{"to":{"type":"string"},"host":{"type":"string"},"port":{"type":"integer"},"user":{"type":"string"},"password":{"type":"string"},"from":{"type":"string"}}}"#),
+           "The recipient, and the mail server that sends it").or_null(),
+         b("push", Json(r#"{"type":"object","required":["url"],"properties":{"url":{"type":"string"}}}"#),
+           "The address of an ntfy topic, such as https://ntfy.sh/a-long-secret-name").or_null()], W(alerts::update_alerts);
+    test_alerts POST "/api/v1/alerts/test", "admin", Low, yes, "server.alert",
+        "Send a test message by every way that is set up.", "For email and phone, whether it was sent, and if not, why.",
+        [], Raw(alerts::test_alerts);
 
     // Self, keys and devices
     get_self GET "/api/v1/self", "any", Read, yes, API,
