@@ -2,7 +2,7 @@
 
 use crate::Result;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 use trove_core::{
     hash::{Content, Hash},
     id::EntryId,
@@ -140,6 +140,20 @@ impl Sql {
         Ok(self.c.query_row("SELECT count(*), ifnull(sum(size),0) FROM base WHERE kind='file'", [], |r| {
             Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
         })?)
+    }
+
+    /// The files here that have one of these contents, as far as this computer knows.
+    pub fn having(&self, wanted: &HashSet<Hash>) -> Result<Vec<Base>> {
+        let sql = format!("SELECT {BASE} FROM base WHERE kind='file' ORDER BY entry_id");
+        let mut q = self.c.prepare(&sql)?;
+        let mut rows = q.query([])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            if hash(r, 4)?.is_some_and(|h| wanted.contains(&h)) {
+                out.push(base_row(r)?);
+            }
+        }
+        Ok(out)
     }
 
     /// Files and directories that got a name for conflicts, as far as this computer has them.

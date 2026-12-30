@@ -1093,7 +1093,10 @@ fn hints(shared: &Shared, link: &Link) -> Option<Fail> {
         if link.stop.load(Ordering::Relaxed) {
             return Err("stopped".into());
         }
-        shared.streaming.store(true, Ordering::Relaxed);
+        if !shared.streaming.swap(true, Ordering::Relaxed) {
+            // Hints that came while nobody listened are lost.
+            shared.tell(None, || Msg::Wanted);
+        }
         buf.extend_from_slice(&b);
         while let Some(end) = buf.windows(2).position(|w| w == b"\n\n") {
             let event = String::from_utf8_lossy(&buf[..end]).into_owned();
@@ -1102,6 +1105,7 @@ fn hints(shared: &Shared, link: &Link) -> Option<Fail> {
             let data: Value = serde_json::from_str(field("data:")).unwrap_or_default();
             match field("event:") {
                 "head" => shared.tell(data["folder_id"].as_str(), || Msg::Pull),
+                "wanted" => shared.tell(data["folder_id"].as_str(), || Msg::Wanted),
                 "access" => shared.access_changed(),
                 _ => {}
             }

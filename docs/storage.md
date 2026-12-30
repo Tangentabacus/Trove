@@ -96,6 +96,8 @@ The `entry` row of a deleted file stays forever as a tombstone, so a device retu
 
 Every `scrub_interval_days` (default 30) the server reads each library file and checks it. If the hash is wrong and everything else, including the file system's change time, is as recorded, the disk has damaged the file. The ordinary scan applies the same test ([protocol.md §7.3](protocol.md#73-push)), so damage is never mistaken for an edit and sent to devices, whichever finds it first. The server logs `server.file_damaged`, stops serving that content, and asks devices for a good copy through `list_wanted_contents`. When one arrives it replaces the damaged file and logs `server.file_healed`.
 
+The app asks for that list whenever it connects, when the server sends `wanted`, and once an hour. It sends a file only if it is unchanged since it was in step, the user may change the folder, and all of it is on the computer. Each block is checked while it is sent, so a copy that is damaged too never counts as a good one. A file that is online only on every computer can come only from an old version, another file with the same content, or a backup.
+
 ## 7. Database
 
 `journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`. All writes go through one writer task; reads use a pool. The server refuses to start if `meta.schema_version` is newer than it knows. If it is older, it takes a snapshot and migrates in one transaction.

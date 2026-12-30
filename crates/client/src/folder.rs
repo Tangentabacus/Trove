@@ -46,6 +46,8 @@ use trove_engine::{
 pub enum Msg {
     /// The server has news.
     Pull,
+    /// The server's disk may have damaged files, and wants good copies.
+    Wanted,
     /// Something happened at this path.
     At(String),
     /// Look at this path right away.
@@ -220,6 +222,8 @@ struct Open {
     compared: bool,
     pull: bool,
     pull_at: Instant,
+    /// When to ask next whether the server wants good copies of damaged files.
+    wanted_at: Instant,
     /// Nothing is sent before then, because the server had trouble with the last batch.
     push_at: Instant,
     apply: bool,
@@ -348,6 +352,9 @@ impl Worker {
             if o.pull {
                 t = now;
             }
+            if o.compared {
+                t = t.min(o.wanted_at);
+            }
             if !o.marks.is_empty() {
                 t = t.min(o.push_at);
             }
@@ -382,6 +389,8 @@ impl Worker {
         let soon = Instant::now() + Duration::from_secs(2);
         match m {
             Msg::Pull => o.pull = true,
+            // Damage rarely comes alone, so there may be more in a moment.
+            Msg::Wanted => o.wanted_at = o.wanted_at.min(soon),
             Msg::At(p) => {
                 // What happens in Trove's own directory is its own business.
                 let own = p.split('/').next().is_some_and(|f| f.eq_ignore_ascii_case(".trove"));
@@ -507,6 +516,7 @@ impl Worker {
             compared: false,
             pull: true,
             pull_at: now,
+            wanted_at: now,
             push_at: now,
             apply: true,
             apply_at: now,
@@ -616,6 +626,9 @@ impl Worker {
         if o.compared && now >= o.apply_at && (o.apply || due) {
             return self.apply();
         }
+        if o.compared && now >= o.wanted_at {
+            return self.heal(&role);
+        }
         if o.compared && (!o.tend.is_empty() || o.tend_later.values().any(|l| l.1 <= now)) {
             return self.tend();
         }
@@ -678,6 +691,60 @@ impl Worker {
                 self.trouble_with(&f);
             }
             None => {}
+        }
+        Ok(())
+    }
+
+    /// Sends good copies of files that the server's disk damaged (docs/storage.md §6).
+    fn heal(&mut self, role: &str) -> Result<()> {
+        let o = self.open.as_mut().expect("it is open");
+        o.wanted_at = Instant::now() + 60 * MINUTE;
+        if role == "viewer" {
+            return Ok(());
+        }
+        #[derive(serde::Deserialize)]
+        struct Wanted {
+            contents: HashSet<Hash>,
+        }
+        let mut line = Line { net: &self.net, folder: &self.folder.folder_id, fail: None };
+        let path = format!("/api/v1/folders/{}/wanted", self.folder.folder_id);
+        let Some(Wanted { mut contents }) = line.ask("GET", &path, Bytes::new()) else {
+            if let Some(f) = line.fail {
+                self.trouble_with(&f);
+            }
+            return Ok(());
+        };
+        if contents.is_empty() {
+            return Ok(());
+        }
+        let many = contents.len();
+        let mut sent = Vec::new();
+        for b in o.client.saved.having(&contents)? {
+            let (Some(h), Some(path)) = (b.content, o.client.saved.base_path(Some(&b.id))?) else { continue };
+            // Reading a file that is online only would ask the server for the very thing it lacks.
+            let good = matches!(o.wire.disk.stat(&path), Ok(Some(m)) if !m.cloud.online && m.stat.unchanged(&b.stat));
+            if good
+                && let Some(c) = o.client.saved.content(&h)?
+                && contents.remove(&h)
+            {
+                // What was sent before is of no use, or the server would not ask.
+                if o.wire.offer(&c, &path) {
+                    o.wire.forget_upload(&h);
+                    o.wire.offer(&c, &path);
+                }
+                sent.push(path);
+            }
+        }
+        if !sent.is_empty() {
+            // The server names only so many at a time.
+            o.wanted_at = Instant::now() + 5 * MINUTE;
+        }
+        self.log(format_args!(
+            "files that the server's disk damaged: {many}, of which a good copy is here: {}",
+            sent.len()
+        ));
+        for p in sent.iter().take(20) {
+            self.log(format_args!("sending a good copy of {p}"));
         }
         Ok(())
     }
