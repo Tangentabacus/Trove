@@ -701,7 +701,15 @@ fn run(seed: u64, trace: bool) -> Result<(), Failure> {
         // name of something left out stays where it is, and does not sync.
         let poison = std::mem::take(&mut s.w.poison);
         if !s.calm(40)? {
-            return Err("does not come to rest with directories left out".into());
+            let mut why = "does not come to rest with directories left out".to_string();
+            for (i, c) in s.clients.iter().enumerate() {
+                for id in c.saved.pending.iter() {
+                    let (b, r) = (c.saved.base(id).unwrap(), c.saved.remote(id).unwrap());
+                    let hidden = c.saved.hidden(id).unwrap();
+                    why += &format!("\n d{i} waits for {id}, hidden {hidden}\n  {b:?}\n  {r:?}");
+                }
+            }
+            return Err(why);
         }
         for (i, c) in s.clients.iter().enumerate() {
             let opt = Options { settle_ms: 0, ..Options::new(s.t) };

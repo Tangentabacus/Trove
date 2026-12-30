@@ -342,6 +342,9 @@ impl<F: Fs, S: Store> Client<F, S> {
                 continue;
             }
             let Ok(m) = l.meta else { return Ok(false) };
+            if self.saved.base_child(Some(id), &name::key(&n))?.is_some_and(|b| b.name == n) {
+                continue;
+            }
             let stays = match m.kind {
                 FileKind::Other | FileKind::Away => true,
                 FileKind::File => self.reader || m.stat.size > MAX_FILE_SIZE,
@@ -354,33 +357,30 @@ impl<F: Fs, S: Store> Client<F, S> {
         Ok(true)
     }
 
-    /// What is gone from a directory that is left out here is not gone for the others. That is how it looks
-    /// after a crash while it was taken off this disk.
-    fn keep_hidden(&mut self, diff: &mut Diff) -> Result<()> {
-        if self.saved.skipped().is_none_or(HashSet::is_empty) {
-            return Ok(());
-        }
-        let mut gone = Vec::new();
-        // First all questions, then the changes, because the answers depend on `base`.
-        let mut left = Vec::new();
-        for id in std::mem::take(&mut diff.gone) {
-            if self.saved.hidden(&id)? { left.push(id) } else { gone.push(id) }
-        }
-        diff.gone = gone;
-        // Inner ones first. A directory stays in `base` for as long as something in it does, such as a file
-        // that was moved elsewhere and is not sent yet.
+    /// Looks at the disk. What is gone from a directory that is left out here is not gone for the others:
+    /// that is how it looks after a crash while it was taken off this disk.
+    fn look(&mut self, marks: &Marks, opt: &Options) -> Result<Diff> {
         loop {
-            let before = left.len();
-            for id in std::mem::take(&mut left) {
-                if self.saved.base_child_count(Some(&id))? > 0 {
-                    left.push(id);
-                    continue;
-                }
-                self.saved.del_base(&id)?;
-                self.saved.add_pending(&id)?;
+            let mut diff = scan(&self.fs, &self.saved, marks, opt)?;
+            if self.saved.skipped().is_none_or(HashSet::is_empty) {
+                return Ok(diff);
             }
-            if left.len() == before {
-                return Ok(());
+            // First all questions, then the changes, because the answers depend on `base`.
+            let (mut gone, mut left) = (Vec::new(), Vec::new());
+            for id in std::mem::take(&mut diff.gone) {
+                if self.saved.hidden(&id)? { left.push(id) } else { gone.push(id) }
+            }
+            diff.gone = gone;
+            let going: HashSet<EntryId> = left.iter().cloned().collect();
+            let mut again = false;
+            for id in &left {
+                // Something in it was moved elsewhere on this disk. As a move it could wait forever for a name
+                // that the directory still has in `base`, so it becomes a new item where it is now.
+                again |= self.saved.base_children(Some(id))?.iter().any(|b| !going.contains(&b.id));
+                self.forget(id)?;
+            }
+            if !again {
+                return Ok(diff);
             }
         }
     }
@@ -399,8 +399,7 @@ impl<F: Fs, S: Store> Client<F, S> {
             return Ok(Found { again: marks.clone(), ..Found::default() });
         }
         self.reader = false;
-        let mut diff = scan(&self.fs, &self.saved, marks, opt)?;
-        self.keep_hidden(&mut diff)?;
+        let mut diff = self.look(marks, opt)?;
         for b in &diff.restat {
             // Restats of moved files keep the old place until the move is recorded.
             self.saved.put_base(b.clone())?;
@@ -518,6 +517,7 @@ impl<F: Fs, S: Store> Client<F, S> {
         for id in &sel.forget {
             st.del_base(id)?;
         }
+        let leftover = sel.leftover;
         let mut out = Applied {
             done: sel.settled.len() + sel.forget.len(),
             look: sel.look,
@@ -529,16 +529,6 @@ impl<F: Fs, S: Store> Client<F, S> {
         if demand {
             out.settled.extend(sel.settled.iter().map(|id| (id.clone(), false)));
         }
-        for (id, path) in sel.leftover {
-            if self.stays_here(&id, &path)? {
-                // From now on it is a directory of the user's own. The next look says that it does not sync.
-                let parent = self.saved.base(&id)?.and_then(|b| b.parent);
-                out.look.dirs.insert(parent);
-                self.saved.del_base(&id)?;
-                out.done += 1;
-            }
-        }
-        let (fs, st) = (&self.fs, &mut self.saved);
         for (id, path) in sel.unstorable {
             let why = "This computer cannot store a file with this name";
             out.failed.push((id, Issue::new("name_unsupported", &path, why)));
@@ -592,6 +582,19 @@ impl<F: Fs, S: Store> Client<F, S> {
                 if !kept {
                     let _ = fs.remove(&r.path);
                 }
+            }
+        }
+        // Files on their way out of such a directory go first. If they cannot, one of them may need the very name
+        // that the directory has.
+        let still = out.done == 0 && out.failed.is_empty() && out.wanted.is_empty();
+        for (id, path) in leftover {
+            let empty = self.saved.base_child_count(Some(&id))? == 0;
+            if (empty || still) && self.stays_here(&id, &path)? {
+                // From now on it is a directory of the user's own. The next look says that it does not sync.
+                let parent = self.saved.base(&id)?.and_then(|b| b.parent);
+                out.look.dirs.insert(parent);
+                self.forget(&id)?;
+                out.done += 1;
             }
         }
         Ok(out)
