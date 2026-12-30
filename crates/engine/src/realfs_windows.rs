@@ -186,6 +186,19 @@ fn info(f: &impl AsRawHandle) -> io::Result<Info> {
     }
 }
 
+/// What Windows knows about a cloud file, and the start of what we noted with it.
+fn standard(f: &File) -> io::Result<(cf::CF_PLACEHOLDER_STANDARD_INFO, [u8; 32])> {
+    const AT: usize = offset_of!(cf::CF_PLACEHOLDER_STANDARD_INFO, FileIdentity);
+    let mut buf = [0u64; (AT + 4096).div_ceil(8)];
+    unsafe {
+        let (mut n, len) = (0, size_of_val(&buf) as u32);
+        let what = cf::CF_PLACEHOLDER_INFO_STANDARD;
+        hr(cf::CfGetPlaceholderInfo(handle(f), what, buf.as_mut_ptr().cast(), len, &mut n))?;
+        let p = buf.as_ptr();
+        Ok((*p.cast::<cf::CF_PLACEHOLDER_STANDARD_INFO>(), *p.cast::<u8>().add(AT).cast()))
+    }
+}
+
 fn listed(e: &win::FILE_ID_BOTH_DIR_INFO) -> Meta {
     // For links and cloud files, the size of extended attributes holds what kind they are.
     meta(
@@ -311,9 +324,14 @@ impl RealFs {
                 if dir.is_empty() && name.eq_ignore_ascii_case(".trove") {
                 } else if m.kind == FileKind::Dir {
                     todo.push(join(&dir, &name));
-                } else if m.kind == FileKind::File && c.in_sync && !c.online && !c.keep {
+                } else if m.kind == FileKind::File && c.in_sync && !c.keep {
+                    // Of a file that was opened and not read to its end, a part is here.
+                    let here = if c.online { e.AllocationSize as u64 } else { m.stat.size };
+                    if here == 0 {
+                        return;
+                    }
                     let used = e.LastAccessTime.max(e.CreationTime);
-                    out.push((unix_ns(used) / 1_000_000, m.stat.size, join(&dir, &name)));
+                    out.push((unix_ns(used) / 1_000_000, here, join(&dir, &name)));
                 }
             });
         }
@@ -603,18 +621,10 @@ impl Fs for RealFs {
         if !i.cloud.marked || i.kind != FileKind::File {
             return Ok(None);
         }
-        const AT: usize = offset_of!(cf::CF_PLACEHOLDER_STANDARD_INFO, FileIdentity);
-        let mut buf = [0u64; (AT + 4096).div_ceil(8)];
-        let p = unsafe {
-            let (mut n, len) = (0, size_of_val(&buf) as u32);
-            let what = cf::CF_PLACEHOLDER_INFO_STANDARD;
-            hr(cf::CfGetPlaceholderInfo(handle(&f), what, buf.as_mut_ptr().cast(), len, &mut n))?;
-            &*buf.as_ptr().cast::<cf::CF_PLACEHOLDER_STANDARD_INFO>()
-        };
+        let (p, id) = standard(&f)?;
         let as_marked =
             p.InSyncState == cf::CF_IN_SYNC_STATE_IN_SYNC || (i.cloud.online && p.ModifiedDataSize == 0);
-        let id: Vec<u8> = buf.iter().flat_map(|w| w.to_ne_bytes()).skip(AT).take(32).collect();
-        let hash = <[u8; 32]>::try_from(id).ok().filter(|_| as_marked && p.FileIdentityLength == 32);
+        let hash = (as_marked && p.FileIdentityLength == 32).then_some(id);
         Ok(hash.map(|h| (i.stat, Hash(h))))
     }
     fn make_online(&self, path: &str, size: u64, mtime_ms: i64, content: &Hash) -> io::Result<()> {
@@ -698,7 +708,9 @@ impl Fs for RealFs {
             )
             .map_err(busy)?;
         let before = info(&f)?.meta;
-        if !is_dir && !before.cloud.online {
+        // A part of a file that is online only may be here all the same.
+        let part = || before.cloud.in_sync && standard(&f).is_ok_and(|(p, _)| p.OnDiskDataSize > 0);
+        if !is_dir && (!before.cloud.online || part()) {
             let none = cf::CF_DEHYDRATE_FLAG_NONE;
             hr(unsafe { cf::CfDehydratePlaceholder(handle(&f), 0, -1, none, null_mut()) }).map_err(busy)?;
         }

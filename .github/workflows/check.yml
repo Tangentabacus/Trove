@@ -172,37 +172,3 @@ jobs:
         with:
           name: pictures
           path: pictures/
-
-  upgrade:
-    needs: [programs, installer]
-    runs-on: windows-latest
-    timeout-minutes: 25
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: trove-setup
-          path: got
-      - uses: actions/download-artifact@v8
-        with:
-          name: trove-server-linux-x86_64
-          path: got
-      - uses: actions/download-artifact@v8
-        with:
-          name: trove-setup
-          path: old
-          run-id: 52624113268
-          github-token: ${{ github.token }}
-      - run: gh release download v0.1.0 -p '*x86_64' -D old
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - run: wsl --install -d Ubuntu --no-launch
-      - run: deploy\windows\upgrade.ps1 -Setup (Get-Item got\Trove-Setup*).FullName -Server (Get-Item got\trove-server*).FullName -OldSetup (Get-Item old\Trove-Setup*).FullName -OldServer (Get-Item old\trove-server*).FullName
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: pictures-upgrade
-          path: pictures/
