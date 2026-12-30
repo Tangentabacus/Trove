@@ -921,5 +921,58 @@ fn all_disks_converge_and_nothing_is_lost() {
     for (seed, e) in failed.iter().take(6) {
         println!("seed {seed}: {e}\n");
     }
-    assert!(failed.is_empty(), "{} of {n} runs failed", failed.len());
+    assert!(failed.is_empty(), "{} of {n} runs failed: {:?}", failed.len(), failed.keys());
+}
+
+/// Someone edits a file on the server's disk and renames it, while a device changes the same file. The scan
+/// that finds the new name does not get to the end, so it takes the file for a new one.
+#[test]
+fn an_edit_renamed_in_an_unfinished_scan_is_kept() {
+    for identity in [false, true] {
+        let mut s = Sim::new(1, false);
+        s.shelf = Shelf::new(MemFs::new(identity), folder());
+        s.shelf.grace_ms = 0;
+        let scan = |s: &mut Sim, max_new: usize| {
+            s.t += 100_000;
+            s.shelf.fs.set_time(s.t);
+            let opt = Options { settle_ms: 0, max_new, ..Options::new(s.t) };
+            s.shelf.scan(&s.db, &Marks::everything(), &opt).unwrap();
+        };
+        let put = |s: &Sim, path: &str, data: &[u8]| {
+            s.shelf.fs.outside(|| s.shelf.fs.write(path, data, s.t).unwrap());
+        };
+        put(&s, "A", b"old");
+        s.shelf.fs.mkdir("dir").unwrap();
+        scan(&mut s, 1000);
+        put(&s, "A", b"mine");
+        scan(&mut s, 1000);
+
+        let entry =
+            s.db.read(|c| index::entries(c, "WHERE folder_id=?1 AND name='A'", [FOLDER])).unwrap().remove(0);
+        let theirs = Content::of(b"theirs");
+        assert!(upload(&s.db, &s.shelf.fs, &theirs, Some(&b"theirs".to_vec()), s.t));
+        let op = Op::Modify {
+            entry_id: entry.id,
+            base_content: Content::of(b"old").hash,
+            data: trove_core::proto::Data::new(&theirs, s.t),
+        };
+        let body = serde_json::to_vec(&Batch { batch: 1, ops: vec![op] }).unwrap();
+        s.db.write_at(s.t, actor(0), |tx| sync::submit(tx, folder(), "dev_0", &body)).unwrap();
+        s.shelf.fs.outside(|| s.shelf.fs.rename("A", "a").unwrap());
+
+        scan(&mut s, 1);
+        for _ in 0..4 {
+            scan(&mut s, 1000);
+            s.shelf.pending.extend(s.db.read(|c| trove_server::shelf::differing(c, FOLDER)).unwrap());
+            s.shelf.apply(&s.db, s.t).unwrap();
+        }
+        let tree = s.shelf.fs.tree();
+        for data in ["mine", "theirs"] {
+            assert!(
+                tree.iter().any(|t| t.1.as_deref() == Some(data.as_bytes())),
+                "identity {identity}, lost {data}: {}",
+                show(&tree)
+            );
+        }
+    }
 }
