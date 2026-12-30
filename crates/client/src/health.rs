@@ -149,6 +149,64 @@ pub fn look(f: &Facts, since: &mut Since) -> Value {
     v
 }
 
+/// Joins how it goes for the user with how it goes for everybody on the computer. What a button asks of the
+/// other engine is marked with `everyone`.
+pub fn combine(mine: Value, theirs: &Value) -> Value {
+    let rank = |v: &Value| match v["state"].as_str().unwrap_or("") {
+        "attention" => 5,
+        "connecting" => 4,
+        "syncing" => 3,
+        "ok" => 2,
+        "empty" => 1,
+        _ => 0,
+    };
+    let list = |v: &Value| v["problems"].as_array().cloned().unwrap_or_default();
+    // Whoever pauses wants to hear nothing.
+    if mine["state"] == "paused" || rank(theirs) == 0 {
+        return mine;
+    }
+    let mut problems = list(&mine);
+    let known: Vec<Value> = problems.iter().map(|p| p["id"].clone()).collect();
+    // A server that is gone is gone for both.
+    problems.extend(list(theirs).into_iter().filter(|p| !known.contains(&p["id"])).map(for_everyone));
+    let more = [&mine, theirs].iter().filter_map(|v| v["more"].as_u64()).sum::<u64>() as usize;
+    let ignored = [&mine, theirs].iter().filter_map(|v| v["ignored"].as_u64()).sum::<u64>();
+    let mut v = if rank(theirs) > rank(&mine) { theirs.clone() } else { mine.clone() };
+    v["notify"] = mine["notify"].clone();
+    let n = problems.len() + more;
+    if n > 1 {
+        v["title"] = format!("{} need your attention", count(n, "thing")).into();
+        v["line"] = v["title"].clone();
+    }
+    v["problem_count"] = json!(n);
+    v["more"] = json!(more);
+    v["ignored"] = json!(ignored);
+    v["problems"] = problems.into();
+    v
+}
+
+fn for_everyone(mut p: Value) -> Value {
+    let mark = |v: &mut Value| {
+        if v.is_object() {
+            v["everyone"] = true.into();
+        }
+    };
+    if matches!(p["id"].as_str(), Some("unauthorized" | "stranger")) {
+        // The user's own connection can bring the shared one back.
+        p["actions"] = json!([ask("Connect again", json!({"do": "pair"}))]);
+        p["title"] = "The folders for everyone have to be connected again".into();
+    }
+    for a in p["actions"].as_array_mut().into_iter().flatten() {
+        mark(&mut a["ask"]);
+        mark(a);
+    }
+    for v in p["versions"].as_array_mut().into_iter().flatten() {
+        mark(&mut v["keep"]);
+        mark(&mut v["show"]);
+    }
+    p
+}
+
 fn work_out(f: &Facts, since: &mut Since) -> Value {
     let answer = |state: &str, title: &str, detail: &str, line: &str| json!({"state": state, "title": title, "detail": detail, "line": line, "problems": [], "problem_count": 0, "ignored": 0});
     let Some(server) = &f.server else {
@@ -643,6 +701,36 @@ mod tests {
         assert_eq!((&h["state"], &h["until"]), (&json!("paused"), &json!(5)));
         let h = look(&Facts { server: None, ..facts(1, &v, &none) }, &mut since);
         assert_eq!(h["state"], "setup");
+    }
+
+    #[test]
+    fn mine_and_everyones() {
+        let state = |s: &str, problems: Value| json!({"state": s, "title": s, "line": s, "problems": problems, "problem_count": 1, "more": 0, "ignored": 1, "notify": false});
+        let p = |id: &str| json!({"id": id, "title": id, "actions": [{"label": "x", "ask": {"do": "sync"}}], "versions": [{"keep": {"do": "settle"}}]});
+        let none = || json!([]);
+        assert_eq!(combine(state("ok", none()), &Value::Null), state("ok", none()));
+        assert_eq!(combine(state("ok", none()), &state("syncing", none()))["state"], "syncing");
+        assert_eq!(combine(state("setup", none()), &state("ok", none()))["state"], "ok");
+        assert_eq!(combine(state("paused", none()), &state("attention", json!([p("a")])))["state"], "paused");
+        let v = combine(state("ok", none()), &state("attention", json!([p("a")])));
+        assert_eq!(
+            (&v["state"], &v["title"], &v["ignored"]),
+            (&json!("attention"), &json!("attention"), &json!(2))
+        );
+        assert_eq!(v["problems"][0]["actions"][0]["ask"], json!({"do": "sync", "everyone": true}));
+        assert_eq!(v["problems"][0]["versions"][0]["keep"]["everyone"], true);
+        // The server is gone for both, and that is one problem.
+        let both = combine(
+            state("attention", json!([p("offline")])),
+            &state("attention", json!([p("offline"), p("b")])),
+        );
+        assert_eq!(
+            (both["problems"].as_array().unwrap().len(), &both["title"]),
+            (2, &json!("2 things need your attention"))
+        );
+        assert!(both["problems"][0]["actions"][0]["ask"]["everyone"].is_null());
+        let lost = combine(state("ok", none()), &state("attention", json!([p("unauthorized")])));
+        assert_eq!(lost["problems"][0]["actions"][0]["ask"], json!({"do": "pair", "everyone": true}));
     }
 
     #[test]

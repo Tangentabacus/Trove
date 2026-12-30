@@ -50,6 +50,7 @@ The app and the server do not need to have the same version. Update them in any 
 
 - Trove is new. Keep a backup of anything you cannot lose.
 - One file that cannot sync never holds up the others. Trove lists it and says why.
+- Several people use one Windows computer? Tick **For everyone who uses this computer** when you add a folder. They all use one copy of it, and only you have to set it up. Windows asks for an administrator once.
 - On Windows, every file shows up at once and downloads when you open it. Right-click a file or folder and choose **Always keep on this device** to have it without a connection, or **Free up space** to keep it on the server only.
 - When the disk gets full, Trove frees the files you have not used for longest. They stay on the server.
 - Some things are [not there yet](docs/client.md#10-what-is-there-so-far).

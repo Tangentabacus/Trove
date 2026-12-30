@@ -155,7 +155,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: trove-setup-next
-          path: dist/Trove-Setup-99.0.0.exe
+          path: dist/*-99.0.0.exe
 
   # Installs it, syncs with a real server, updates it and removes it.
   install:
@@ -181,7 +181,7 @@ jobs:
         run: |
           export UPDATE_KEY=$(openssl genpkey -algorithm ed25519 -outform DER | base64 -w0)
           mkdir -p updates/latest/download
-          deploy/windows/sign.sh updates/download/v99.0.0/Trove-Setup-99.0.0.exe > updates/latest/download/windows.update
+          deploy/windows/sign.sh updates/download/v99.0.0/Trove-Setup-99.0.0.exe updates/download/v99.0.0/trove-engine-99.0.0.exe > updates/latest/download/windows.update
           deploy/windows/sign.sh --public > updates/key
       - run: wsl --install -d Ubuntu --no-launch
       - run: deploy\windows\test.ps1 -Setup (Get-Item got\Trove-Setup*).FullName -Server (Get-Item got\trove-server*).FullName -Updates updates

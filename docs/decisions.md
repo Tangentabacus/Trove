@@ -211,6 +211,17 @@ From the owner, 2026-12-30: see the versions of a file with date, time and numbe
 
 **Email needs somebody's mail server.** One run by Trove would cost money and see everybody's problems, and mail sent straight from a home connection is refused almost everywhere. `lettre` is used instead of code of our own, because mail servers differ in many small ways.
 
+### D38. How the shared service is kept in its place
+Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
+
+**Its own account, not `SYSTEM`.** The service works in a folder that ordinary users control. If somebody finds a way to mislead it there, it can do little more than they could. The cost is one privilege, to restore permissions, which is on only while an item's permissions are changed.
+
+**One set of permissions for the whole location.** Windows keeps private permissions on a file that is moved in, and then nobody else can open it. So Trove replaces them there. Whoever wants different rights for different people uses different folders. *Simple.*
+
+**An administrator sets it up, everybody can look after it.** Adding or stopping a folder changes the computer for all. Settling a conflict only changes files that everybody can change anyway, and should not wait for an administrator.
+
+**It updates itself, on request.** An app that is newer asks it to, and the service takes only a program with the release's signature. Otherwise every update would need an administrator, and shared computers would fall behind. *Secure, simple.*
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.

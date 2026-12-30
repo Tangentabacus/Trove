@@ -164,7 +164,13 @@ mod windows_side {
 
     /// The window's program has the icon.
     fn icon() -> HSTRING {
-        let app = std::env::current_exe().ok().map(|p| p.with_file_name("Trove.exe")).filter(|p| p.exists());
+        let me = std::env::current_exe().unwrap_or_default();
+        // The service has only a picture beside it.
+        let picture = me.with_file_name("trove.ico");
+        if picture.exists() {
+            return picture.as_os_str().into();
+        }
+        let app = Some(me.with_file_name("Trove.exe")).filter(|p| p.exists());
         app.map_or_else(
             || r"%SystemRoot%\system32\imageres.dll,-3".into(),
             |p| format!("{},0", p.display()).into(),

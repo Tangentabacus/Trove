@@ -11,7 +11,7 @@ use std::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tao::{
     dpi::LogicalSize,
@@ -24,7 +24,7 @@ use tray_icon::{
     MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
-use trove_client::{Result, config, control::Remote, lock, pairing};
+use trove_client::{Result, config, control::Remote, health, lock, pairing, shared};
 use windows_sys::Win32::{
     Foundation::GlobalFree,
     System::{
@@ -187,6 +187,60 @@ impl App {
         }
     }
 
+    /// Asks the service that works for everybody on this computer. `None` if there is none, or if it does not
+    /// answer.
+    fn everyone(ask: &Value) -> Option<Value> {
+        Remote::open(&shared::dir()?).ok()?.ask(ask).ok()
+    }
+
+    /// Does something about the folders for everybody. What needs an administrator is asked for by Windows.
+    fn ask_everyone(&self, v: &Value) -> Value {
+        let mut v = v.clone();
+        let what = v["do"].as_str().unwrap_or("").to_string();
+        if matches!(what.as_str(), "sync" | "rename" | "settle" | "ignore" | "ignore_nothing" | "update") {
+            let silent = json!({"error": {"code": "engine", "message": "Trove's service for everyone on this computer does not answer"}});
+            return App::everyone(&v).unwrap_or(silent);
+        }
+        let server = App::everyone(&json!({"do": "status"})).unwrap_or_default()["ok"]["server"].clone();
+        if what == "pair" || (what == "share" && server.is_null()) {
+            // It gets a connection of its own, which this user's connection vouches for.
+            let a = self.engine(&json!({"do": "invite", "kind": "sync"}));
+            if a["ok"]["link"].is_null() {
+                return a;
+            }
+            v["link"] = a["ok"]["link"].clone();
+        }
+        shared::elevated(&v)
+    }
+
+    /// The user's own engine and the one for everybody, as one.
+    fn status(&self) -> Value {
+        let ask = json!({"do": "status"});
+        let mut s = self.engine(&ask);
+        let Some(all) = App::everyone(&ask).map(|a| a["ok"].clone()).filter(Value::is_object) else {
+            return s;
+        };
+        let mine = &mut s["ok"];
+        if !mine.is_object() {
+            return s;
+        }
+        for list in ["folders", "moving", "news"] {
+            let theirs = all[list].as_array().cloned().unwrap_or_default();
+            let theirs = theirs.into_iter().map(|mut f| {
+                f["everyone"] = true.into();
+                f
+            });
+            if let Some(l) = mine[list].as_array_mut() {
+                l.extend(theirs);
+            }
+        }
+        if let Some(l) = mine["news"].as_array_mut() {
+            l.sort_by_key(|n| std::cmp::Reverse(n["at"].as_i64()));
+        }
+        mine["health"] = health::combine(mine["health"].take(), &all["health"]);
+        s
+    }
+
     /// Whether nothing is on its way at the moment.
     pub fn idle(&self) -> bool {
         let s = self.engine(&json!({"do": "status"}));
@@ -201,21 +255,23 @@ impl App {
             Ok(()) => json!({"ok": {}}),
             Err(e) => json!({"error": {"code": "failed", "message": e.to_string()}}),
         };
-        let status = || self.engine(&json!({"do": "status"}))["ok"].clone();
+        // Where a folder is, among the user's own or those for everybody.
+        let place = || {
+            let s = self.status();
+            let all = s["ok"]["folders"].as_array().cloned().unwrap_or_default();
+            let same = |f: &&Value| f["folder_id"] == v["folder_id"] && f["everyone"] == v["everyone"];
+            all.iter().find(same).and_then(|f| f["path"].as_str()).map(PathBuf::from)
+        };
         match v["do"].as_str().unwrap_or("") {
             "open_folder" => {
-                let s = status();
-                let f =
-                    s["folders"].as_array().into_iter().flatten().find(|f| f["folder_id"] == v["folder_id"]);
-                let path = f.and_then(|f| f["path"].as_str()).filter(|p| Path::new(p).is_dir());
-                done(path.ok_or("The folder is not there".into()).and_then(open))
+                let path = place().filter(|p| p.is_dir());
+                done(
+                    path.ok_or("The folder is not there".into()).and_then(|p| open(&p.display().to_string())),
+                )
             }
             "reveal" => {
-                let s = status();
-                let f =
-                    s["folders"].as_array().into_iter().flatten().find(|f| f["folder_id"] == v["folder_id"]);
                 let inside = v["path"].as_str().filter(|p| !p.split(['/', '\\']).any(|p| p == ".."));
-                let path = f.and_then(|f| Some(Path::new(f["path"].as_str()?).join(inside?)));
+                let path = inside.and_then(|i| Some(place()?.join(i)));
                 done(path.ok_or("The folder is not there".into()).and_then(|p| reveal(&p)))
             }
             "settings" => done(match v["page"].as_str() {
@@ -241,11 +297,29 @@ impl App {
                 }
             }
             "status" => {
-                let mut s = self.engine(v);
+                let mut s = self.status();
                 if s["ok"].is_object() {
                     s["ok"]["update"] = self.updater.json();
                 }
                 s
+            }
+            // What is for the program around the page comes first, whichever folder it is about.
+            "ignore_nothing" => {
+                App::everyone(v);
+                let a = self.engine(v);
+                self.hurry();
+                a
+            }
+            "sync" if v["everyone"].is_null() => {
+                App::everyone(v);
+                let a = self.engine(v);
+                self.hurry();
+                a
+            }
+            _ if v["everyone"] == true => {
+                let a = self.ask_everyone(v);
+                self.hurry();
+                a
             }
             "update" => done(self.updater.install(self, false)),
             "always_update" => done(self.updater.always(self, v["on"] == true)),
@@ -358,6 +432,7 @@ fn run() -> Result<()> {
     std::thread::spawn(move || {
         let ask = json!({"do": "health"});
         let mut line: Option<Remote> = None;
+        let (mut shared_line, mut shared_at) = (None::<Remote>, None::<Instant>);
         loop {
             // One connection serves for all the questions, until it breaks.
             let answer = match line.as_mut().map(|l| l.ask(&ask)) {
@@ -371,6 +446,21 @@ fn run() -> Result<()> {
                     v
                 }
             };
+            let mut answer = answer;
+            // Most computers have no such service, so it is looked for less often.
+            if shared_line.is_none() && shared_at.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+                shared_at = Some(Instant::now());
+                shared_line = shared::dir().and_then(|d| Remote::open(&d).ok());
+            }
+            if let Some(l) = &mut shared_line {
+                match l.ask(&ask) {
+                    Ok(v) if answer["ok"].is_object() => {
+                        answer["ok"] = health::combine(answer["ok"].take(), &v["ok"]);
+                    }
+                    Ok(_) => {}
+                    Err(_) => shared_line = None,
+                }
+            }
             a.post(Do::Health(Box::new(answer)));
             let (now, news) = &a.hurry;
             let wait = news.wait_timeout_while(lock(now), Duration::from_secs(1), |h| !*h);

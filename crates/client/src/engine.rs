@@ -2,7 +2,7 @@
 
 use crate::{
     Result, VERSION, cloud,
-    config::{self, Config, Folder, Server, Settings},
+    config::{self, Config, Everyone, Folder, Server, Settings},
     folder::{self, Fix, Handle, Keep, Msg, View},
     health::{self, Since},
     lock,
@@ -52,6 +52,8 @@ impl Newsreel {
 /// What the folders need from the rest.
 pub struct Shared {
     home: PathBuf,
+    /// Whether this engine works for everybody on this computer, as a service (docs/client.md §3).
+    pub everyone: bool,
     config: Mutex<Config>,
     pub pool: Arc<Pool>,
     pub online: AtomicBool,
@@ -105,7 +107,7 @@ impl Shared {
             let _ = f.write_all(line.as_bytes());
         }
     }
-    fn save(&self, change: impl FnOnce(&mut Config)) -> Result<()> {
+    pub(crate) fn save(&self, change: impl FnOnce(&mut Config)) -> Result<()> {
         let mut c = lock(&self.config);
         let mut new = c.clone();
         change(&mut new);
@@ -135,6 +137,8 @@ pub struct Engine {
     changing: Mutex<()>,
     since: Mutex<Since>,
     done: (Mutex<bool>, Condvar),
+    /// Whether another version of this program is in its place now.
+    updated: AtomicBool,
     /// Locked for as long as this runs, so that there is only one.
     alone: fs::File,
 }
@@ -148,6 +152,13 @@ fn wrong(e: impl std::fmt::Display) -> (&'static str, String) {
 impl Engine {
     /// Starts everything. Returns `None` if an engine is running already.
     pub fn start(home: &Path) -> Result<Option<Arc<Engine>>> {
+        Engine::start_as(home, None)
+    }
+    /// The same for everybody on this computer. `public` is a directory that all of them can read.
+    pub fn start_for_everyone(home: &Path, public: &Path) -> Result<Option<Arc<Engine>>> {
+        Engine::start_as(home, Some(public))
+    }
+    fn start_as(home: &Path, public: Option<&Path>) -> Result<Option<Arc<Engine>>> {
         config::private_dir(home)?;
         config::private_dir(&home.join("folders"))?;
         let alone =
@@ -159,6 +170,7 @@ impl Engine {
         }
         let shared = Arc::new(Shared {
             home: home.into(),
+            everyone: public.is_some(),
             config: Mutex::new(Config::load(home)?),
             pool: Pool::start()?,
             online: AtomicBool::new(false),
@@ -182,13 +194,17 @@ impl Engine {
             changing: Mutex::new(()),
             since: Mutex::default(),
             done: (Mutex::new(false), Condvar::new()),
+            updated: AtomicBool::new(false),
             alone,
         });
         // What was removed while something went wrong.
         let ours: Vec<String> = lock(&e.shared.config).folders.iter().map(|f| f.folder_id.clone()).collect();
         cloud::detach_others(&ours);
         e.connect()?;
-        crate::control::serve(&e, home)?;
+        crate::control::serve(&e, home, false)?;
+        if let Some(p) = public {
+            crate::control::serve(&e, p, true)?;
+        }
         let w = Arc::downgrade(&e);
         std::thread::Builder::new().name("minder".into()).spawn(move || {
             let mut m = Minder::default();
@@ -207,6 +223,17 @@ impl Engine {
         while !*d {
             d = self.done.1.wait(d).unwrap_or_else(|e| e.into_inner());
         }
+    }
+    pub fn home(&self) -> &Path {
+        &self.shared.home
+    }
+    /// Stops in a way that has the system start it again.
+    pub fn leave_for_update(&self) {
+        self.updated.store(true, Ordering::Relaxed);
+        self.leave();
+    }
+    pub fn is_updated(&self) -> bool {
+        self.updated.load(Ordering::Relaxed)
     }
     pub fn leave(&self) {
         *lock(&self.done.0) = true;
@@ -329,6 +356,29 @@ impl Engine {
 
     // ---- What the window and the command line can ask
 
+    /// What every user of a shared computer may ask for. They can do all of it to the files themselves, or
+    /// it concerns nobody else. Nothing here says anything about folders that are not theirs.
+    pub fn handle_anyone(&self, v: &Value) -> Reply {
+        match v["do"].as_str().unwrap_or("") {
+            "status" => {
+                let mut s = self.status();
+                s["available"] = json!([]);
+                s["server"]["label"] = Value::Null;
+                Ok(s)
+            }
+            "update" => crate::shared::update_self(self).map(|()| json!({})).map_err(wrong),
+            "rename" | "settle" if !self.may_change(v["folder_id"].as_str().unwrap_or("")) => {
+                Err(("forbidden", "You may only look at this folder".into()))
+            }
+            "health" | "sync" | "rename" | "settle" | "ignore" | "ignore_nothing" => self.handle(v),
+            _ => Err(("forbidden", "Only an administrator of this computer can change that".into())),
+        }
+    }
+    fn may_change(&self, id: &str) -> bool {
+        let c = lock(&self.shared.config);
+        c.folders.iter().any(|f| f.folder_id == id && f.everyone.as_ref().is_some_and(|e| e.change))
+    }
+
     pub fn handle(&self, v: &Value) -> Reply {
         let text = |n: &str| v[n].as_str().unwrap_or("").to_string();
         match v["do"].as_str().unwrap_or("") {
@@ -359,8 +409,8 @@ impl Engine {
                 self.shared.save(|c| c.ignored.clear()).map_err(wrong)?;
                 Ok(json!({}))
             }
-            "locate" => self.locate(&text("folder_id"), Path::new(&text("path"))),
-            "download_again" => self.download_again(&text("folder_id")),
+            "locate" => self.locate(&text("folder_id"), Path::new(&text("path")), &v["place"]),
+            "download_again" => self.download_again(&text("folder_id"), &v["place"]),
             "address" => self.move_server(&text("address")),
             "pair" => self.pair(&text("link"), v["name"].as_str()),
             "places" => Ok(self.places()),
@@ -499,8 +549,7 @@ impl Engine {
         let connect = |token: &str| Net::new(self.rt.clone(), judge.clone(), vec![l.address.clone()], token);
         let name =
             name.map(str::trim).filter(|n| !n.is_empty()).map_or_else(system::computer_name, String::from);
-        let body =
-            json!({"kind": "sync", "name": name, "platform": system::platform(), "app_version": VERSION});
+        let body = json!({"kind": "sync", "name": name, "platform": system::platform(), "app_version": VERSION, "shared": self.shared.everyone});
         // This is all that a one-time link is good for, so everything else is asked afterwards.
         let d = connect(&l.secret).call("POST", "/api/v1/devices", &body).map_err(refused)?;
         let (Some(id), Some(token)) = (d["device_id"].as_str(), d["token"].as_str()) else {
@@ -554,7 +603,8 @@ impl Engine {
         let root = system::user_dir().join("Trove");
         let suggest = |f: &Value| {
             let dir = root.join(file_name(f["name"].as_str().unwrap_or("Folder")));
-            json!({"folder_id": f["folder_id"], "name": f["name"], "role": f["role"], "path": dir})
+            let everyone = crate::shared::default_place(&file_name(f["name"].as_str().unwrap_or("Folder")));
+            json!({"folder_id": f["folder_id"], "name": f["name"], "role": f["role"], "path": dir, "everyone": everyone})
         };
         let folders: Vec<Value> = status["available"].as_array().into_iter().flatten().map(suggest).collect();
         let personal: Vec<Value> = system::personal()
@@ -643,8 +693,13 @@ impl Engine {
                 ),
             ));
         }
+        if self.shared.everyone && crate::shared::is_private(path) {
+            return no("place", "That belongs to one user or to programs. Choose a place for everybody");
+        }
         for dir in path.ancestors().skip(1) {
-            if dir.join(".trove").join("root").exists() {
+            // Trove's own directory in a shared folder is closed, which is an answer too.
+            let there = dir.join(".trove").join("root").try_exists();
+            if there.unwrap_or_else(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
                 return no("place", "It is inside a folder that Trove already uses");
             }
         }
@@ -667,6 +722,7 @@ impl Engine {
         let path = PathBuf::from(v["path"].as_str().unwrap_or(""));
         self.check_place(&path, v["folder_id"].as_str(), v["force"] == true)?;
         fs::create_dir_all(&path).map_err(|e| ("place", format!("The folder cannot be made there: {e}")))?;
+        let everyone = self.open_for_all(&path, &id_or_empty(v), &v["place"])?;
         // Finds out now, and not later, whether files can be written there.
         let probe = path.join(".trove-probe");
         fs::write(&probe, "")
@@ -720,11 +776,36 @@ impl Engine {
         self.forget_state(&id);
         folder::claim(&path, &id, &device)
             .map_err(|e| ("place", format!("Trove cannot write there: {e}")))?;
-        let f = Folder { folder_id: id, name, path, on_demand: true };
+        // The role was not known before.
+        let everyone =
+            everyone.map(|e| Everyone { change: self.shared.role(&id).as_deref() != Some("viewer"), ..e });
+        let f = Folder { folder_id: id, name, path, on_demand: true, everyone };
         self.shared.save(|c| c.folders.push(f.clone())).map_err(wrong)?;
         self.shared.log(format_args!("added {} at {}", f.name, f.path.display()));
         self.open_folder(f, net).map_err(wrong)?;
         Ok(self.status())
+    }
+
+    /// In the engine that works for everybody, takes a directory that an administrator has prepared
+    /// ([`crate::shared`]). Its permissions come first, so that nobody can meddle with what Trove keeps in it.
+    fn open_for_all(
+        &self,
+        path: &Path,
+        id: &str,
+        place: &Value,
+    ) -> std::result::Result<Option<Everyone>, (&'static str, String)> {
+        if !self.shared.everyone {
+            return Ok(None);
+        }
+        let gone = |e: std::io::Error| ("place", format!("Trove cannot use this folder for everybody: {e}"));
+        let mut real = trove_engine::realfs::RealFs::open(path).map_err(gone)?;
+        let here = real.place().map_err(gone)?;
+        if json!(here) != *place {
+            return Err(("place", "Another folder is in its place now. Try again".into()));
+        }
+        let change = self.shared.role(id).as_deref() != Some("viewer");
+        real.share(change).map_err(gone)?;
+        Ok(Some(Everyone { place: here, change, done: false }))
     }
 
     fn open_folder(&self, f: Folder, net: Arc<Net>) -> Result<()> {
@@ -767,7 +848,7 @@ impl Engine {
     fn reopen(
         &self,
         id: &str,
-        change: impl FnOnce(&Folder) -> std::result::Result<PathBuf, (&'static str, String)>,
+        change: impl FnOnce(&mut Folder) -> std::result::Result<(), (&'static str, String)>,
     ) -> Reply {
         let net = self.net()?;
         let folder = lock(&self.shared.config).folders.iter().find(|f| f.folder_id == id).cloned();
@@ -778,13 +859,12 @@ impl Engine {
         };
         // Waits for its thread.
         drop(old);
-        let done = change(&folder).and_then(|path| {
+        let mut new = folder.clone();
+        let done = change(&mut new).and_then(|()| {
             self.shared
-                .save(|c| {
-                    c.folders.iter_mut().filter(|f| f.folder_id == id).for_each(|f| f.path = path.clone())
-                })
+                .save(|c| c.folders.iter_mut().filter(|f| f.folder_id == id).for_each(|f| *f = new.clone()))
                 .map_err(wrong)?;
-            folder.path = path;
+            folder = new;
             Ok(())
         });
         self.open_folder(folder, net).map_err(wrong)?;
@@ -817,14 +897,14 @@ impl Engine {
             // Windows learns about it when a folder is opened.
             let all = lock(&self.shared.config).folders.clone();
             for f in all.iter().filter(|f| f.on_demand) {
-                self.reopen(&f.folder_id, |f| Ok(f.path.clone()))?;
+                self.reopen(&f.folder_id, |_| Ok(()))?;
             }
         }
         Ok(json!({}))
     }
 
     /// The user moved a folder, and says where it is now.
-    fn locate(&self, id: &str, path: &Path) -> Reply {
+    fn locate(&self, id: &str, path: &Path, place: &Value) -> Reply {
         let _one = lock(&self.changing);
         match folder::owner(path) {
             Some((f, Some(_))) if f == id => {}
@@ -836,31 +916,34 @@ impl Engine {
             }
         }
         let device = lock(&self.shared.config).server.as_ref().map(|s| s.device_id.clone());
-        self.reopen(id, |_| {
+        self.reopen(id, |f| {
+            f.everyone = self.open_for_all(path, id, place)?;
             folder::claim(path, id, &device.unwrap_or_default())
                 .map_err(|e| ("place", format!("Trove cannot write there: {e}")))?;
-            Ok(path.into())
+            f.path = path.into();
+            Ok(())
         })
     }
 
     /// Starts over with a folder whose directory is gone. Nothing is deleted on the server.
-    fn download_again(&self, id: &str) -> Reply {
+    fn download_again(&self, id: &str, place: &Value) -> Reply {
         let _one = lock(&self.changing);
         let device =
             lock(&self.shared.config).server.as_ref().map(|s| s.device_id.clone()).unwrap_or_default();
         self.reopen(id, |f| {
             match folder::owner(&f.path) {
                 // It came back meanwhile.
-                Some((o, Some(_))) if o == id => return Ok(f.path.clone()),
+                Some((o, Some(_))) if o == id => return Ok(()),
                 Some(_) => return Err(("in_use", "Another folder is in its place now".into())),
                 None => {}
             }
             // What was here before is forgotten first, so that nothing looks like a deletion.
             self.forget_state(id);
-            fs::create_dir_all(&f.path)
-                .and_then(|()| folder::claim(&f.path, id, &device))
-                .map_err(|e| ("place", format!("The folder cannot be made there: {e}")))?;
-            Ok(f.path.clone())
+            let no = |e| ("place", format!("The folder cannot be made there: {e}"));
+            fs::create_dir_all(&f.path).map_err(no)?;
+            f.everyone = self.open_for_all(&f.path, id, place)?;
+            folder::claim(&f.path, id, &device).map_err(no)?;
+            Ok(())
         })
     }
 
@@ -949,6 +1032,10 @@ impl Engine {
         self.connect().map_err(wrong)?;
         Ok(self.status())
     }
+}
+
+fn id_or_empty(v: &Value) -> String {
+    v["folder_id"].as_str().unwrap_or("").into()
 }
 
 /// Takes Trove's own directory away again, except for files that only exist there.
