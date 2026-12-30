@@ -49,7 +49,7 @@ The first visit to the server opens a wizard that asks only what it cannot decid
 | 3. Where files live | Which disk or directory | The best place found, with free space shown for each. Warns in plain words about a poor choice, such as a database on a network share |
 | 4. First folder | A new folder, or an existing directory to use as it is | A new folder called "Files" |
 | 5. Keeping old files | Days to keep deleted files and old versions, and space to leave free | 30 days; 10 GB, or 5% of a small disk |
-| 6. Your key | Confirm it has been saved | The key, a download button, and a QR code to connect the first computer |
+| 6. Your key | Confirm it has been saved | The key and a download button. Connecting the first computer comes next |
 
 - **A check runs first.** The wizard reports what it found: writable storage, free space, clock, memory, and whether file events work. Each problem comes with what to do about it. Only a problem that would lose data stops setup.
 - **In a container**, Trove cannot reach a directory that was not mounted. The wizard lists what is mounted, and shows the exact setting to add for anything else, worded for Unraid, Synology or plain Docker as detected.
@@ -69,7 +69,7 @@ The first visit to the server opens a wizard that asks only what it cannot decid
 | Shared engine | Windows service | launchd daemon | systemd unit |
 | Interface | Tray | Menu bar | Tray where the desktop has one, and a command line everywhere |
 
-All three get the same features in the same release. Setup is: install, paste a pairing link or scan it, tick folders, done, in under five minutes with no terminal.
+All three get the same features in the same release. Setup is: install, enter the server's address, press a button in the browser, tick folders, done, in under five minutes with no terminal.
 
 **macOS details.** The system asks the user before a program may read Desktop, Documents or Downloads. The app explains this first and shows which are still blocked. The grant is tied to the app's signature, so releases must be signed consistently or every update would ask again. A Mac with "Desktop & Documents Folders" in iCloud is treated like any other competing sync program ([client.md §5](client.md#5-desktop-documents-and-other-personal-folders)).
 

@@ -221,21 +221,9 @@ export function save(name, text) {
 
 let wasm;
 export const rust = () => wasm ??= WebAssembly.instantiateStreaming(fetch('/trove.wasm')).then(m => m.instance.exports);
-export async function qr(text) {
-  const x = await rust(), b = new TextEncoder().encode(text);
-  const p = x.alloc(b.length), out = x.alloc(177 * 177);
-  new Uint8Array(x.memory.buffer, p, b.length).set(b);
-  const n = x.qr(p, b.length, out), dots = new Uint8Array(x.memory.buffer, out, n * n);
-  const c = h('canvas.qr', { width: n + 8, height: n + 8, role: 'img', 'aria-label': 'QR code' }), g = c.getContext('2d');
-  g.fillStyle = '#fff';
-  g.fillRect(0, 0, n + 8, n + 8);
-  g.fillStyle = '#000';
-  dots.forEach((d, i) => d && g.fillRect(i % n + 4, Math.floor(i / n) + 4, 1, 1));
-  return c;
-}
 // A key that was just made: the only time it can be seen.
 export function newKey(made, about) {
-  const text = `Trove key for ${made.label}\n\nKey: ${made.secret}\nServer: ${location.origin}\nPairing link: ${made.pairing_link}\n\nAnyone who has this key can use it. Keep it like a password.\n`;
+  const text = `Trove key for ${made.label}\n\nKey: ${made.secret}\nServer: ${location.origin}\n\nTo connect a computer, open Trove there and enter the address of the server.\nOr choose “I have a link” and paste this: ${made.pairing_link}\n\nAnyone who has this key can use it. Keep it like a password.\n`;
   return [
     about && h('p', about),
     h('code.secret.mono', made.secret),

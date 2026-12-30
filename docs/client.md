@@ -81,7 +81,15 @@ Another disk can be chosen, which suits large media libraries.
 
 It never deletes its token, state or local files because of an error.
 
-**Adding another computer** needs no key and no administrator. "Add a computer" in the tray app shows a link and QR code that works once, for 10 minutes, and gives the new computer the same access.
+**Connecting for the first time** starts in the app and needs nothing copied:
+
+1. The app asks for the server's address and opens `https://…/#/connect/<name of the computer>` in the browser.
+2. The user signs in there with their key, if they are not signed in yet, and presses **Connect this computer**.
+3. The page makes a one-time link ([keys.md §7](keys.md#7-tls-and-trust)) and opens it, which hands it to the app.
+
+The app uses a link without asking only if it is for the server that it has just sent the user to. Any web page can open a `trove://` link, so for any other the app shows the address and asks first. Pasting a link stays possible, for a browser on another computer.
+
+**Adding another computer** needs no key and no administrator. "Connect another computer" in the app shows a link that works once, for 10 minutes, and gives the new computer the same access.
 
 **Pairing again** is needed only after a revocation, or if the server lost the device in a restore. It takes a pairing link, keeps the folders and their state, and transfers nothing again.
 

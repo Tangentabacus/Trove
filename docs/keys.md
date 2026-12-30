@@ -9,6 +9,7 @@ There are no accounts. A key is both the identity and the permission.
 | `trv_` | Key secret | Until rolled or revoked |
 | `trd_` | Device token | Until revoked; browser tokens expire after 12 idle hours |
 | `trh_` | Handoff code, to add a browser or a computer | One use; 60 seconds for a browser, 10 minutes for a computer |
+| `trq_` | Token of a request for a new key; it collects the key once an admin has approved | 7 days |
 | `trl_` | Content link code, for one file or directory | 1 hour |
 
 All have the same form: the prefix, 32 characters of secret, and 4 of checksum.
@@ -59,7 +60,7 @@ Permissions are checked on every request against current data, so changes take e
              └─┘ roll: same key_id, new secret
 ```
 
-**Issue.** `create_key` takes a label, scopes and folder roles, and returns the secret and a pairing link. The dashboard shows them once, with a QR code.
+**Issue.** `create_key` takes a label, scopes and folder roles, and returns the secret and a pairing link. The dashboard shows them once.
 
 **Use.** With a key secret, a caller can register a device, or call the API directly as agents and scripts do. Direct calls are attributed to a `direct` device created with the key, so every event names a device. `auth.used` is logged when a device appears from a new address or after an hour's silence, and not for each request.
 
@@ -80,7 +81,23 @@ At most two secrets are valid at once. Rolling again during a grace period ends 
 
 **Revoke.** `revoke_key` ends every secret and every device of the key at once and closes their streams. It cannot be undone. The row stays so that old events keep their meaning. The last active admin key cannot be revoked or lose `admin` (`last_admin`).
 
-**Lost every admin key?** `trove-server new-admin-key` creates one. It needs access to the data directory, which already implies full control. This, `trove-server restore` and `trove-server add-library` are the only actions outside the API.
+**Lost a key?** An admin can roll it and hand over the new one. If the admin is not there, the person asks for it where they would sign in:
+
+1. `request_key` takes a name and returns a six-digit `code` and a `token`. The page shows the code and keeps the token.
+2. Admins see the name, the time and the address. The code is **not** among them. They call the person, or meet them, and ask for it.
+3. `approve_key_request` takes that code and the key that was lost.
+4. The page collects the new secret with `claim_key`, which rolls the key at that moment. Devices stay connected. The secret is never stored, and the admin never sees it. If the answer is lost on the way, the page can collect again for 10 minutes.
+
+| Somebody tries to | What stops it |
+|---|---|
+| Ask in another person's name | The name proves nothing. The admin asks the real person for the code, and that person has none. What remains is an admin who takes the code from whoever calls, so the page tells them to use a number they already had |
+| Learn who has a key | Every name gets the same answer |
+| Flood the admin | At most 5 open requests from one address and 50 in all, and each ends after 7 days |
+| Collect a key that is not theirs | The token has 160 random bits |
+
+**An emergency key** is an ordinary second key with the `admin` scope, printed and locked away. While only one key has that scope, the dashboard offers to make one. It is as powerful as any admin key, so it is worth as much care.
+
+**Lost every admin key?** `trove-server new-admin-key` creates one, also while the server runs; in Docker, `docker exec trove /trove-server new-admin-key`. It cannot be reached over the network. It needs access to the data directory, which already implies full control. This, `trove-server restore` and `trove-server add-library` are the only actions outside the API.
 
 ## 4. Lifecycle of a device
 
@@ -103,7 +120,7 @@ A `sync` device may be marked `shared`, meaning that several people on that comp
 
 ## 5. The dashboard
 
-The user pastes a key, and the page registers a `browser` device and drops the key. The token lives in `sessionStorage`, so closing the tab ends the session. There are no cookies, so cross-site request forgery does not apply. Pages are served with a strict content security policy: scripts from the server itself only, and nothing inline.
+The user pastes a key, and the page registers a `browser` device and drops the key. The token lives in `sessionStorage`, so closing the tab ends the session. Signing out uses `keep_added`, so computers that were connected from the page stay. There are no cookies, so cross-site request forgery does not apply. Pages are served with a strict content security policy: scripts from the server itself only, and nothing inline.
 
 **Opening the log from the tray.** The tray calls `create_handoff` with `kind: browser` and opens the returned URL. The code is in the URL fragment, which browsers do not send. The page exchanges it through `register_device`. A device made this way has no scopes.
 
@@ -134,13 +151,13 @@ Otherwise the server provides TLS itself. On first start it creates an ECDSA P-2
 
 So installing a trusted certificate later does not disconnect anyone who paired by name. If trust fails, the client sends nothing, says the server's identity changed, and keeps checking. Pairing again accepts the new identity.
 
-**Pairing link**, also the content of the QR code:
+**Pairing link**:
 
 ```
 trove://nas.local:8443/#pin=<base64url SHA-256 of the public key>&key=trv_…
 ```
 
-With a link the client checks the pin before sending anything, so even the first connection is protected. When the address is typed by hand there is nothing to check against, and someone intercepting that first connection could capture the key. The client therefore shows a short fingerprint to compare with the dashboard, and the link is the recommended way to pair.
+With a link the client checks the pin before sending anything, so even the first connection is protected. When the address is typed by hand there is nothing to check against, and someone intercepting that first connection could capture the key. The client therefore never sends a secret to a typed address. It opens the address in the browser, and the link comes back from there ([client.md §4](client.md#4-staying-connected)). That is as safe as the browser's own connection.
 
 **Browsers** warn about the self-signed certificate. That is unavoidable without a public name; installing a trusted certificate removes the warning.
 

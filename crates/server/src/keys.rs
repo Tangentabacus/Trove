@@ -257,6 +257,12 @@ pub fn roll_key(call: &Call, tx: &mut Tx) -> Result<Value> {
             "revoke_devices cannot be combined with grace_seconds: a leaked key must stop now",
         ));
     }
+    let msg = format!("{} replaced the secret of the key {}", tx.who.label(), k.label);
+    replace_secret(call, tx, &k, grace, revoke, msg)
+}
+
+/// Gives a key a new secret, which the answer holds.
+fn replace_secret(call: &Call, tx: &mut Tx, k: &Key, grace: i64, revoke: bool, msg: String) -> Result<Value> {
     let until = tx.now + grace * 1000;
     // An older secret that was still in its grace period ends here.
     tx.c.execute(
@@ -276,16 +282,145 @@ pub fn roll_key(call: &Call, tx: &mut Tx) -> Result<Value> {
         vec![]
     };
     let grace_until = at((grace > 0).then_some(until));
-    let msg = format!("{} replaced the secret of the key {}", tx.who.label(), k.label);
     tx.event(
         Event::new("key.rolled", msg)
             .data(json!({"target_key_id": k.id, "grace_until": grace_until, "devices_revoked": gone})),
     )?;
-    let mut v = key_json(tx.c, &k)?;
+    let mut v = key_json(tx.c, k)?;
     v["devices"] =
         devices(tx.c, "WHERE key_id=?1 AND revoked_at IS NULL AND kind<>'direct' ORDER BY name", [&k.id])?
             .into();
     Ok(with_secret(&call.app, v, &s))
+}
+
+/// How long a request for a new key waits for an admin.
+const REQUEST_LIFE: i64 = 7 * crate::config::DAY;
+/// How long a key can be collected again, in case the answer was lost on the way.
+const CLAIM_AGAIN: i64 = 600_000;
+/// Open requests in all, and from one address. Anybody can ask, so there has to be an end to it.
+const REQUESTS: (i64, i64) = (50, 5);
+
+/// Somebody who lost their key asks for a new one. This proves nothing about who they are: the code on their
+/// screen does, once an admin has heard it from the owner of the key.
+pub fn request_key(call: &Call, tx: &mut Tx) -> Result<Value> {
+    let name = clean_label("name", call.need("name"))?;
+    tx.c.execute("DELETE FROM key_request WHERE expires_at<=?1", [tx.now])?;
+    let (all, here): (i64, i64) = tx.c.query_row(
+        "SELECT count(*), count(*) FILTER (WHERE ip IS ?1) FROM key_request",
+        [&tx.who.ip],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if all >= REQUESTS.0 || here >= REQUESTS.1 {
+        return Err(ApiError::new(Code::RateLimited, "Too many people are asking for a new key already")
+            .hint("Talk to the person who runs this server."));
+    }
+    let (id, token) = (id::new("req_", tx.now), secret::new(secret::REQUEST));
+    let code = secret::digits();
+    let expires = tx.now + REQUEST_LIFE;
+    tx.c.execute(
+        "INSERT INTO key_request (request_id, name, code, token_hash, ip, created_at, expires_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![id, name, code, secret::stored(&token).as_bytes(), tx.who.ip, tx.now, expires],
+    )?;
+    let from = tx.who.ip.clone().unwrap_or_default();
+    tx.event(
+        Event::new("key.requested", format!("Somebody at {from} asked for a new key, as {name}"))
+            .data(json!({"request_id": id, "name": name})),
+    )?;
+    Ok(json!({"request_id": id, "token": token, "code": code, "expires_at": at(Some(expires))}))
+}
+
+/// The new secret is made here and not on approval, so that it is never stored, and the admin never sees it.
+pub fn claim_key(call: &Call, tx: &mut Tx) -> Result<Value> {
+    let gone = || ApiError { denied: Some(("unknown", None)), ..ApiError::of(Code::Unauthorized) };
+    let token = secret::parse(call.need("token")).map_err(|_| gone())?;
+    type Row = (String, Option<String>, Option<String>);
+    let row: Option<Row> = tx
+        .c
+        .query_row(
+            "SELECT request_id, r.key_id, a.label FROM key_request r LEFT JOIN key a ON a.key_id=r.approved_by
+             WHERE token_hash=?1 AND expires_at>?2",
+            params![secret::stored(&token).as_bytes(), tx.now],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((id, key, by)) = row else { return Err(gone()) };
+    let Some(key) = key else { return Ok(json!({"state": "waiting"})) };
+    let k = live_key(tx.c, &key)?;
+    tx.c.execute(
+        "UPDATE key_request SET expires_at=min(expires_at,?2) WHERE request_id=?1",
+        params![id, tx.now + CLAIM_AGAIN],
+    )?;
+    let msg = format!("The lost key of {} was replaced, as {} had approved", k.label, by.unwrap_or_default());
+    let mut v = replace_secret(call, tx, &k, 0, false, msg)?;
+    v["state"] = "approved".into();
+    Ok(v)
+}
+
+const REQUEST_COLS: &str = "request_id, name, ip, created_at, expires_at, key_id";
+
+fn request_row(r: &Row) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "request_id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "ip": r.get::<_, Option<String>>(2)?,
+        "created_at": at(r.get(3)?), "expires_at": at(r.get(4)?), "key_id": r.get::<_, Option<String>>(5)?,
+    }))
+}
+
+pub fn list_key_requests(call: &Call, c: &Connection) -> Result<Value> {
+    let mut q = c.prepare(&format!(
+        "SELECT {REQUEST_COLS} FROM key_request WHERE expires_at>?1 AND key_id IS NULL ORDER BY created_at"
+    ))?;
+    let items: Vec<Value> = q.query_map([call.now], request_row)?.collect::<rusqlite::Result<_>>()?;
+    Ok(json!({"items": items, "next": null}))
+}
+
+/// A request that nobody has decided on yet, and its code.
+fn open_request(call: &Call, tx: &Tx) -> Result<(Value, String)> {
+    tx.c.query_row(
+        &format!(
+            "SELECT {REQUEST_COLS}, code FROM key_request WHERE request_id=?1 AND expires_at>?2 AND key_id IS NULL"
+        ),
+        params![call.need("request_id"), tx.now],
+        |r| Ok((request_row(r)?, r.get(6)?)),
+    )
+    .optional()?
+    .ok_or_else(|| ApiError::not_found("request"))
+}
+
+pub fn approve_key_request(call: &Call, tx: &mut Tx) -> Result<Value> {
+    let (mut v, code) = open_request(call, tx)?;
+    let k = live_key(tx.c, call.need("key_id"))?;
+    let given: String = call.need("code").chars().filter(char::is_ascii_digit).collect();
+    if given != code {
+        return Err(ApiError::invalid("That is not the code on the screen of whoever asked.")
+            .hint("Ask the owner of the key to read it to you. If they did not ask for a new key, somebody else did: dismiss the request."));
+    }
+    tx.c.execute(
+        "UPDATE key_request SET key_id=?2, approved_by=?3 WHERE request_id=?1",
+        params![v["request_id"].as_str(), k.id, call.who().key_id],
+    )?;
+    let msg = format!("{} approved a new key for {}", tx.who.label(), k.label);
+    tx.event(
+        Event::new("key.request_approved", msg)
+            .data(json!({"request_id": v["request_id"], "target_key_id": k.id})),
+    )?;
+    v["key_id"] = k.id.into();
+    Ok(v)
+}
+
+pub fn dismiss_key_request(call: &Call, tx: &mut Tx) -> Result<Value> {
+    let (v, _) = open_request(call, tx)?;
+    tx.c.execute("DELETE FROM key_request WHERE request_id=?1", [v["request_id"].as_str()])?;
+    let msg = format!(
+        "{} refused a new key to somebody who asked as {}",
+        tx.who.label(),
+        v["name"].as_str().unwrap_or("")
+    );
+    tx.event(
+        Event::new("key.request_dismissed", msg)
+            .data(json!({"request_id": v["request_id"], "name": v["name"]})),
+    )?;
+    Ok(v)
 }
 
 pub fn revoke_key(call: &Call, tx: &mut Tx) -> Result<Value> {
