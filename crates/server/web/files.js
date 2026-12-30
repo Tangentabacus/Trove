@@ -16,9 +16,10 @@ const sorts = {
   time: (a, b) => (b.mtime ?? '').localeCompare(a.mtime ?? ''),
 };
 
-const link = (e, inline, version) => api('POST', `folders/${e.folder_id}/entries/${e.entry_id}/link`, { inline, version_id: version });
-export async function download(e, version) {
-  const l = await attempt(() => link(e, false, version));
+// Of an old version if that is what `e` is.
+const link = (e, inline) => api('POST', `folders/${e.folder_id}/entries/${e.entry_id}/link`, { inline, version_id: e.version_id });
+export async function download(e) {
+  const l = await attempt(() => link(e, false));
   if (l) h('a', { href: l.path, download: '' }).click();
 }
 // Several things come as one zip.
@@ -74,7 +75,7 @@ async function show(e, siblings, save) {
     let now = e;
     const put = async f => {
       now = f;
-      title.textContent = f.name;
+      title.textContent = f.about ? `${f.name} – ${f.about}` : f.name;
       stage.replaceChildren();
       const cannot = why => stage.replaceChildren(h('div.cannot', h('p', why), save && button('Download', () => download(f), 'main')));
       if (TEXTS.test(f.name) && f.size > 2e7) return cannot('This file is too large to show here.');
@@ -128,20 +129,35 @@ function pick(folder, some, from) {
 const makeDir = (folder, parent) => form('New folder', field('Name', h('input', { name: 'name', required: true, autocomplete: 'off' })), 'Create',
   v => api('POST', `folders/${folder.folder_id}/entries`, { path: `${parent ? parent.path : ''}/${v.name.trim()}` }));
 
+// Every version of a file that is still there, to look at, download or bring back.
 function versions(e, reload, may, save) {
+  const base = `folders/${e.folder_id}/entries/${e.entry_id}`;
   return dialog(close => {
     const list = h('div', h('p.soft', 'Loading…'));
-    attempt(async () => {
-      const { items } = await api('GET', `folders/${e.folder_id}/entries/${e.entry_id}/versions`);
-      list.replaceChildren(items.length ? h('table', h('tr', h('th', 'Changed'), h('th', 'By'), h('th', 'Size'), h('th')), items.map(v =>
-        h('tr', h('td', moment(v.mtime), h('div.small.soft', `kept until ${date(v.recoverable_until)}`)), h('td', v.key_label, h('div.small.soft', v.device_name)), h('td', size(v.size)),
-          h('td', h('div.row', save && button('Download', () => download(e, v.version_id)),
-            may && button('Restore', async () => {
-              if (await attempt(() => api('POST', `folders/${e.folder_id}/entries/${e.entry_id}/restore`, { version_id: v.version_id }), 'The older version is current again.')) { close(); reload(); }
-            })))))) : h('p.soft', 'There are no older versions. Edits made directly on the server’s disk leave none.'));
-    });
-    return [h('h2', `Older versions of ${e.name}`), list, h('div.actions', button('Close', () => close()))];
-  });
+    const load = async () => {
+      const { current, items } = await api('GET', `${base}/versions`);
+      const all = [current, ...items].filter(Boolean).map(v => ({ ...e, ...v, about: `Version ${v.number}, ${moment(v.saved_at)}` }));
+      const back = v => attempt(async () => {
+        await api('POST', `${base}/restore`, { version_id: v.version_id });
+        toast(current ? `Version ${v.number} is current again. What you had is still here, as version ${current.number}.` : `Version ${v.number} is current again.`);
+        reload();
+        await load();
+      });
+      list.replaceChildren(...all.map(v => h('div.version',
+        h('div.grow', h('div.row', h('b', `Version ${v.number}`), !v.version_id && h('span.tag.good', 'Current'), h('span', moment(v.saved_at))),
+          h('div.small.soft', [size(v.size), `${v.key_label}, ${v.device_name}`, v.restored_from && `brought back from version ${v.restored_from}`,
+            v.recoverable_until && `kept until ${date(v.recoverable_until)}`].filter(Boolean).join(' · '))),
+        h('div.row', canShow(e) && button('Open', () => show(v, [...all].reverse(), save)), save && button('Download', () => download(v)),
+          may && v.version_id && (v.content_hash === current?.content_hash ? h('span.small.soft', 'Same as now') : button('Restore', async x => { const b = x.currentTarget; b.disabled = true; await back(v); b.disabled = false; }, 'main'))))));
+      if (!items.length) list.append(h('p.soft.spaced', 'There are no older versions yet. Trove keeps one whenever the file is saved with changes.'));
+    };
+    attempt(load);
+    return [h('h2', `Versions of ${e.name}`), list,
+      h('details.spaced.small', h('summary', 'Which versions are kept?'),
+        h('p', 'Every save for a day, then the last one of every hour for a week, and of every day after that. Fewer if the server’s disk is nearly full. Numbers skip where versions were left out.'),
+        h('p', 'A program that changes the file directly on the server’s disk leaves no older version.')),
+      h('div.actions', button('Close', () => close()))];
+  }, 'box.broad');
 }
 
 function history(e) {
@@ -213,7 +229,7 @@ export async function filesView(main, folder, id, { trash = false, live }) {
     hands && ['Share', () => share(folder, e, load)],
     may && ['Rename', () => act.rename(e)],
     may && !single && ['Move', () => act.move([e])],
-    e.type === 'file' && ['Older versions', () => versions(e, load, may, save)],
+    e.type === 'file' && ['Versions', () => versions(e, load, may, save)],
     !folder.share && ['What happened', () => history(e)],
     may && (!single || all) && ['Delete', () => act.remove([e]), 'bad'],
   ];

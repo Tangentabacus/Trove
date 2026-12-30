@@ -387,6 +387,105 @@ async fn repeats_are_harmless() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn versions_have_numbers() {
+    let w = World::new().await;
+    let a = &w.admin;
+    let save = async |base: &str, body: &'static str| {
+        let q = if base.is_empty() { String::new() } else { format!("&base_content={base}") };
+        let r = a.raw("PUT", &w.at(&format!("/files?path=/plan.txt{q}")), &[], body).await.json();
+        assert_eq!(r["status"], "applied", "{r}");
+        (
+            r["entry"]["entry_id"].as_str().unwrap().to_string(),
+            r["entry"]["content_hash"].as_str().unwrap().to_string(),
+        )
+    };
+    let (id, h1) = save("", "one").await;
+    let (_, h2) = save(&h1, "two").await;
+    let entry = w.at(&format!("/entries/{id}"));
+    // Neither a new name nor a stay in the trash makes a version.
+    a.patch(&entry, json!({"name": "plans.txt"})).await;
+    a.delete(&entry).await;
+    let v = a.get(&format!("{entry}/versions")).await;
+    assert_eq!((v["current"].is_null(), v["items"][0]["number"].as_i64()), (true, Some(2)));
+    a.post(&format!("{entry}/restore"), json!({})).await;
+    a.patch(&entry, json!({"name": "plan.txt"})).await;
+    let v = a.get(&format!("{entry}/versions")).await;
+    assert_eq!(numbers(&v), (2, vec![1]), "{v}");
+    assert_eq!((v["current"]["key_label"].as_str(), v["current"]["size"].as_i64()), (Some("Sam"), Some(3)));
+    assert!(v["items"][0]["saved_at"].as_str() <= v["current"]["saved_at"].as_str());
+    save(&h2, "three").await;
+
+    // Going back keeps what was there, and says where the content is from.
+    let v = a.get(&format!("{entry}/versions")).await;
+    assert_eq!(numbers(&v), (3, vec![2, 1]));
+    let first = v["items"][1]["version_id"].as_str().unwrap();
+    a.post(&format!("{entry}/restore"), json!({"version_id": first})).await;
+    let v = a.get(&format!("{entry}/versions")).await;
+    assert_eq!(numbers(&v), (4, vec![3, 2, 1]));
+    assert_eq!(
+        (v["current"]["restored_from"].as_i64(), &v["items"][0]["restored_from"]),
+        (Some(1), &Value::Null)
+    );
+    let third = v["items"][0]["version_id"].as_str().unwrap().to_string();
+    until("the file is as it was", || fs::read(w.files().join("plan.txt")).is_ok_and(|d| d == b"one")).await;
+    assert_eq!(a.raw("GET", &format!("{entry}/content?version_id={third}"), &[], "").await.body, "three");
+}
+
+/// The number of the current version, and those of the old ones.
+fn numbers(v: &Value) -> (i64, Vec<i64>) {
+    let old = v["items"].as_array().unwrap().iter().map(|i| i["number"].as_i64().unwrap()).collect();
+    (v["current"]["number"].as_i64().unwrap(), old)
+}
+
+/// A file that is saved often keeps fewer versions the older they get.
+#[tokio::test(flavor = "multi_thread")]
+async fn old_versions_thin_out() {
+    let mut w = World::new().await;
+    let mut base = String::new();
+    let mut id = String::new();
+    for i in 0..6 {
+        let q = if base.is_empty() { String::new() } else { format!("&base_content={base}") };
+        let r = w
+            .admin
+            .raw("PUT", &w.at(&format!("/files?path=/log.txt{q}")), &[], format!("save {i}"))
+            .await
+            .json();
+        base = r["entry"]["content_hash"].as_str().unwrap().into();
+        id = r["entry"]["entry_id"].as_str().unwrap().into();
+    }
+    let kept = w.files().join(".trove/versions");
+    until("all of them are kept", || fs::read_dir(&kept).unwrap().count() == 5).await;
+    // Three days pass: three saves in one hour, and two in the next.
+    let day = trove_server::config::DAY;
+    let hour = day / 24;
+    let c = w.db();
+    let seqs: Vec<i64> = c
+        .prepare("SELECT seq FROM version ORDER BY seq")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let now: i64 = c.query_row("SELECT max(superseded_at) FROM version", [], |r| r.get(0)).unwrap();
+    let start = (now - 3 * day) / hour * hour;
+    for (seq, after) in seqs.iter().zip([1, 2, 3, 61, 62]) {
+        let at = start + after * 60_000;
+        c.execute("UPDATE change SET at=?1 WHERE seq=?2", [at, *seq]).unwrap();
+        c.execute("UPDATE version SET superseded_at=?1 WHERE seq=?2", [at + 60_000, *seq]).unwrap();
+    }
+    drop(c);
+    w.restart().await;
+    until("the ones in between are gone", || fs::read_dir(&kept).unwrap().count() == 2).await;
+    let v = w.admin.get(&w.at(&format!("/entries/{id}/versions"))).await;
+    assert_eq!(numbers(&v), (6, vec![5, 3]));
+    let e = w.admin.get("/api/v1/events?type=file.purged").await;
+    assert_eq!(
+        (e["items"][0]["data"]["cause"].as_str(), e["items"][0]["data"]["versions"].as_i64()),
+        (Some("thinned"), Some(3))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn files_through_the_api() {
     let w = World::new().await;
     let a = &w.admin;
@@ -415,6 +514,8 @@ async fn files_through_the_api() {
     );
     let versions = a.get(&w.at(&format!("/entries/{id}/versions"))).await;
     assert_eq!(versions["items"][0]["content_hash"], h1.as_str());
+    // The second one lives on beside this file, so its number is skipped.
+    assert_eq!(numbers(&versions), (3, vec![1]));
     until("both are on disk", || {
         fs::read(&on_disk).is_ok_and(|d| d == b"three")
             && fs::read(w.files().join("Notes/a b (conflict copy).txt")).is_ok_and(|d| d == b"two")
