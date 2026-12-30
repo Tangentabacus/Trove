@@ -131,6 +131,9 @@ A `delete` or `move` that is superseded is logged under `file.deleted`, `file.mo
 | `server.started` | | `version`, `clean_shutdown` |
 | `server.stopped` | | |
 | `server.snapshot` | Backup snapshot written | `bytes`, `ms` |
+| `server.backup` | Files copied to the backup, or that failed | `target`, `copied`, `files`, `bytes`, `left_out`, `ms` or `detail` |
+| `server.backup_checked` | Part of the backup was read back | `files`, `bytes`, `damaged` or `detail` |
+| `server.restored` | The database, or the files of a folder, came back from the backup | `target`, or for a folder `files`, `earlier`, `missing`, `directory` |
 | `server.scrub` | Verification finished | `files`, `damaged`, `ms` |
 | `server.file_damaged` | The disk damaged a file; it is withheld until a good copy arrives | `content_hash` |
 | `server.file_healed` | | `content_hash` |

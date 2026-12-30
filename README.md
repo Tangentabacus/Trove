@@ -48,7 +48,8 @@ The app and the server do not need to have the same version. Update them in any 
 
 ## Good to know
 
-- Trove is new. Keep a backup of anything you cannot lose.
+- **Keep a second copy.** Under **Backup**, Trove copies everything to another disk, a network share or cloud storage (S3) every night, as ordinary files, and checks that it can be read. For a disk or share, add `-v /path/of/the/disk:/backup` to the first command. After a disaster, install Trove anywhere and choose **Bring a server back** on its first page.
+- Trove is new. Keep another backup of anything you cannot lose.
 - One file that cannot sync never holds up the others. Trove lists it and says why.
 - On Windows, every file shows up at once and downloads when you open it. Right-click a file or folder and choose **Always keep on this device** to have it without a connection, or **Free up space** to keep it on the server only.
 - When the disk gets full, Trove frees the files you have not used for longest. They stay on the server.

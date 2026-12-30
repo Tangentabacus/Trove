@@ -18,5 +18,7 @@ services:
       - ./trove:/data
       # To sync a directory you already have, add it here. Nothing in it is copied or moved.
       # - /path/to/media:/data/files/Media
+      # For a nightly copy of everything, name another disk or a share here. Then turn it on in Trove, on the Backup page.
+      # - /path/to/another/disk:/backup
     # New files belong to root unless you name a user here. That user must be able to write to ./trove.
     # user: "1000:1000"

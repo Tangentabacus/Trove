@@ -234,7 +234,16 @@ async fn handle(app: &Arc<App>, req: Request<Incoming>, ip: IpAddr, request_id: 
         }
     };
     if app.open_setup()
-        && !matches!(op.name, "get_health" | "check_setup" | "run_setup" | "get_openapi" | "get_ai_guide")
+        && !matches!(
+            op.name,
+            "get_health"
+                | "check_setup"
+                | "run_setup"
+                | "check_restore"
+                | "run_restore"
+                | "get_openapi"
+                | "get_ai_guide"
+        )
     {
         return Err(ApiError::of(Code::SetupRequired).hint("Open the server's address in a browser."));
     }

@@ -5,6 +5,7 @@ use crate::{
     alerts,
     app::App,
     auth::{Caller, Who},
+    backup::api as backup,
     db::Tx,
     error::{ApiError, Result},
     event::Actor,
@@ -321,6 +322,17 @@ const REQUEST: Param = p("request_id", "The request");
 const DEVICE: Param = p("device_id", "The device");
 const PAGE: Param = q("page", Type::Text, "The value of next from the previous page");
 const LIMIT: Param = q("limit", Type::Whole(1, 1000), "How many to return at most; default 100");
+const KIND: Param =
+    b("kind", Type::OneOf(&["directory", "s3"]), "A disk or share, or cloud storage that speaks S3");
+const PLACE: Param = b("path", Type::Text, "For a directory: one of the choices");
+const ENDPOINT: Param =
+    b("endpoint", Type::Text, "For s3: its address, such as https://s3.us-west-004.backblazeb2.com");
+const REGION: Param = b("region", Type::Text, "For s3: the region, if the storage has them");
+const BUCKET: Param = b("bucket", Type::Text, "For s3: the bucket");
+const PREFIX: Param = b("prefix", Type::Text, "For s3: a directory in the bucket; default none");
+const ACCESS_KEY: Param = b("access_key", Type::Text, "For s3: the key ID");
+const SECRET_KEY: Param =
+    b("secret_key", Type::Text, "For s3: the secret key. Left out, the one from before is used");
 const API: &str = "api.called";
 
 use Danger::{High, Low, Read};
@@ -398,6 +410,30 @@ ops! {
     test_alerts POST "/api/v1/alerts/test", "admin", Low, yes, "server.alert",
         "Send a test message by every way that is set up.", "For email and phone, whether it was sent, and if not, why.",
         [], Raw(alerts::test_alerts);
+
+    get_backup GET "/api/v1/backup", "audit.read", Read, yes, API,
+        "The backup of all files to a second place: where, how the last one went, whether it could be read back, and disks that could be used.",
+        "One object with all of it. target is null when no backup is set up.", [], R(backup::get_backup);
+    set_backup PUT "/api/v1/backup", "admin", High, no, "config.updated",
+        "Choose where all files are backed up every night, and start the first backup. Whoever can read that place can read every file.",
+        "The same as get_backup.",
+        [KIND, PLACE, ENDPOINT, REGION, BUCKET, PREFIX, ACCESS_KEY, SECRET_KEY,
+         b("keep_days", Whole(1, 3650), "How long replaced and deleted files stay in the backup; default 90")], Raw(backup::set_backup);
+    remove_backup DELETE "/api/v1/backup", "admin", High, yes, "config.updated",
+        "Stop making backups. What is in the backup stays there.", "Nothing.", [], W(backup::remove_backup);
+    run_backup POST "/api/v1/backup/run", "admin", Low, yes, "server.backup",
+        "Start a backup now, without waiting for the night.", "started.", [], R(backup::run_backup);
+    restore_backup POST "/api/v1/backup/restore", "admin", High, no, "server.restored",
+        "Go back to the last backup: users, computers, folders and settings become what they were then, and folders whose disk is lost get their files back. Files that are there stay. The server restarts.",
+        "restarting.", [], Raw(backup::restore_backup);
+    check_restore POST "/api/v1/setup/backup", "public, with setup code", Read, no, "none",
+        "First run only: look for backups on the disks of the server, or see what is in one.", "found, or server_name, finished_at and folders.",
+        [b("code", Text, "The setup code from the server's log").need(), KIND, PLACE, ENDPOINT, REGION, BUCKET, PREFIX, ACCESS_KEY, SECRET_KEY],
+        Raw(backup::check_restore);
+    run_restore POST "/api/v1/setup/restore", "public, with setup code", High, no, "server.restored",
+        "First run only: bring a whole server back from its backup. The server restarts, and the old keys work again.", "restarting.",
+        [b("code", Text, "The setup code from the server's log").need(), KIND, PLACE, ENDPOINT, REGION, BUCKET, PREFIX, ACCESS_KEY, SECRET_KEY],
+        Raw(backup::run_restore);
 
     // Self, keys and devices
     get_self GET "/api/v1/self", "any", Read, yes, API,

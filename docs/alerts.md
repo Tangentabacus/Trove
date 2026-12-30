@@ -13,6 +13,10 @@ A problem is something that is wrong now. The server looks for them once a minut
 | `files_damaged` | Files on the server's disk are damaged | yes | at once |
 | `sync_stopped` | A computer has stopped syncing a folder and waits for its user | yes | 1 hour |
 | `snapshot_old` | The nightly copy of the database has failed for 3 days | yes | 1 hour |
+| `backup_damaged` | Files read back from the [backup](storage.md#8-backup-and-restore) were damaged | yes | at once |
+| `backup_old` | There has been no complete backup for 3 days | yes | at once |
+| `backup_failed` | The last backup did not finish. It is tried again every hour | no | 3 hours |
+| `restore_stopped` | Files cannot be brought back from the backup at the moment | yes | 10 minutes |
 | `device_silent` | A computer has not been heard from for `silent_after_days` | no | 1 hour |
 | `alerts_lost` | Alerts by email or phone do not arrive | no | at once, by the other way |
 

@@ -461,6 +461,50 @@ async fn a_folder_that_moved_or_is_gone() {
     a.feels("ok").await;
 }
 
+/// A file that the backup does not have is still on a computer. The server gets it from there, and nobody
+/// takes the gap for a deletion.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_comes_back_from_its_backup() {
+    let mut w = World::new().await;
+    let second = w.dir.0.join("second");
+    fs::create_dir(&second).unwrap();
+    w.restart().await;
+    let a = Computer::new(&w, &w.admin.token.clone()).await;
+    fs::write(a.at("one.txt"), "1").unwrap();
+    fs::write(a.at("lost.txt"), "lost").unwrap();
+    fs::write(a.at("changed.txt"), "old").unwrap();
+    has(&w.files().join("lost.txt"), b"lost", || a.status()).await;
+    has(&w.files().join("changed.txt"), b"old", || a.status()).await;
+    a.settled().await;
+    w.admin.put("/api/v1/backup", json!({"kind": "directory", "path": second})).await;
+    let app = w.app().clone();
+    until("the backup is done", || {
+        app.db.read(trove_server::backup::report).unwrap().check.is_some()
+            && app.backup.progress.lock().unwrap().is_none()
+    })
+    .await;
+    // After the backup: one file is damaged in it, one changes, and one is new.
+    fs::write(second.join("trove-backup/Files/Files/lost.txt"), "lxst").unwrap();
+    fs::write(a.at("changed.txt"), "new").unwrap();
+    fs::write(a.at("late.txt"), "late").unwrap();
+    has(&w.files().join("changed.txt"), b"new", || a.status()).await;
+    has(&w.files().join("late.txt"), b"late", || a.status()).await;
+    a.settled().await;
+    fs::remove_dir_all(w.files()).unwrap();
+    w.admin.post("/api/v1/backup/restore", json!({})).await;
+    drop(app);
+    w.restart().await;
+    w.ready(&w.folder.clone()).await;
+    until("it notices", || a.status()["connection"]["state"] == "offline").await;
+    a.ask(json!({"do": "address", "address": format!("127.0.0.1:{}", w.addr.port())})).await;
+    for (n, data) in [("one.txt", "1"), ("lost.txt", "lost"), ("changed.txt", "new"), ("late.txt", "late")] {
+        has(&w.files().join(n), data.as_bytes(), || a.status()).await;
+        a.has(n, data.as_bytes()).await;
+    }
+    // The content from the backup and that of the computer are both kept.
+    has(&w.files().join("changed (conflict copy).txt"), b"old", || a.status()).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_server_moves() {
     let mut w = World::new().await;

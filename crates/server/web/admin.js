@@ -1,4 +1,5 @@
 // Everything about the server itself: health, computers, people, activity and settings.
+import { brief } from '/backup.js';
 import { api, all, h, add, icon, sign, button, toast, attempt, dialog, confirm, form, field, menu, query, size, count, moment, ago, newKey, copy, session, save } from '/lib.js';
 
 const title = (main, text, ...more) => { document.title = `${text} – Trove`; add(main, h('div.head', h('h1.grow', text), ...more)); };
@@ -38,10 +39,12 @@ export async function overview(main, me) {
   const { status: s, notes } = await health(me);
   title(main, s.server_name);
   for (const f of s.indexing_folders) notes.push(['', `Trove is still reading ${f}.`]);
+  if (s.backup.restoring && !s.backup.restoring.error) notes.push(['', [brief(s.backup), ' ', h('a', { href: '#/backup' }, 'Show')]]);
   if (me.scopes.includes('admin')) {
     const [requests, keys, alerts] = await Promise.all([all('key-requests'), all('keys'), api('GET', 'alerts')]);
     if (requests.length) notes.push(['warn', [`${requests.map(r => r.name).join(', ')} asked for a new key. `, h('a', { href: '#/keys' }, 'Answer')]]);
     if (onlyOne(keys)) notes.push(['warn', ['Only one key can run this server. If it is lost, nobody can help from here. ', h('a', { href: '#/keys' }, 'Make an emergency key')]]);
+    if (!s.backup.target && !s.backup.restoring) notes.push(['', ['If this server or its disk dies, your files here are gone. ', h('a', { href: '#/backup' }, 'Set up a backup')]]);
     if (!alerts.email && !alerts.push) notes.push(['', ['Trove can write to you when something goes wrong. ', h('a', { href: '#/settings' }, 'Set up alerts')]]);
   }
   add(main, notes.length ? h('div', notes.map(([c, t]) => h(`div.note.said${c ? '.' + c : ''}`, c && sign('attention'), h('div.grow', t)))) : h('div.note.row', sign('ok'), h('p', 'Everything is up to date.')));
@@ -51,10 +54,7 @@ export async function overview(main, me) {
     card('Refused or failed today', s.last_24_hours.denied + s.last_24_hours.failed, h('a', { href: '#/activity?result=denied&result=failed' }, 'Show them'))));
   add(main, h('div.card', h('h2', 'Disks'), s.disks.map(d => h('div', { class: 'disk' }, h('div.row.between', h('span.mono', d.path), h('span.soft.small', `${size(d.free_bytes)} free of ${size(d.total_bytes)}`)),
     h('progress', { max: d.total_bytes, value: d.total_bytes - d.free_bytes, 'aria-label': `Use of ${d.path}` }), h('p.small.soft', d.holds.join(', '))))));
-  const admin = me.scopes.includes('admin');
-  add(main, h('div.card', h('h2', 'Backup'), h('p', `Last snapshot of the database: ${ago(s.last_snapshot_at)}. One is written every night.`),
-    h('p.soft.small', 'To back everything up, copy these directories with any tool, hidden files included:'), h('pre', s.backup_paths.join('\n')),
-    admin && h('p', button('Write a snapshot now', () => attempt(() => api('POST', 'snapshot', {}), 'The snapshot is written.')))));
+  add(main, h('div.card', h('h2', 'Backup'), h('p', brief(s.backup)), h('p', h('a', { href: '#/backup' }, 'Show'))));
   add(main, h('p.small.soft', `Trove ${s.version}, started ${ago(Date.now() - s.uptime_seconds * 1000)}. All files were last checked for damage: ${ago(s.last_scrub_at)}.`));
 }
 

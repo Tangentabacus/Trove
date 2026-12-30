@@ -211,6 +211,17 @@ From the owner, 2026-12-30: see the versions of a file with date, time and numbe
 
 **Email needs somebody's mail server.** One run by Trove would cost money and see everybody's problems, and mail sent straight from a home connection is refused almost everywhere. `lettre` is used instead of code of our own, because mail servers differ in many small ways.
 
+### D38. A backup to a second place
+**Adds**, asked for by the owner, 2026-12-30: a scheduled backup of the files to another disk, server or cloud storage, with a check that it restores ([storage.md §8](storage.md#8-backup-and-restore)). Before, Trove only wrote a snapshot of its database and left the rest to other tools, and many people would never have set one up.
+
+**Ordinary files, not an archive.** Tools like restic and Borg save space and encrypt, but only they can read what they write. Here a disk pulled out of a dead server shows the files on any computer, in keeping with D1. The cost: no encryption by Trove, a full copy for each kept version, and a backup that must be guarded like the server. *Simple, durable.*
+
+**S3 for all clouds.** Amazon, Backblaze, Cloudflare, Wasabi and self-hosted servers speak it, so one small client reaches them all. It is our own code on top of `ureq`, because the official library would bring in a hundred more packages. Azure does not speak S3 and has to wait for the work on cloud servers. A server elsewhere is reached as a mounted share.
+
+**Only places that were mounted for it.** The admin can choose among the disks that the server sees, and cannot type a path. So a stolen admin key cannot make Trove write anywhere on the machine.
+
+**One way to restore.** A dead server and a dead disk are the same procedure, so the one that is needed in the worst hour is the one that is tested. For one file, copying it by hand is easier than any page we could make. *Simple.*
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.
