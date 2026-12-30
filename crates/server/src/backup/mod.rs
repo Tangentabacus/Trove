@@ -331,7 +331,8 @@ const LACKING: &str =
     "SELECT w.path, w.at, w.hash, w.size, w.mtime, w.folder FROM p.want w LEFT JOIN file f USING (path)
     WHERE f.path IS NULL AND NOT EXISTS (SELECT 1 FROM p.skip s WHERE s.path=w.path)";
 /// Those that take nobody's place.
-const NEW: &str = "AND NOT EXISTS (SELECT 1 FROM file g WHERE g.spot=w.spot) AND NOT EXISTS (SELECT 1 FROM p.move m WHERE m.dest=w.path)";
+const NEW: &str = "AND NOT EXISTS (SELECT 1 FROM file g WHERE g.spot=w.spot) AND NOT EXISTS (SELECT 1 FROM p.move m WHERE m.dest=w.path)
+    AND NOT EXISTS (SELECT 1 FROM p.late l WHERE l.path=w.path)";
 
 impl Run<'_> {
     /// Everything from start to end. What was done remains done when it stops in between.
@@ -480,11 +481,42 @@ impl Run<'_> {
 
     /// Finds what has to leave its place, and what of that only moved.
     fn sort_out(&mut self) -> Io<()> {
+        self.find_late()?;
         sql(self.c.execute_batch(
             "INSERT INTO p.gone SELECT f.path, f.at, f.hash, f.size FROM file f LEFT JOIN p.want w USING (path)
                WHERE w.path IS NULL OR w.hash<>f.hash OR w.at<>f.at;
              INSERT OR IGNORE INTO p.move SELECT g.path, w.path FROM p.gone g JOIN p.want w ON w.hash=g.hash
-               WHERE NOT EXISTS (SELECT 1 FROM file f WHERE f.spot=w.spot);",
+               WHERE NOT EXISTS (SELECT 1 FROM file f WHERE f.spot=w.spot)
+               AND NOT EXISTS (SELECT 1 FROM p.late l WHERE l.path=w.path);",
+        ))
+    }
+
+    /// Finds files that can only come once others have left: a directory of theirs is still a file in the
+    /// backup, or the other way round.
+    fn find_late(&mut self) -> Io<()> {
+        let c = &self.c;
+        // What is before the last `/`.
+        let up = |s: &str| {
+            format!("substr(rtrim({s}, replace({s},'/','')), 1, length(rtrim({s}, replace({s},'/','')))-1)")
+        };
+        sql(c.execute_batch(
+            "CREATE TABLE p.late (path TEXT PRIMARY KEY) WITHOUT ROWID; CREATE INDEX p.want_spot ON want (spot);",
+        ))?;
+        for (dirs, files) in [("was", "file"), ("will", "p.want")] {
+            sql(c.execute_batch(&format!(
+                "CREATE TABLE p.{dirs} (spot TEXT PRIMARY KEY) WITHOUT ROWID;
+                 INSERT OR IGNORE INTO p.{dirs} WITH RECURSIVE d(s) AS (SELECT {} FROM {files} UNION SELECT {} FROM d WHERE instr(s,'/'))
+                   SELECT s FROM d WHERE s<>'';",
+                up("spot"),
+                up("s"),
+            )))?;
+        }
+        // `0` comes right after `/`.
+        sql(c.execute_batch(
+            "INSERT OR IGNORE INTO p.late SELECT w.path FROM p.want w JOIN p.was USING (spot);
+             INSERT OR IGNORE INTO p.late SELECT w.path FROM file f JOIN p.will USING (spot)
+               JOIN p.want w ON w.spot>f.spot||'/' AND w.spot<f.spot||'0';
+             DROP TABLE p.was; DROP TABLE p.will;",
         ))
     }
 

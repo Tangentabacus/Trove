@@ -288,6 +288,44 @@ async fn a_lost_disk_and_a_backup_that_broke_off() {
     assert_eq!(a.code(), "cursor_invalid");
 }
 
+/// A file becomes a directory with that name, and a directory becomes a file.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_and_directories_change_places() {
+    let w = with_backup().await;
+    put(&w, "/report", "one").await;
+    put(&w, "/plans/a.txt", "two").await;
+    put(&w, "/plans/deep/b.txt", "three").await;
+    assert_eq!(back_up(&w).await.error, None);
+    // Done on the disk, as another program would. More new files than a backup may fail to write.
+    let f = w.files();
+    fs::rename(f.join("report"), f.join("x")).unwrap();
+    fs::create_dir(f.join("report")).unwrap();
+    fs::rename(f.join("x"), f.join("report/report.txt")).unwrap();
+    for n in 0..120 {
+        fs::write(f.join(format!("report/{n}.txt")), format!("new {n}")).unwrap();
+    }
+    fs::rename(f.join("plans"), f.join("y")).unwrap();
+    fs::rename(f.join("y/a.txt"), f.join("plans")).unwrap();
+    let mut seen = Value::Null;
+    for _ in 0..100 {
+        seen = w.admin.get(&w.at("/entries?recursive=true&limit=1000")).await;
+        let all = seen.to_string();
+        if all.contains("/report/119.txt")
+            && all.contains("/report/report.txt")
+            && all.contains("/y/deep/b.txt")
+            && !all.contains("/plans/")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let r = back_up(&w).await;
+    assert_eq!((r.error.clone(), r.left_out), (None, 0), "{r:?} {seen}");
+    let odd = |t: Vec<(String, Vec<u8>)>| t.into_iter().filter(|f| f.1 != b"odd name").collect::<Vec<_>>();
+    assert!(odd(tree(&second(&w).join("Files/Files"))) == odd(tree(&w.files())));
+}
+
 /// The snapshot of the server and the list of what is where always belong together.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backup_that_breaks_off_near_its_end() {

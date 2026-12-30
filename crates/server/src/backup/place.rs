@@ -130,13 +130,16 @@ impl Place {
             Place::S3(s) => s.rename(from, to, size),
             Place::Dir(root) => {
                 let (a, b) = (root.join(from), root.join(to));
-                make_parent(&b)?;
-                match fs::rename(&a, &b) {
-                    Ok(()) => {}
-                    Err(e) if absent(&e) && fs::symlink_metadata(&a).is_err_and(|e| absent(&e)) => {
-                        return Ok(false);
+                for n in 0.. {
+                    match make_parent(&b).and_then(|()| fs::rename(&a, &b)) {
+                        Ok(()) => break,
+                        Err(e) if absent(&e) && fs::symlink_metadata(&a).is_err_and(|e| absent(&e)) => {
+                            return Ok(false);
+                        }
+                        // Another file left that directory just now, and it was tidied away.
+                        Err(e) if absent(&e) && n < 20 => {}
+                        Err(e) => return Err(e),
                     }
-                    Err(e) => return Err(e),
                 }
                 self.tidy(from);
                 Ok(true)
