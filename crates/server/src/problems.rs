@@ -50,6 +50,7 @@ pub const SOURCES: &[Source] = &[
     silent_computers,
     old_snapshot,
     lost_alerts,
+    away,
 ];
 
 pub fn current(app: &App, c: &Connection, now: i64) -> Result<Vec<Problem>> {
@@ -208,6 +209,35 @@ fn old_snapshot(app: &App, c: &Connection, now: i64) -> Result<Vec<Problem>> {
         detail: None,
     };
     Ok(if now - last > 3 * DAY { vec![p] } else { vec![] })
+}
+
+/// The way for computers on other networks. Nobody notices at home that it has ended.
+fn away(app: &App, c: &Connection, now: i64) -> Result<Vec<Problem>> {
+    let (state, expires) = crate::away::standing(app, c)?;
+    let problem = |kind, wait, title, text| Problem {
+        kind,
+        about: String::new(),
+        serious: false,
+        wait,
+        title,
+        text,
+        detail: None,
+    };
+    if state == "sign_in" {
+        // Somebody who has just turned it on is about to do it.
+        let text = "Computers cannot reach this server away from home until it is signed in to Tailscale. Do it in Trove's settings.";
+        return Ok(vec![problem("away_sign_in", 60, "Sign in to Tailscale", text.into())]);
+    }
+    let days = expires.map_or(i64::MAX, |t| (t - now) / DAY);
+    let text = format!(
+        "Access away from home ends in {days} day{}, when the server's sign-in to Tailscale runs out. Renew it in Trove's settings.",
+        if days == 1 { "" } else { "s" }
+    );
+    Ok(if days < 14 {
+        vec![problem("away_ends", 0, "Access away from home ends soon", text)]
+    } else {
+        vec![]
+    })
 }
 
 fn lost_alerts(app: &App, _: &Connection, _: i64) -> Result<Vec<Problem>> {

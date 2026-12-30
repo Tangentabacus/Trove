@@ -222,6 +222,17 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 
 **It updates itself, on request.** An app that is newer asks it to, and the service takes only a program with the release's signature. Otherwise every update would need an administrator, and shared computers would fall behind. *Secure, simple.*
 
+### D39. A Tailscale of its own
+**Adds**, from the owner, 2026-12-30: reach the server from anywhere, with a Tailscale that Trove sets up by itself ([away.md](away.md)).
+
+**Built in on both sides.** Telling people to install Tailscale next to Trove is less work for us and more for them: another program, a container with extra rights on many servers, and an address to copy. Now it is one button and one sign-in for each machine.
+
+**A second program, in Go.** Tailscale's library exists in Go. Its Rust version calls itself experimental and only talks through relays. A separate program costs 23 MB, keeps Go out of ours, and can fail without taking anything with it. An own way through routers, or a library such as iroh, would need no account, but would leave us to run or trust relays and to secure who may connect.
+
+**The home address stays first**, because it is faster and does not depend on anybody's service.
+
+**Not public.** Tailscale's Funnel would let people in without an account of their own, and everybody else to the sign-in page. *Simple, secure.*
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.

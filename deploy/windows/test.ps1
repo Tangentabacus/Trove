@@ -1,8 +1,10 @@
 # Tries the installer on this computer, against a real server that runs in WSL, and takes pictures.
-#   test.ps1 -Setup Trove-Setup-1.2.3.exe -Server trove-server-1.2.3-linux-x86_64 -Updates dir [-Pictures dir]
+#   test.ps1 -Setup Trove-Setup-1.2.3.exe -Server trove-server-1.2.3-linux-x86_64 -Updates dir
+#     -Away trove-away-1.2.3-linux-x86_64 -Testnet testnet [-Pictures dir]
+# The last one stands in for Tailscale's service (away/testnet), built for Linux.
 # The updates are laid out as on GitHub, with version 99.0.0 as the latest, and their public key is in the file "key".
 # Only for throwaway machines: it installs Trove, syncs folders of this user, and removes Trove again.
-param([Parameter(Mandatory)] $Setup, [Parameter(Mandatory)] $Server, [Parameter(Mandatory)] $Updates, $Pictures = 'pictures')
+param([Parameter(Mandatory)] $Setup, [Parameter(Mandatory)] $Server, [Parameter(Mandatory)] $Updates, [Parameter(Mandatory)] $Away, [Parameter(Mandatory)] $Testnet, $Pictures = 'pictures')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 New-Item -ItemType Directory -Force $Pictures | Out-Null
@@ -90,9 +92,14 @@ function Move-Root($from, $name) {
 function There($path) { wsl -u root -- cat "/root/trove/files/$path" 2>$null | Out-String }
 
 Say 'Starting a server'
-$linux = (wsl -u root -- wslpath -a ((Resolve-Path $Server).Path -replace '\\', '/')).Trim()
-wsl -u root -- sh -c "mkdir -p /root/trove && cp '$linux' /root/trove-server && chmod +x /root/trove-server"
-$serve = Start-Process wsl -PassThru -WindowStyle Hidden -ArgumentList '-u root -- env TROVE_DATA=/root/trove TROVE_SETUP_CODE=windows-test TROVE_LISTEN=0.0.0.0:18443 /root/trove-server'
+wsl -u root -- mkdir -p /root/trove
+foreach ($program in @($Server, 'trove-server'), @($Away, 'trove-away'), @($Testnet, 'testnet')) {
+    $linux = (wsl -u root -- wslpath -a ((Resolve-Path $program[0]).Path -replace '\\', '/')).Trim()
+    wsl -u root -- sh -c "cp '$linux' /root/$($program[1]) && chmod +x /root/$($program[1])"
+}
+$tailscale = 'http://127.0.0.1:18460'
+$relay = Start-Process wsl -PassThru -WindowStyle Hidden -ArgumentList '-u root -- /root/testnet 127.0.0.1:18460'
+$serve = Start-Process wsl -PassThru -WindowStyle Hidden -ArgumentList '-u root -- env TROVE_DATA=/root/trove TROVE_SETUP_CODE=windows-test TROVE_LISTEN=0.0.0.0:18443 TROVE_AWAY_CONTROL=http://127.0.0.1:18460 /root/trove-server'
 for ($n = 0; $n -lt 60; $n++) { curl.exe -ksf "$at/api/v1/health" -o NUL; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 1 }
 $made = Api POST setup @{ code = 'windows-test'; label = 'Sam'; address = 'localhost'; folder = @{ name = 'Files' } }
 $key = $made.secret
@@ -399,6 +406,37 @@ if ((wsl -u root -- sh -c 'ls /root/trove/files/Videos | wc -l').Trim() -ne '6')
 [IO.File]::WriteAllLines("$env:TEMP\disk.txt", @("select vdisk file=`"$vhd`"", 'detach vdisk'))
 diskpart /s "$env:TEMP\disk.txt" | Out-Null
 
+Say 'Away from home'
+function Confirm-SignIn($url) { curl.exe -sSf --get --data-urlencode "url=$url" "$tailscale/confirm"; if ($LASTEXITCODE) { throw "Nobody asked to sign in at $url" } }
+$env:TROVE_AWAY_CONTROL = $tailscale
+Api PATCH away @{ on = $true } | Out-Null
+Until 'the server has to sign in' 30 { (Api GET away).sign_in_url }
+Confirm-SignIn (Api GET away).sign_in_url
+Until 'the server is connected' 30 { (Api GET away).state -eq 'on' }
+Restart-With $null
+Until 'the computer hears of it' 30 { (Status).away.address }
+Start-Process "$app\Trove.exe"
+Start-Sleep 4
+Picture '7-away-offered'
+$signin = Trove ask '{\"do\":\"away_sign_in\"}' | ConvertFrom-Json
+Confirm-SignIn $signin.url
+Until 'it will work away from home' 60 { (Status).away.works -eq $true }
+Picture '7-away-works'
+# Nothing answers at the ordinary address, as on any other network.
+Restart-With { param($c) $c.server.addresses = @('localhost:18449') }
+if (-not (Status).away.used) { throw 'It did not take the way through Tailscale' }
+Set-Content "$files\from afar.txt" 'from afar' -NoNewline
+Until 'a file goes up from afar' 60 { (There 'Files/from afar.txt') -match 'from afar' }
+wsl -u root -- sh -c "head -c 30000000 /dev/urandom > '/root/trove/files/Files/to afar.bin'"
+Until 'a file comes down from afar' 90 { (Test-Path "$files\to afar.bin") -and (Get-Item "$files\to afar.bin").Length -eq 30000000 }
+$there = (wsl -u root -- sha256sum '/root/trove/files/Files/to afar.bin').Split(' ')[0]
+if ((Get-FileHash "$files\to afar.bin").Hash -ne $there) { throw 'It came down differently' }
+Get-Process trove-away | Select-Object Name, @{ n = 'MB'; e = { [int]($_.WorkingSet64 / 1MB) } } | Format-Table | Out-String | Write-Host
+Restart-With { param($c) $c.server.addresses = @('localhost:18443') }
+if ((Get-Process trove-away).Count -gt 1) { throw 'An old trove-away still runs' }
+Trove ask '{\"do\":\"away\",\"on\":false}' | Out-Null
+Until 'it is off' 20 { -not (Get-Process trove-away -ErrorAction SilentlyContinue) }
+
 Say 'It comes back by itself'
 taskkill /F /IM Trove.exe | Out-Null
 taskkill /F /IM trove-engine.exe | Out-Null
@@ -566,13 +604,13 @@ Picture '9-link'
 Say 'Removing it'
 Run "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES'
 Until 'the program is gone' 60 { -not (Test-Path $engine) }
-if (Get-Process Trove, trove-engine -ErrorAction SilentlyContinue) { throw 'It still runs' }
+if (Get-Process Trove, trove-engine, trove-away -ErrorAction SilentlyContinue) { throw 'It still runs' }
 $task = Get-ScheduledTask -TaskPath '\Trove\' -ErrorAction SilentlyContinue
 if ($task) { throw 'The scheduled task is still there' }
 if (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Trove -ErrorAction SilentlyContinue) { throw 'It would still start' }
 if ((Get-FileHash "$files\film.mov").Hash -ne $hash) { throw 'Files are gone' }
 if (Sidebar) { throw 'It is still in the sidebar' }
 if ((There 'Files/after.txt') -notmatch 'after the update') { throw 'Files went from the server' }
-Stop-Process -Id $serve.Id -ErrorAction SilentlyContinue
+Stop-Process -Id $serve.Id, $relay.Id -ErrorAction SilentlyContinue
 Say 'All good'
 exit 0

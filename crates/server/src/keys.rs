@@ -101,6 +101,7 @@ pub fn get_self(call: &Call, c: &Connection) -> Result<Value> {
     Ok(json!({
         "key_id": w.key_id, "label": w.key_label, "scopes": w.scopes, "access": access_of(c, &w.key_id)?,
         "device": device, "server_name": call.app.config().server_name, "version": env!("CARGO_PKG_VERSION"),
+        "away": crate::away::address(c)?,
     }))
 }
 

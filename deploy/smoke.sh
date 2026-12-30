@@ -24,4 +24,5 @@ for i in $(seq 60); do get $at/folders -H "authorization: Bearer $key" | grep -q
 get $at/folders -H "authorization: Bearer $key" | grep '"files":1'
 grep VmHWM /proc/$server/status
 $run "$program" healthcheck
+$run "$(ls "$PWD"/dist/trove-away-*-linux-"$1")" version | grep "part of Trove"
 echo "Works on $1"

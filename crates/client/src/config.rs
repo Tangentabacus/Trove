@@ -19,6 +19,10 @@ pub struct Config {
     /// Files whose problem the user does not want to hear about, as [`crate::health::ignored`] names them.
     pub ignored: std::collections::BTreeSet<String>,
     pub settings: Settings,
+    /// Whether this computer has joined the server's private network, to reach it from anywhere.
+    pub away: bool,
+    /// The user has seen that this is possible, and does not want to hear it again.
+    pub away_seen: bool,
 }
 
 /// What the user can switch on the settings page (docs/client.md §12). Everything is on until somebody
@@ -45,6 +49,9 @@ pub struct Server {
     pub name: String,
     /// Every address that worked, the latest first.
     pub addresses: Vec<String>,
+    /// The address in the owner's private network, for when none of the others can be reached.
+    #[serde(default)]
+    pub away: Option<String>,
     pub trust: Trust,
     pub device_id: String,
     pub token: String,

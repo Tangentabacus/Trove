@@ -149,7 +149,7 @@ pub fn get_status(call: &Call, c: &Connection) -> Result<Value> {
         "missing_folders": missing, "indexing_folders": indexing, "silent_devices": silent, "open_issues": issues,
         "last_24_hours": {"denied": recent("denied")?, "failed": recent("failed")?},
         "machine": {"cores": app.machine.cores, "memory_bytes": app.machine.memory, "aes": app.machine.aes},
-        "backup_paths": backup_paths(app, c)?,
+        "backup_paths": backup_paths(app, c)?, "away": crate::away::summary(app, c)?,
     }))
 }
 

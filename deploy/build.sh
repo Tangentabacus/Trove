@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the server as one static program for Linux into dist/: deploy/build.sh x86_64|aarch64|i686
+# Builds the server for Linux into dist/, and trove-away, which reaches it from afar. Both are static programs: deploy/build.sh x86_64|aarch64|i686
 set -eu
 cd "$(dirname "$0")/.."
 target=$1-unknown-linux-musl
@@ -16,3 +16,5 @@ export CFLAGS_i686_unknown_linux_musl=-mevex512
 cargo zigbuild --release --locked -p trove-server --target "$target"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 install -D "target/$target/release/trove-server" "dist/trove-server-$version-linux-$1"
+case $1 in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; i686) arch=386 ;; esac
+(cd away && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags '-s -w' -o "../dist/trove-away-$version-linux-$1" .)

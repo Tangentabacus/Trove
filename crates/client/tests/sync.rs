@@ -635,7 +635,7 @@ async fn an_old_file_that_is_not_as_expected() {
             prepare(&dir.0);
             let (tell, hear) = mpsc::channel();
             let pool = Pool::start().unwrap();
-            let disk = Arc::new(Disk::new(Arc::new(RealFs::open(&dir.0).unwrap())));
+            let disk = Arc::new(Disk::new(Arc::new(RealFs::open(&dir.0).unwrap()), true));
             let wire = Wire::new(&folder, disk, net.clone(), pool.clone(), tell);
             wire.ask(content.clone(), "file", old);
             let got = |m: Msg| matches!(m, Msg::Got(h) if h == content.hash);

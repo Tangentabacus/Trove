@@ -12,6 +12,7 @@
 #[path = "access_windows.rs"]
 pub mod access;
 pub mod apply;
+pub mod away;
 pub mod client;
 pub mod fs;
 pub mod memfs;

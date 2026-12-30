@@ -321,6 +321,7 @@ const line = (title, value, yes, go) => box(close => {
 const stop = async f => { if (await sure(`Stop syncing ${f.name}?`, (f.everyone ? 'This is for everyone who uses this computer, so Windows asks for an administrator. ' : '') + 'Files that are on this computer stay here. Files that are online only leave this computer and stay on the server.', 'Stop syncing', 'danger')) await ask('remove_folder', { folder_id: f.folder_id, ...(f.everyone && { everyone: true }) }); };
 // What a button of a problem does when it is more than one request.
 const VIEWS = {
+  away: () => away(),
   connect: () => connect(status),
   address: a => line('Where is your server now?', status.server?.address ?? '', 'Use this address', address => ask('address', { address, ...(a.everyone && { everyone: true }) })),
   stop, rename: a => line(`A new name for ${base(a.ask.path)}`, a.ask.name, 'Rename', name => ask(a.ask.do, { ...a.ask, name })),
@@ -387,12 +388,15 @@ const overview = s => {
     !s.paused && s.moving.length > 0 && h('div.card.events', s.moving.map(moving)),
     s.update?.version && h('div.note', h('div.row', h('div.grow', h('b', `Trove ${s.update.version} is ready`), h('div.small', 'Updating takes a few seconds.')),
       button('Update', () => ask('update'), 'main'))),
+    // Offered once, while there is still time before leaving.
+    s.away?.address && s.away.possible && !s.away.on && !s.away.seen && s.away.works !== true && h('div.note', h('div.row', h('div.grow', h('b', 'Keep syncing away from home'), h('div.small', 'Your server can be reached from anywhere. Setting up this computer takes a minute.')),
+      button('Not now', async () => { await ask('away_seen'); await tick(); }, 'plain'), button('Set up', away, 'main'))),
     ...s.folders.map(folder),
     h('div.row', button('Add a folder', () => choose(false)), button('Check everything now', async () => { await ask('sync'); await tick(); }), button('Settings', () => settings(status)),
       g.ignored > 0 && button(`Show ${count(g.ignored, 'ignored file')}`, async () => { await ask('ignore_nothing'); await tick(); }, 'plain')),
     ...(s.news.length ? [h('h2', 'Recently'), h('div.card.events', s.news.slice(0, 15).map(n => h('div.event.small', h('span.soft', WHAT[n.what] ?? n.what), h('span.grow', { title: `${n.folder}/${n.path}` }, n.path), h('span.soft', clock(n.at)))))] : []),
     h('h2', 'Server'),
-    h('div.card', h('p', h('b', s.server.name), h('span.soft.small', ` · ${s.server.address}`), s.server.label && h('span.soft.small', ` · connected as ${s.server.label}`)),
+    h('div.card', h('p', h('b', s.server.name), h('span.soft.small', ` · ${s.server.address}`), s.server.label && h('span.soft.small', ` · connected as ${s.server.label}`), s.away?.used && h('span.soft.small', ' · reached through Tailscale')),
       h('div.row', button('Open in the browser', () => ask('open_web')), button('Connect another computer', invite),
         button('Disconnect', async () => {
           if (!await sure('Disconnect this computer?', 'Trove stops syncing here and forgets the server. Files that are on this computer stay here. Files that are online only leave this computer and stay on the server.', 'Disconnect', 'danger')) return;
@@ -402,6 +406,49 @@ const overview = s => {
   ].filter(Boolean));
   if (view === 'main') { scrollTo(0, at); if (now) (alike(now)[nth] ?? alike(now)[0])?.focus(); } else scrollTo(0, 0);
   view = 'main'; shown = key;
+};
+
+const awayWords = a => !a.on ? a.works ? 'This computer already reaches your server from anywhere, with the Tailscale that is installed on it.' : 'Off. This computer syncs only where your server is.'
+  : a.state !== 'on' ? 'Not finished: you still have to sign in to Tailscale.' : a.works ? 'On. This computer reaches your server from anywhere.' : a.works === false ? 'Connected to Tailscale, but your server is not found there.' : 'Connected to Tailscale. Looking for your server…';
+let following = null;
+// Shows how it goes while somebody signs in to Tailscale in the browser.
+const away = async () => {
+  const back = () => button('Back', async () => { view = null; await tick(); });
+  const go = again => async () => { if (again) await ask('away', { on: false }); await ask('away_sign_in'); await tick(true); page(); };
+  const off = button('Turn off', async () => { await ask('away', { on: false }); view = null; await tick(); });
+  let last = '';
+  const page = () => {
+    const a = status.away, key = JSON.stringify(a);
+    if (key === last && view === 'away') return;
+    last = key;
+    const title = h('h1', 'Away from home');
+    if (!a) show('away', title, h('p', 'Your server no longer offers this. Whoever runs it can turn it on in its settings.'), h('div.row', back()));
+    else if (!a.on) show('away', title,
+      h('p', 'Trove can sync this computer on any network, such as in a café or at work. It reaches your server through Tailscale, a service that connects your own devices privately. There is nothing to install.'),
+      h('ol.card', h('li', 'Your browser opens Tailscale.'), h('li', 'Sign in ', h('b', 'with the same account as your server'), ', and confirm that this computer may join.'), h('li', 'Come back here. Trove does the rest.')),
+      h('p.soft.small', 'If somebody else runs the server, ask them to invite you in Tailscale first. If Windows asks whether trove-away may use the network, either answer works; allowing it can be faster.'),
+      h('div.row', button('Continue in the browser', go(), 'main'), back()));
+    else if (a.state === 'approve') show('away', title, h('p', 'This computer is signed in. Now it has to be approved in the list of machines at Tailscale, by whoever runs that account.'), h('div.row', back(), off));
+    else if (a.state !== 'on') show('away', title, h('p', a.state === 'sign_in' ? 'Sign in to Tailscale in your browser, with the same account as your server.' : 'Connecting to Tailscale…'), a.state !== 'sign_in' && a.trouble && h('p.soft.small', a.trouble),
+      h('div.row', h('span.dot.busy'), h('span.grow', 'Waiting for Tailscale…'), button('Open it again', go()), back(), off));
+    else if (a.works) show('away', title, h('div.card', h('div.row', sign('ok'), h('div.grow', h('b', 'It works'), h('div.soft.small', 'This computer reaches your server from anywhere. At home it goes on using your own network.')))),
+      a.expires_at && h('p.soft.small', `Tailscale asks you to sign in again on ${clock(a.expires_at)}. Trove tells you in time.`), h('div.row', button('Done', async () => { view = null; await tick(); }, 'main'), off));
+    else if (a.works === false) show('away', title, h('div.note.bad', `This computer is signed in to Tailscale${a.account ? ` as ${a.account}` : ''}, but your server is not found there.`),
+      h('p', 'Sign in with the account that the server uses. If somebody else runs it, ask them to invite you in Tailscale. If the account is right, check that the server is connected, in its settings under “Away from home”.'),
+      h('div.row', button('Sign in with another account', go(true), 'main'), back(), off));
+    else show('away', title, h('div.row', h('span.dot.busy'), h('span.grow', 'Looking for your server…'), back(), off));
+  };
+  page();
+  // Not waited for, because the button that led here is done.
+  const mine = following = {};
+  (async () => {
+    for (;;) {
+      await wait(1000);
+      if (view !== 'away' || following !== mine) return;
+      // The regular look keeps `status` fresh, but only draws the main page.
+      if (!acting) page();
+    }
+  })();
 };
 
 const settings = s => {
@@ -419,6 +466,8 @@ const settings = s => {
       s.settings.storage_sense, engine('storage_sense'), button('Open Storage Sense in Windows', () => ask('settings', { page: 'storage' }), 'plain')),
     choice('Notify me when something needs my attention', 'The icon next to the clock shows it either way.', s.settings.notifications, engine('notifications')),
     choice('Keep this computer awake while files are syncing', 'Only while it is plugged in. The screen still turns off.', s.settings.keep_awake, engine('keep_awake')),
+    s.away && h('div.card', { id: 'away' }, h('div.row', h('div.grow', h('b', 'Away from home'), h('div.soft.small', awayWords(s.away))),
+      s.away.on ? button('Details', away) : s.away.possible && s.away.works !== true && button('Set up', away))),
     s.update && choice('Always automatically update Trove', 'If this is off, Trove asks before it installs a new version.', s.update.always, on => ask('always_update', { on })),
     h('div.row', button('Back', async () => { view = null; await tick(); }, 'main')));
 };

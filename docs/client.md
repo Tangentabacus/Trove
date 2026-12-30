@@ -96,6 +96,7 @@ It writes in a place that ordinary users control, which is a classic way to tric
 | `unauthorized` | Tells the user, and keeps trying every 5 minutes |
 | Server identity changed | Tells the user, sends nothing, and checks every minute |
 | Role removed or folder removed | Tells the user; resumes by itself if it is given back |
+| On another network than the server | Reaches it through Tailscale, once that is set up ([away.md](away.md)) |
 | Server address changed | Tries every address it has used, and looks on the local network for the server with the same pinned key |
 
 It never deletes its token, state or local files because of an error.
@@ -148,6 +149,8 @@ The tray app offers Desktop, Documents and Pictures as checkboxes. **By default 
 | Problem | Buttons |
 |---|---|
 | The server cannot be reached | Try again; Its address has changed, which accepts only the server with the same key |
+| The same, and the server can be reached from afar | Set up access from here ([away.md](away.md)) |
+| Tailscale wants somebody to sign in, now or within a week | Sign in; Turn it off here |
 | This computer has no network | Open network settings; Try again |
 | The server does not accept this computer, or another one answers | Connect again |
 | A file was changed in two places | Keep this one, for either version; Keep both. The version that goes is in Deleted files on the server. Trove refuses while one of the two is still changing |
@@ -242,7 +245,7 @@ Version 0.4.0 has both engines for Windows, with the window, tray icon and insta
 
 | Part | How |
 |---|---|
-| Programs | `%LOCALAPPDATA%\Programs\Trove`: `Trove.exe` is the window and icon, `trove-engine.exe` does the syncing |
+| Programs | `%LOCALAPPDATA%\Programs\Trove`: `Trove.exe` is the window and icon, `trove-engine.exe` does the syncing, `trove-away.exe` reaches the server from other networks |
 | Settings, state, log | `%LOCALAPPDATA%\Trove`. `engine.log` is the place to look when something is odd |
 | Starting | A scheduled task for the user, at sign-in and every 5 minutes if it is not running. The tray icon starts it too |
 | Command line | `trove-engine` without arguments lists what it can do |
@@ -271,7 +274,7 @@ Windows only so far. `Trove.exe` looks for a new release half a minute after it 
 - **Nobody is interrupted** during a presentation, a game or a film on the whole screen. The question waits.
 - **What is offered.** The latest release on GitHub that is not marked as a pre-release, once its `windows.update` file is there. The release workflow adds that file last.
 - **What is trusted.** `windows.update` names the version, the installer and its SHA-256, and is signed with Ed25519. The app holds the public key. It refuses a wrong signature, a file that differs, and a version that is not newer. It checks the file again right before running it.
-- **Both programs or none.** The installer moves the old programs aside first, which works even while another program has them open, and puts both back if anything goes wrong.
+- **All programs or none.** The installer moves the old programs aside first, which works even while another program has them open, and puts them back if anything goes wrong.
 - **Shared computers** (§3). The service follows the app: once somebody's app is newer than the service, it asks the service to update itself. That needs no administrator, because the service takes only a program that is signed in the same way. `windows.update` names that program too.
 - **If it fails**, the installer starts the old version again, and Trove tries again the next day. `%LOCALAPPDATA%\Trove\update.log` has the reasons.
 - **What GitHub learns.** An address that asks for the latest version. Nothing about the computer, the user or the server is sent.
@@ -288,5 +291,7 @@ Windows only so far. `Trove.exe` looks for a new release half a minute after it 
 | Notify me when something needs my attention | No notifications. The icon and the window still show problems |
 | Keep this computer awake while files are syncing | It sleeps when Windows says so, and transfers go on afterwards |
 | Always automatically update Trove | Trove asks before it installs a new version (§11) |
+
+**Away from home** is there too, once the server offers it. It is a sign-in and no switch ([away.md](away.md)).
 
 The first three are in `config.json` under `settings`, and survive disconnecting from a server. A switch earns its place only if people would reasonably want both positions. That is why there is none for starting at sign-in: a computer that quietly stopped syncing is the failure this client exists to prevent (§1).

@@ -74,6 +74,7 @@ pub fn stream_heads(call: Call, _: Body) -> Later<Response> {
                         Err(RecvError::Lagged(_)) => {
                             view.0.keys().chain(view.1.keys()).map(|f| event("head", &json!({"folder_id": f}))).collect()
                         }
+                        Ok(Hint::Away) => vec![event("access", &json!({}))],
                         Ok(Hint::Access) => match look().await {
                             Ok(Some(new)) if new != view => {
                                 view = new;
