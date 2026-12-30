@@ -1262,6 +1262,9 @@ async fn sharing_one_directory() {
     // The log does not say where it was, except to those who can open the folder.
     let e = vera.get("/api/v1/events").await.to_string();
     assert!(e.contains("top.txt") && !e.contains("Private/"), "{e}");
+    assert!(!e.contains("Files") && !e.contains(&w.folder), "{e}");
+    let found = vera.get("/api/v1/events?q=private&type=file.*").await;
+    assert_eq!(found["items"], json!([]), "a search must not tell either");
     assert!(a.get("/api/v1/events?type=share.*").await.to_string().contains("/Private/Trip"));
 
     // Handing on.
@@ -1432,4 +1435,41 @@ async fn sharing_one_file() {
     let old = old["items"][0]["version_id"].as_str().unwrap();
     vera.post(&format!("{s}/entries/{id}/restore"), json!({"version_id": old})).await;
     assert_eq!(vera.raw("GET", &format!("{s}/entries/{id}/content"), &[], "").await.body, "one");
+
+    // Whatever happens while an upload arrives, it does not end up beside the file.
+    let count = async || a.get(&w.at("/entries?path=/In")).await["items"].as_array().unwrap().len();
+    for what in ["rename", "change", "stop"] {
+        let e = a.get(&w.at(&format!("/entries/{id}"))).await;
+        let (name, hash) = (e["name"].as_str().unwrap(), e["content_hash"].as_str().unwrap());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<_, std::io::Error>>();
+        let rx = Box::pin(futures_util::stream::unfold(rx, async |mut rx| Some((rx.recv().await?, rx))));
+        let r = hyper::Request::builder()
+            .method("PUT")
+            .uri(format!("https://nas.test{s}/files?path=/{name}&base_content={hash}"))
+            .header("authorization", format!("Bearer {}", vera.token))
+            .body(http_body_util::StreamBody::new(rx))
+            .unwrap();
+        let mut conn = vera.connect_with().await;
+        let answer = tokio::spawn(conn.send_request(r));
+        let staging = w.files().join(trove_engine::fs::STAGING);
+        until("the upload has begun", || {
+            std::fs::read_dir(&staging)
+                .is_ok_and(|d| d.flatten().any(|f| f.file_name().to_string_lossy().starts_with("put-")))
+        })
+        .await;
+        match what {
+            "rename" => drop(vera.patch(&format!("{s}/entries/{id}"), json!({"name": "new.txt"})).await),
+            "change" => {
+                a.raw("PUT", &w.at(&format!("/files?path=/In/{name}&base_content={hash}")), &[], what).await;
+            }
+            _ => drop(a.delete(&w.at(&format!("/entries/{id}/shares/{vid}"))).await),
+        }
+        tx.send(Ok(hyper::body::Frame::data(bytes::Bytes::from("late")))).unwrap();
+        drop(tx);
+        let status = answer.await.unwrap().unwrap().status().as_u16();
+        assert_eq!(status, if what == "stop" { 404 } else { 400 }, "{what}");
+        assert_eq!(count().await, 2, "{what}");
+    }
+    let now = a.raw("GET", &w.at(&format!("/entries/{id}/content")), &[], "").await;
+    assert_eq!(now.body, "change");
 }

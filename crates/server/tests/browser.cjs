@@ -622,6 +622,18 @@ let failed = 0;
       // What others do there shows up at once.
       fs.writeFileSync(D + '/files/Family/Trip/Day 1/live.txt', 'live');
       await q.waitForSelector('.item:has-text("live.txt")', { timeout: 15000 });
+      // What was deleted there can be found and brought back.
+      await q.click('button[aria-label="Actions for live.txt"]');
+      await q.click('.menu button:text-is("Delete")');
+      const sure = q.locator('dialog button:text-is("Delete")');
+      if (await sure.count()) await sure.click();
+      await q.waitForSelector('.item:has-text("live.txt")', { state: 'detached' });
+      await q.click('.side a:has-text("Deleted files")');
+      await q.click('.item .name:has-text("Trip")', { timeout: 1500 }).catch(() => {});
+      await q.click('button[aria-label="Actions for live.txt"]');
+      await q.click('.menu button:has-text("Restore")');
+      await q.waitForSelector('.item:has-text("live.txt")', { state: 'detached' });
+      await shot(q, 'nia-trash');
       // A picture to look at only.
       await back();
       await q.click('.item .name:has-text("pic.png")');

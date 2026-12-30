@@ -187,7 +187,11 @@ impl Filter {
                 return Ok((out, None));
             }
             if let Some(shown) = self.pass(r)? {
-                out.push(record(r, &shown)?);
+                let v = record(r, &shown)?;
+                // Otherwise a search would tell whether the hidden part has a word in it.
+                if shown.place || self.q.as_ref().is_none_or(|q| says(&v, q)) {
+                    out.push(v);
+                }
             }
             if out.len() == limit || end.is_some_and(|e| Instant::now() > e) {
                 return Ok((out, Some(id)));
@@ -201,6 +205,10 @@ struct Shown {
     ip: bool,
     /// Whether to say where it was. What is shared one by one does not give away what it is in.
     place: bool,
+}
+
+fn says(v: &Value, q: &str) -> bool {
+    ["path", "message"].iter().any(|f| v[*f].as_str().is_some_and(|s| s.to_ascii_lowercase().contains(q)))
 }
 
 fn record(r: &Row, shown: &Shown) -> rusqlite::Result<Value> {
@@ -222,7 +230,13 @@ fn record(r: &Row, shown: &Shown) -> rusqlite::Result<Value> {
             said = said.replace(&format!("{dir}/"), "…/");
         }
         let name = v["path"].as_str().and_then(|p| p.rsplit('/').next()).unwrap_or("").to_string();
+        if let Some(folder) = v["folder_name"].as_str() {
+            for word in ["in", "from"] {
+                said = said.replace(&format!("{name} {word} {folder}"), &name);
+            }
+        }
         v["message"] = said.into();
+        (v["folder_id"], v["folder_name"]) = (Value::Null, Value::Null);
         v["path"] = format!("…/{name}").into();
         v["data"] = json!({});
     }

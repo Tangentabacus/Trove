@@ -611,7 +611,10 @@ pub fn put_file(
         crate::upload::index_blocks(tx.c, &f.id, &data.content_hash, &data.blocks)?;
         let mut commit = Commit::new(tx, f)?;
         let parent = make_dirs(&mut commit, top, dirs)?;
-        let there = live_at(commit.tx.c, &commit.folder.id, parent.as_deref(), name)?;
+        let there = match only {
+            Some(e) => Some(e),
+            None => live_at(commit.tx.c, &commit.folder.id, parent.as_deref(), name)?,
+        };
         if there.as_ref().is_some_and(|e| e.kind == Kind::Dir) {
             return Err(ApiError::new(Code::NameTaken, format!("{name:?} is a directory.")));
         }
