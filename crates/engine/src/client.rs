@@ -357,9 +357,6 @@ impl<F: Fs, S: Store> Client<F, S> {
 
     /// Whether nothing in a directory will ever be sent, so that waiting for it to become empty is no use.
     fn stays_here(&self, id: &str, dir: &str) -> Result<bool> {
-        if self.saved.remote(id)?.is_none_or(|r| r.deleted) {
-            return Ok(false);
-        }
         for l in self.fs.list(dir).unwrap_or_default() {
             let Ok(n) = l.name else { continue };
             if name::ignored(&n) || !name::valid(&n) {
@@ -617,7 +614,8 @@ impl<F: Fs, S: Store> Client<F, S> {
         for (id, path) in leftover {
             let empty = self.saved.base_child_count(Some(&id))? == 0;
             if (empty || still) && self.stays_here(&id, &path)? {
-                // From now on it is a directory of the user's own. The next look says that it does not sync.
+                // From now on it is a directory of the user's own. The next look says that it does not sync, or
+                // sends it as a new one if it was deleted on the server and not left out here.
                 let parent = self.saved.base(&id)?.and_then(|b| b.parent);
                 out.look.dirs.insert(parent);
                 self.forget(&id)?;

@@ -63,8 +63,7 @@ pub struct Selection {
     pub forget: Vec<EntryId>,
     /// Directories where the disk is not as expected.
     pub look: Marks,
-    /// Directories that are left out here and could go, if there were not something in them that `base` does
-    /// not know. With their path.
+    /// Directories that could go, if there were not something in them that `base` does not know. With their path.
     pub leftover: Vec<(EntryId, String)>,
     /// Contents that are not here yet.
     pub wanted: Vec<(EntryId, Hash)>,
@@ -160,9 +159,7 @@ pub fn select<F: Fs, S: State>(
                         if names.iter().any(|n| !name::ignored(n) && !kids.iter().any(|k| k.name == *n)) {
                             sel.look.dirs.insert(Some(id.clone()));
                             bad.push(id.clone());
-                            if st.hidden(id)? {
-                                sel.leftover.push((id.clone(), from.path.clone()));
-                            }
+                            sel.leftover.push((id.clone(), from.path.clone()));
                         }
                         checked.insert(id.clone());
                     }

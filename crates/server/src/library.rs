@@ -134,13 +134,18 @@ pub fn refresh(app: &Arc<App>) {
             state: Mutex::new(Health { indexing: true, ..Health::default() }),
         });
         all.insert(f.id.clone(), h.clone());
-        let app = app.clone();
+        let its = app.clone();
         let made = std::thread::Builder::new().name("folder".into()).stack_size(1 << 21).spawn(move || {
-            let mut w = Worker::new(app, h, f);
+            let mut w = Worker::new(its, h, f);
             w.run(&rx);
         });
-        if let Err(e) = made {
-            eprintln!("error: cannot start a folder's worker: {e}");
+        match made {
+            Ok(t) => {
+                let mut all = lock(&app.workers);
+                all.retain(|t| !t.is_finished());
+                all.push(t);
+            }
+            Err(e) => eprintln!("error: cannot start a folder's worker: {e}"),
         }
     }
 }
@@ -503,6 +508,9 @@ impl Worker {
             }
             if !any {
                 return Ok(());
+            }
+            if self.app.stopping.load(Ordering::Relaxed) {
+                break;
             }
         }
         self.apply = true;
