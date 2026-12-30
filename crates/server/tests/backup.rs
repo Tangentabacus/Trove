@@ -288,6 +288,30 @@ async fn a_lost_disk_and_a_backup_that_broke_off() {
     assert_eq!(a.code(), "cursor_invalid");
 }
 
+/// The snapshot of the server and the list of what is where always belong together.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_that_breaks_off_near_its_end() {
+    let w = with_backup().await;
+    let (db, list) = (second(&w).join("Server/trove.db"), second(&w).join("Server/places.db"));
+    let before = fs::read(&db).unwrap();
+    // The list cannot be written, because something is in its way.
+    fs::remove_file(&list).unwrap();
+    fs::create_dir_all(list.join("in the way")).unwrap();
+    put(&w, "/new.txt", "new").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    w.admin.post("/api/v1/backup/run", json!({})).await;
+    until("the backup has failed", || report(&w).error.is_some()).await;
+    assert_eq!(fs::read(second(&w).join("Files/Files/new.txt")).unwrap(), b"new");
+    assert!(fs::read(&db).unwrap() == before, "a snapshot that knows of new.txt, and no list that does");
+
+    fs::remove_dir_all(&list).unwrap();
+    assert_eq!(back_up(&w).await.error, None);
+    let c = Connection::open(&list).unwrap();
+    let n: i64 =
+        c.query_row("SELECT count(*) FROM file WHERE path LIKE '%new.txt'", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 1);
+}
+
 /// Against real storage: TROVE_TEST_S3="endpoint bucket key-id secret-key" cargo test -p trove-server --test backup -- --ignored
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a bucket"]

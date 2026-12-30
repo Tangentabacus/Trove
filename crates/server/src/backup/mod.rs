@@ -366,6 +366,9 @@ impl Run<'_> {
             self.copy("")?;
         }
 
+        // The list comes first. It also has what the last snapshot needs, so wherever this breaks off,
+        // the snapshot that is there finds its files.
+        self.send_places()?;
         self.place.put_file("Server/trove.db", &snap)?;
         for f in ["cert.pem", "key.pem"] {
             let from = self.app.data.join("tls").join(f);
@@ -373,8 +376,9 @@ impl Run<'_> {
                 self.place.put_file(&format!("Server/tls/{f}"), &from)?;
             }
         }
-        sql(self.c.execute("DELETE FROM moved", []))?;
-        self.send_places()?;
+        if sql(self.c.execute("DELETE FROM moved", []))? > 0 {
+            self.send_places()?;
+        }
         self.place.put("README.txt", README.len() as u64, time::now_ms(), &mut README.as_bytes())?;
         let (files, bytes) =
             sql(self.c.query_row("SELECT count(*), ifnull(sum(size),0) FROM file", [], |r| {
