@@ -288,7 +288,10 @@ function Choose($name) {
     foreach ($w in $ui::RootElement.FindAll('Children', [Windows.Automation.PropertyCondition]::new($ui::NameProperty, 'Trove'))) {
         $b = $w.FindFirst('Descendants', [Windows.Automation.PropertyCondition]::new($ui::NameProperty, $name))
         $press = $null
-        if ($b -and $b.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref] $press)) { $press.Invoke(); return $true }
+        if ($b -and $b.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref] $press)) {
+            # The page may draw itself anew just then. The button is looked for again.
+            try { $press.Invoke(); return $true } catch { Write-Host "$name could not be pressed: $_" }
+        }
     }
     $false
 }
