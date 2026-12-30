@@ -862,7 +862,8 @@ async fn leftovers_in_a_deleted_folder() {
     fs::remove_dir_all(w.files().join("Old")).unwrap();
     fs::remove_dir_all(w.files().join("Gone")).unwrap();
     for c in [&a, &reader] {
-        until("the files are gone", || !c.at("Old/2024/a.txt").exists() && !c.at("Gone/b.txt").exists()).await;
+        until("the files are gone", || !c.at("Old/2024/a.txt").exists() && !c.at("Gone/b.txt").exists())
+            .await;
         c.settled().await;
     }
     assert!(a.at("Old/2024/link").is_symlink());
