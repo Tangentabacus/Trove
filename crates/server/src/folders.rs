@@ -403,7 +403,8 @@ pub fn set_access(call: &Call, tx: &mut Tx) -> Result<Value> {
                 |r| r.get(0),
             )
             .optional()?;
-        let was = crate::shares::drop_share(tx, &f.id, "", key)?;
+        // The share keeps its ID, because links and bookmarks name it.
+        let was = crate::shares::before(tx.c, &f.id, "", key)?;
         crate::shares::put(tx, &f.id, "", key, role, false, &call.who().key_id)?;
         if was.as_ref().is_none_or(|w| w.0 != role) {
             let msg = format!(
