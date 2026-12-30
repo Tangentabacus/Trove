@@ -77,6 +77,7 @@ fn why_not(app: &App) -> Option<&'static str> {
 
 fn start(app: &Arc<App>) -> Result<()> {
     let program = away::program().ok_or_else(|| ApiError::invalid("The program trove-away is missing."))?;
+    crate::db::private_dir(&app.data.join("away"))?;
     let door = lock(&app.away.door).ok_or_else(|| ApiError::new(Code::Internal, "The server is not up"))?;
     let mut ports = vec![app.port, 443];
     ports.dedup();

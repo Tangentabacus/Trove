@@ -775,7 +775,7 @@ fn open(app: &App, plan: &Plan) -> io::Result<Place> {
 /// The list of what is in the backup: the one from last time, or the one in the backup itself.
 fn places(app: &App, place: &Place, plan: &Plan) -> Result<Connection> {
     let path = work(app).join("places.db");
-    fs::create_dir_all(work(app))?;
+    crate::db::private_dir(&work(app))?;
     let known = |c: &Connection| -> Result<bool> {
         let id: Option<String> =
             c.query_row("SELECT value FROM info WHERE name='backup_id'", [], |r| r.get(0)).optional()?;

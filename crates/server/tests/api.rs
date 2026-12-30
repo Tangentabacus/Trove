@@ -237,8 +237,11 @@ async fn keys_and_devices() {
         c.call("POST", "/api/v1/devices", json!({"kind": "sync", "name": "late"})).await.code()
     };
     assert_eq!(late(&unused).await, "unauthorized");
+    let link = vera_c.post(&format!("{note}/link"), json!({})).await["path"].as_str().unwrap().to_string();
+    assert_eq!(vera_c.with("").raw("GET", &link, &[], "").await.status, 200);
     w.admin.post(&format!("/api/v1/keys/{vera}/roll"), json!({})).await;
     assert_eq!(late(&by_key).await, "unauthorized");
+    assert_eq!(vera_c.with("").call("GET", &link, Value::Null).await.code(), "not_found");
 
     // Somebody has to be able to run the place.
     w.admin.delete(&format!("/api/v1/keys/{boss_id}")).await;
@@ -1080,6 +1083,10 @@ async fn backup_and_restore() {
     let moved = w.dir.0.join("elsewhere");
     fs::create_dir(&moved).unwrap();
     fs::rename(w.files(), moved.join("Files")).unwrap();
+    // The only admin key of now is one that the snapshot does not know, so the one from then has to work.
+    let db = w.db();
+    db.execute("UPDATE key SET revoked_at=1 WHERE scopes LIKE '%admin%'", []).unwrap();
+    drop(db);
     let said = server::restore(&s, &[]).unwrap();
     assert!(said[0].contains("NOT FOUND"), "{said:?}");
     let said = server::restore(&s, std::slice::from_ref(&moved)).unwrap();

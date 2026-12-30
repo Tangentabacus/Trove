@@ -60,7 +60,7 @@ export async function backup(main, me) {
   const restore = async b => {
     if (!await confirm('Bring everything back from the backup?', [
       `Use this after a disk has died and you have put in a new one. Folders that are missing are filled from the backup of ${moment(b.finished_at)}. Folders that are still there keep their files.`,
-      'People, keys, computers and settings go back to how they were then. Computers connect again by themselves and send what the backup does not have.'], 'Bring it back')) return;
+      'People, keys, computers and settings go back to how they were then, but whatever you cut off since stays cut off. Computers connect again by themselves and send what the backup does not have.'], 'Bring it back')) return;
     if (await attempt(() => api('POST', 'backup/restore', {}))) await restarted(() => location.reload());
   };
   const state = b => {
@@ -144,6 +144,7 @@ export async function bringBack(page, code, back) {
       h('p', `This is the backup of ${moment(b.finished_at)}.`),
       h('table', h('tbody', b.folders.map(f => h('tr', h('td', f.name), h('td.soft', `${count(f.files, 'file')}, ${size(f.bytes)}`))))),
       h('p.spaced', 'People, keys, computers and settings come back first, and then the files. You can sign in with your old key while the files are still coming.'),
+      h('p.small', 'Did you cut off a computer or change a key after this backup was made? Do that again right after you sign in, under Keys and computers.'),
       h('p.small.soft', 'The old server must stay off from now on. Give this one the old address, and computers connect again by themselves.'),
     ], { text: 'Bring it back', run: async () => {
       await api('POST', 'setup/restore', { code, ...from }, { token: '', tries: 1 });

@@ -424,3 +424,50 @@ async fn cloud_storage() {
     start_again(&mut n, &w.admin.token).await;
     assert_eq!(tree(&n.files()), moved);
 }
+
+/// A stolen computer and a leaked key must not work again because the backup is older than that.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_cut_off_stays_cut_off() {
+    let mut w = with_backup().await;
+    let (stolen, phone) = (w.computer("stolen").await, w.computer("phone").await);
+    let (vera, max) = (w.key("Vera", "editor").await, w.key("Max", "editor").await);
+    assert_eq!(back_up(&w).await.error, None);
+
+    let id = stolen.get("/api/v1/self").await["device"]["device_id"].as_str().unwrap().to_string();
+    w.admin.delete(&format!("/api/v1/devices/{id}")).await;
+    let key = |v: Value| v["key_id"].as_str().unwrap().to_string();
+    let (v, m) = (key(vera.get("/api/v1/self").await), key(max.get("/api/v1/self").await));
+    let new = w.admin.post(&format!("/api/v1/keys/{v}/roll"), json!({})).await["secret"].clone();
+    w.admin.delete(&format!("/api/v1/keys/{m}")).await;
+
+    // Somebody changed the backup, so that it names a place that Trove was never given.
+    let outside = w.dir.0.join("outside");
+    fs::create_dir(&outside).unwrap();
+    let c = Connection::open(second(&w).join("Server/trove.db")).unwrap();
+    c.execute("UPDATE folder SET directory=?1", [outside.join("Files").to_str().unwrap()]).unwrap();
+    drop(c);
+
+    w.admin.post("/api/v1/backup/restore", json!({})).await;
+    let token = w.admin.token.clone();
+    start_again(&mut w, &token).await;
+    let status =
+        async |token: &str| w.admin.with(token).call("GET", "/api/v1/self", Value::Null).await.status;
+    assert_eq!((status(&stolen.token).await, status(&phone.token).await), (401, 200));
+    assert_eq!((status(&vera.token).await, status(new.as_str().unwrap()).await), (401, 200));
+    assert_eq!((status(&max.token).await, status(&token).await), (401, 200));
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    let dir = w.admin.get(&w.at("")).await["directory"].as_str().unwrap().to_string();
+    assert!(Path::new(&dir).starts_with(fs::canonicalize(w.dir.0.join("data/files")).unwrap()), "{dir}");
+
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &str| fs::metadata(w.dir.0.join("data").join(p)).unwrap().permissions().mode() & 0o777;
+    for (p, m) in [
+        ("trove.db", 0o600),
+        ("trove.db-wal", 0o600),
+        ("trove.db.before-restore", 0o600),
+        ("tls/key.pem", 0o600),
+        ("backup", 0o700),
+    ] {
+        assert_eq!(mode(p), m, "{p}");
+    }
+}

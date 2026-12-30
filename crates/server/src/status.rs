@@ -198,7 +198,7 @@ pub fn snapshot(app: &App, who: Actor) -> Result<(u64, u64)> {
     let _one = crate::app::lock(&ONE);
     let started = Instant::now();
     let dir = app.data.join("backup");
-    fs::create_dir_all(&dir)?;
+    crate::db::private_dir(&dir)?;
     let (tmp, to) = (dir.join("trove.db.tmp"), dir.join("trove.db"));
     let _ = fs::remove_file(&tmp);
     let c = Connection::open(&app.db.path)?;

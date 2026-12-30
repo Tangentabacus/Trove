@@ -277,6 +277,11 @@ fn replace_secret(call: &Call, tx: &mut Tx, k: &Key, grace: i64, revoke: bool, m
     let s = new_secret(tx.c, &k.id, tx.now)?;
     // Codes made with the old secret end with it.
     lock(&call.app.handoffs).retain(|_, h| h.key_id != k.id || h.device_id.is_some());
+    let own: Option<String> = tx
+        .c
+        .query_row("SELECT device_id FROM device WHERE key_id=?1 AND kind='direct'", [&k.id], |r| r.get(0))
+        .optional()?;
+    lock(&call.app.links).retain(|_, l| Some(&l.device_id) != own.as_ref());
     let gone = if revoke {
         revoke_devices(tx, "WHERE key_id=?1 AND kind IN ('sync','browser')", [&k.id], "key_rolled")?
     } else {

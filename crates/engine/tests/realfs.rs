@@ -51,6 +51,9 @@ fn files_keep_their_identity_and_nothing_is_replaced() {
     let t = Temp::new("files");
     fs::set_permissions(&t.0, fs::Permissions::from_mode(0o775)).unwrap();
     let d = RealFs::open(&t.0).unwrap();
+    for up in ["..", "../x", "sub/../../x"] {
+        assert!(d.mkdir(up).is_err() && d.open_write(up).is_err() && d.stat(up).is_err(), "{up}");
+    }
     d.mkdir("sub").unwrap();
     assert_eq!(fs::metadata(t.0.join("sub")).unwrap().mode() & 0o777, 0o775);
     fs::write(t.0.join("a"), "one").unwrap();

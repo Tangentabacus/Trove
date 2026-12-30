@@ -86,7 +86,7 @@ To its recipient, a share is a small folder with an ID of its own, `shr_…`, wh
 **Roll.** `roll_key` does the following in one transaction:
 
 1. Creates a new secret for the same `key_id`. Label, scopes, roles, devices and history carry over.
-2. Expires the old secret: now, or after `grace_seconds` (default 0, at most 7 days).
+2. Expires the old secret: now, or after `grace_seconds` (default 0, at most 7 days). Handoff codes and download links made with the key itself end now.
 3. With `revoke_devices: true`, also revokes all of the key's `sync` and `browser` devices. A grace period cannot be combined with this.
 4. Logs `key.rolled`, and returns the new secret and the list of devices.
 
@@ -99,6 +99,13 @@ At most two secrets are valid at once. Rolling again during a grace period ends 
 | The key leaked | `revoke_devices: true`, then pair the devices again |
 
 **Revoke.** `revoke_key` ends every secret and every device of the key at once and closes their streams. It cannot be undone. The row stays so that old events keep their meaning. The last active admin key cannot be revoked or lose `admin` (`last_admin`).
+
+**A computer was stolen?**
+
+1. Cut it off on the page Keys and computers. It cannot sync from then on, and neither can computers that were added from it.
+2. If a key was stored on it, for example in a password manager that was open, roll that key with `revoke_devices: true`.
+3. Look at the computers and the events since the theft. What was deleted or changed can be brought back: [storage.md §5](storage.md#5-old-versions-and-trash).
+4. The files on it are as safe as its disk. Only encryption by the system, such as BitLocker, protects them, and it has to be on before.
 
 **Lost a key?** An admin can roll it and hand over the new one. If the admin is not there, the person asks for it where they would sign in:
 

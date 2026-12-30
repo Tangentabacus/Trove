@@ -120,6 +120,26 @@ fn region_of(host: &str) -> String {
     parts.next().filter(|r| named && r.contains('-')).unwrap_or("us-east-1").into()
 }
 
+/// Whether a host is on this machine or in its own network, as far as its name tells.
+fn nearby(host: &str) -> bool {
+    use std::net::IpAddr;
+    match host.trim_matches(['[', ']']).parse() {
+        Ok(IpAddr::V4(i)) => {
+            // The last one is what private networks such as Tailscale use.
+            let o = i.octets();
+            i.is_private() || i.is_loopback() || i.is_link_local() || (o[0] == 100 && o[1] & 0xc0 == 64)
+        }
+        Ok(IpAddr::V6(i)) => i.is_loopback() || i.is_unique_local() || i.is_unicast_link_local(),
+        Err(_) => {
+            let h = host.to_ascii_lowercase();
+            !h.contains('.')
+                || [".local", ".lan", ".internal", ".home.arpa", ".home", ".ts.net"]
+                    .iter()
+                    .any(|e| h.ends_with(e))
+        }
+    }
+}
+
 impl S3 {
     pub fn new(
         endpoint: &str,
@@ -136,6 +156,11 @@ impl S3 {
         let (Some(scheme), Some(host)) = (uri.scheme_str(), uri.authority()) else { return Err(bad()) };
         if !matches!(scheme, "https" | "http") || uri.path().len() > 1 || host.as_str().contains('@') {
             return Err(bad());
+        }
+        if scheme == "http" && !nearby(host.host()) {
+            return Err(failed(
+                "Without encryption, everybody on the way could read your files. Use an address that starts with https://",
+            ));
         }
         if bucket.is_empty() || bucket.contains('/') {
             return Err(failed("The name of the bucket is missing, or is not only a name"));
@@ -572,8 +597,19 @@ mod tests {
         assert_eq!(elements(v, "Key").collect::<Vec<_>>(), ["x%20y", "b"]);
         assert_eq!((element(v, "IsTruncated"), element(v, "No")), (Some("true"), None));
         assert_eq!(encode("a b/ü+", true), "a%20b/%C3%BC%2B");
-        for bad in ["ftp://x", "https://x/y", "https://a@b", ""] {
+        for bad in
+            ["ftp://x", "http://s3.example.com", "http://8.8.8.8:9000", "https://x/y", "https://a@b", ""]
+        {
             assert!(S3::new(bad, "", "b", "", "k", "s").is_err(), "{bad}");
+        }
+        for good in [
+            "s3.example.com",
+            "http://minio:9000",
+            "http://192.168.1.5:9000",
+            "http://[::1]:9000",
+            "http://nas.local",
+        ] {
+            assert!(S3::new(good, "", "b", "", "k", "s").is_ok(), "{good}");
         }
     }
 }

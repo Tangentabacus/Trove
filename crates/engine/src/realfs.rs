@@ -70,6 +70,10 @@ impl RealFs {
     }
 
     fn open_dir(&self, path: &str) -> io::Result<OwnedFd> {
+        if path.split('/').any(|p| p == "..") {
+            // Never out of the folder, whatever a database or a server says.
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let mut at = rfs::openat(&self.dir, ".", DIR, Mode::empty())?;
         for part in path.split('/').filter(|p| !p.is_empty()) {
             at = rfs::openat(&at, part, DIR, Mode::empty()).map_err(|e| match e {
@@ -82,6 +86,9 @@ impl RealFs {
     }
     fn parent<'p>(&self, path: &'p str) -> io::Result<(OwnedFd, &'p str)> {
         let (dir, name) = split(path);
+        if name == ".." {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         Ok((self.open_dir(dir)?, name))
     }
     pub fn open_file(&self, path: &str) -> io::Result<File> {
