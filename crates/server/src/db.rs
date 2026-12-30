@@ -121,9 +121,30 @@ impl Drop for Once {
     }
 }
 
+/// Lets nobody but Trove's own user read a file or directory: the database holds the list of all files, and the
+/// password of the mail account that sends alerts. Some network shares have no permissions, so this may fail.
+pub fn private(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(m) = std::fs::metadata(path) {
+        let mode = if m.is_dir() { 0o700 } else { 0o600 };
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    }
+}
+
+/// Makes a directory that only Trove's own user can look into.
+pub fn private_dir(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    private(path);
+    Ok(())
+}
+
 impl Db {
     pub fn open(path: &Path, readers: usize) -> Result<Db> {
         let w = Connection::open(path)?;
+        // Before the first write, because SQLite gives its other files the same permissions.
+        for tail in ["", "-wal", "-shm", ".before-restore"] {
+            private(Path::new(&format!("{}{tail}", path.display())));
+        }
         w.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
         setup(&w)?;
         let has: Option<String> =

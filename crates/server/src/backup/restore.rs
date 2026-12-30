@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     app::App,
-    db::{Db, Tx, meta, set_meta},
+    db::{Db, SERVER_KEY, Tx, meta, private, private_dir, set_meta},
     error::{ApiError, Result},
     event::{Actor, Event},
     index::hash_col,
@@ -23,6 +23,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
+    collections::HashMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -77,7 +78,7 @@ impl Drop for Kit {
 impl Kit {
     pub fn fetch(place: &Place, dir: &Path) -> io::Result<Kit> {
         let _ = fs::remove_dir_all(dir);
-        fs::create_dir_all(dir)?;
+        private_dir(dir)?;
         let (main, places) = (dir.join("trove.db"), dir.join("places.db"));
         let none = || failed("There is no finished backup there");
         if !(super::fetch(place, "Server/trove.db", &main)? && super::fetch(place, super::PLACES, &places)?) {
@@ -168,7 +169,8 @@ pub fn stage(data: &Path, place: &Place, mark: &Mark, plan: &Plan, secret: &str)
     let to = waiting(data);
     let kit = Kit::fetch(place, &data.join("backup/check"))?;
     let _ = fs::remove_dir_all(&to);
-    fs::create_dir_all(to.join("tls"))?;
+    private_dir(&to)?;
+    fs::create_dir(to.join("tls"))?;
     let id: String = sql(kit.c.query_row("SELECT value FROM meta WHERE name='server_id'", [], |r| r.get(0)))?;
     if id != mark.server_id {
         return Err(failed("The parts of this backup do not belong together"));
@@ -192,6 +194,8 @@ pub fn stage(data: &Path, place: &Place, mark: &Mark, plan: &Plan, secret: &str)
 pub fn swap(data: &Path, new: &Path) -> io::Result<()> {
     let to = data.join("trove.db");
     if to.exists() {
+        // What a crash left beside it goes in first, because only this file is kept.
+        let _ = Connection::open(&to).and_then(|c| c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)"));
         // Kept, in case this was a mistake.
         let _ = fs::rename(&to, data.join("trove.db.before-restore"));
     }
@@ -200,6 +204,178 @@ pub fn swap(data: &Path, new: &Path) -> io::Result<()> {
         let _ = fs::remove_file(data.join(format!("trove.db.new{tail}")));
     }
     fs::rename(new, &to)
+}
+
+/// What the database before the restore knows better than the backup.
+#[derive(Default)]
+pub struct Before {
+    /// Whether it is an earlier state of the same server.
+    same: bool,
+    /// The places that Trove was allowed to use. `None` if nobody had set the server up yet.
+    places: Option<Vec<PathBuf>>,
+    keys: Vec<(String, i64)>,
+    devices: Vec<(String, i64)>,
+    /// Key, hash, creation and end of each secret.
+    secrets: Vec<(String, Vec<u8>, i64, Option<i64>)>,
+}
+
+impl Before {
+    /// Reads the database that `swap` kept. One that is damaged says nothing.
+    pub fn read(data: &Path, now: &Connection) -> Before {
+        let path = data.join("trove.db.before-restore");
+        if !path.exists() {
+            return Before::default();
+        }
+        Before::read_from(&path, now).unwrap_or_else(|e| {
+            eprintln!("warning: cannot read the database from before the restore: {}", e.message);
+            Before::default()
+        })
+    }
+
+    fn read_from(path: &Path, now: &Connection) -> Result<Before> {
+        let c = Connection::open(path)?;
+        let mut q = c.prepare("SELECT directory FROM folder")?;
+        let mut places: Vec<PathBuf> =
+            q.query_map([], |r| Ok(r.get::<_, String>(0)?.into()))?.collect::<rusqlite::Result<_>>()?;
+        places.extend(
+            meta(&c, "library_roots")?
+                .and_then(|v| serde_json::from_str::<Vec<PathBuf>>(&v).ok())
+                .unwrap_or_default(),
+        );
+        let used: bool =
+            c.query_row("SELECT EXISTS (SELECT 1 FROM key WHERE key_id<>?1)", [SERVER_KEY], |r| r.get(0))?;
+        let gone = |table: &str| -> Result<Vec<(String, i64)>> {
+            let q = format!("SELECT {table}_id, revoked_at FROM {table} WHERE revoked_at IS NOT NULL");
+            Ok(c.prepare(&q)?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        Ok(Before {
+            same: meta(&c, "server_id")? == meta(now, "server_id")?,
+            places: used.then_some(places),
+            keys: gone("key")?,
+            devices: gone("device")?,
+            secrets: c
+                .prepare("SELECT key_id, secret_hash, created_at, expires_at FROM key_secret")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<rusqlite::Result<_>>()?,
+        })
+    }
+
+    /// Keeps cut off what was cut off after the backup was made: a stolen computer or a leaked key must not
+    /// work again because of a restore.
+    pub fn keep_cut_off(&self, tx: &mut Tx) -> Result<()> {
+        if !self.same {
+            return Ok(());
+        }
+        tx.c.execute_batch("SAVEPOINT cut_off")?;
+        let mut n = self.cut_off(tx, true)?;
+        if !has_admin(tx.c, tx.now)? {
+            // The key that runs the server now is newer than the backup. Somebody has to be able to sign in.
+            tx.c.execute_batch("ROLLBACK TO cut_off")?;
+            n = self.cut_off(tx, false)?;
+        }
+        tx.c.execute_batch("RELEASE cut_off")?;
+        if n > 0 {
+            let msg = "Keys and computers that were cut off after the backup was made stay cut off";
+            tx.event(Event::new("server.restored", msg).data(json!({"kept_cut_off": n})))?;
+        }
+        Ok(())
+    }
+
+    fn cut_off(&self, tx: &Tx, admins: bool) -> Result<usize> {
+        let c = tx.c;
+        let mut n = 0;
+        let ours = |key: &str| -> Result<bool> {
+            let scopes: Option<String> = c
+                .prepare_cached("SELECT scopes FROM key WHERE key_id=?1")?
+                .query_row([key], |r| r.get(0))
+                .optional()?;
+            Ok(scopes.is_some_and(|s| admins || !s.contains("\"admin\"")))
+        };
+        for (id, at) in &self.devices {
+            n += c.execute(
+                "UPDATE device SET revoked_at=?2 WHERE device_id=?1 AND revoked_at IS NULL
+                 AND (?3 OR kind<>'direct')",
+                params![id, at, admins],
+            )?;
+        }
+        let mut newest: HashMap<&str, i64> = HashMap::new();
+        for (key, _, created, _) in &self.secrets {
+            let t = newest.entry(key).or_insert(*created);
+            *t = (*t).max(*created);
+        }
+        for (key, created) in newest {
+            let known: i64 = c.query_row(
+                "SELECT ifnull(max(created_at),0) FROM key_secret WHERE key_id=?1",
+                [key],
+                |r| r.get(0),
+            )?;
+            // It was replaced since then.
+            if created > known && ours(key)? {
+                c.execute("DELETE FROM key_secret WHERE key_id=?1", [key])?;
+                for (_, hash, created, expires) in self.secrets.iter().filter(|s| s.0 == key) {
+                    c.execute(
+                        "INSERT INTO key_secret VALUES (?1,?2,?3,?4)",
+                        params![hash, key, created, expires],
+                    )?;
+                }
+                n += 1;
+            }
+        }
+        for (id, at) in &self.keys {
+            if ours(id)?
+                && c.execute(
+                    "UPDATE key SET revoked_at=?2 WHERE key_id=?1 AND revoked_at IS NULL",
+                    params![id, at],
+                )? > 0
+            {
+                c.execute(
+                    "UPDATE key_secret SET expires_at=?2 WHERE key_id=?1 AND (expires_at IS NULL OR expires_at>?2)",
+                    params![id, at],
+                )?;
+                c.execute(
+                    "UPDATE device SET revoked_at=?2 WHERE key_id=?1 AND revoked_at IS NULL",
+                    params![id, at],
+                )?;
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    /// Whether files may go to a place that the database from the backup names. Whoever holds an admin key can
+    /// choose where the backup is, so it must not lead Trove to a place that it was never given.
+    fn allows(&self, data: &Path, dir: &Path) -> bool {
+        // The last part may be missing, if a disk died.
+        let real = |p: &Path| Some(fs::canonicalize(p.parent()?).ok()?.join(p.file_name()?));
+        let (Some(dir), Ok(data)) = (real(dir), fs::canonicalize(data)) else { return false };
+        let own = data.join("files");
+        if dir.starts_with(&own) {
+            return dir != own;
+        }
+        if dir.starts_with(&data) || data.starts_with(&dir) {
+            return false;
+        }
+        match &self.places {
+            Some(all) => all.iter().filter_map(|p| real(p)).any(|p| dir.starts_with(p)),
+            // A new machine. Whoever sets it up knows whose backup it is.
+            None => !SYSTEM.iter().any(|s| dir.starts_with(s)),
+        }
+    }
+}
+
+const SYSTEM: [&str; 11] =
+    ["/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/sbin", "/sys", "/usr"];
+
+/// Whether somebody can sign in who may run the server.
+fn has_admin(c: &Connection, now: i64) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM key k JOIN key_secret s USING (key_id)
+         WHERE k.revoked_at IS NULL AND k.scopes LIKE '%\"admin\"%' AND (s.expires_at IS NULL OR s.expires_at>?1))",
+        [now],
+        |r| r.get(0),
+    )?)
 }
 
 /// At the start of the server: uses what `stage` has fetched, if anything.
@@ -217,12 +393,15 @@ pub fn adopt(data: &Path) -> Result<()> {
     fs::create_dir_all(data.join("tls"))?;
     for f in ["cert.pem", "key.pem"] {
         if from.join("tls").join(f).exists() {
+            private(&from.join("tls").join(f));
             fs::rename(from.join("tls").join(f), data.join("tls").join(f))?;
         }
     }
     super::set_secret(data, &fs::read_to_string(from.join("login"))?)?;
     let db = Db::open(&data.join("trove.db"), 1)?;
+    let before = db.read(|c| Ok(Before::read(data, c)))?;
     db.write(Actor::none(), |tx| {
+        before.keep_cut_off(tx)?;
         let rows: Vec<(String, String, String)> =
             tx.c.prepare("SELECT folder_id, name, directory FROM folder WHERE removed_at IS NULL")?
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -233,7 +412,8 @@ pub fn adopt(data: &Path) -> Result<()> {
                 continue;
             }
             // Another machine may not have the place where the folder used to be.
-            if !Path::new(&dir).parent().is_some_and(writable) {
+            let at = Path::new(&dir);
+            if !(before.allows(data, at) && at.parent().is_some_and(writable)) {
                 let new = free_dir(tx.c, data, &name)?;
                 tx.c.execute("UPDATE folder SET directory=?2 WHERE folder_id=?1", params![id, new])?;
             }
@@ -243,7 +423,7 @@ pub fn adopt(data: &Path) -> Result<()> {
             .and_then(|v| serde_json::from_str::<Vec<PathBuf>>(&v).ok())
             .unwrap_or_default()
             .into_iter()
-            .filter(|r| writable(r))
+            .filter(|r| before.allows(data, r) && writable(r))
             .collect();
         set_meta(tx.c, "library_roots", &serde_json::to_string(&roots)?)?;
         set_meta(tx.c, "backup", &serde_json::to_string(&plan)?)?;

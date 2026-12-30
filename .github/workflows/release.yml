@@ -60,7 +60,20 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" dist/* --clobber
         env:
           GH_TOKEN: ${{ github.token }}
-      # Comes last, because the Windows app offers a release once this file is there.
+
+  # Comes last, because the Windows app offers a release once this file is there. On its own, so that the key is
+  # never on a machine where programs of others run.
+  sign:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+          path: dist
       - name: Sign the installer, which offers the update to everybody who has the app
         run: |
           [ -n "$UPDATE_KEY" ] || { echo "::error::The secret UPDATE_KEY is missing, so the app will not offer this release. Add it, then run this job again."; exit 1; }

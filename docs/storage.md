@@ -119,7 +119,7 @@ trove-backup/
   Server/                trove.db, places.db (what is where), and the certificate in tls/
 ```
 
-**Everything is an ordinary file.** One lost file is copied back by hand, with no Trove around. The price: whoever can read the place can read every file, so it has to be as safe as the server. The Backup page says so.
+**Everything is an ordinary file.** One lost file is copied back by hand, with no Trove around. The price: whoever can read the place can read every file, so it has to be as safe as the server. The Backup page says so. It also holds the server's certificate with its key, and the password of the mail account for alerts. Storage on the internet is only used over HTTPS.
 
 Older versions that are only in `.trove` are not copied. The backup builds its own history in `Older`, kept for `keep_days` (90).
 
@@ -148,7 +148,9 @@ This checks the pieces and not a whole restore. The restore itself is run in the
 
 The last two do the same. The database and the certificate come first, and the server starts again with them. Keys and connected computers work from then on. Then each folder whose `.trove/root` is missing is filled from the backup. Its files appear as they arrive, and the mark is written last, so a restore that breaks off goes on after the next start. Folders that are still there keep their files.
 
-**Nothing is deleted from computers because the backup is older than they are.** The index forgets files that the backup did not have, and every device's cursor stops being valid. Devices then reconcile ([protocol.md §8](protocol.md#8-reconcile)) and send what the server lacks. The other side of it: a file deleted since the last backup comes back. Events since then are lost, and so are changes to keys and shares, so a key that was revoked after the last backup has to be revoked again.
+**Nothing is deleted from computers because the backup is older than they are.** The index forgets files that the backup did not have, and every device's cursor stops being valid. Devices then reconcile ([protocol.md §8](protocol.md#8-reconcile)) and send what the server lacks. The other side of it: a file deleted since the last backup comes back. Events since then are lost, and so are changes to keys and shares, so look through both after a restore.
+
+**What was cut off stays cut off**, if the server's own database is still there: keys and computers that were revoked after the backup stay revoked, and a key that got a new secret keeps the new one. The one exception is an admin key, when no other would be left to sign in with. A new machine has only the backup to go by, so there a stolen computer that was cut off after the last backup has to be cut off again. The backup also cannot send files to a directory that the server was not using before.
 
 **Access from other networks** ([away.md](away.md)) needs a new sign-in on a new machine, because that machine's pass to the private network is not in the backup.
 
@@ -160,7 +162,7 @@ A snapshot of the database is written nightly, before migrations, and on `create
 
 Copy `/data` and every directory that holds synced files outside it, with any tool, while the server runs. Those are directories mounted into it and, on a native server, libraries chosen in setup or with `add-library`. Include the hidden `.trove` directories, which hold old versions. Each snapshot also writes the full list of paths to `backup/paths.txt`, and the Backup page shows it. The live `trove.db` may be unusable in the copy, and `backup/trove.db` is always sound.
 
-To restore, put everything in place and run `trove-server restore`, which replaces `trove.db` with the snapshot. If a library is now at a different path, name it with `--library <path>`: folders are recognised by `.trove/root`, not by where they are. A folder that cannot be found is marked unavailable, and nothing in it is treated as deleted. The engine then compares the library with the older index and commits what differs. Devices notice that their cursors no longer match and reconcile. Events since the snapshot are lost.
+To restore, put everything in place and run `trove-server restore`, which replaces `trove.db` with the snapshot. If a library is now at a different path, name it with `--library <path>`: folders are recognised by `.trove/root`, not by where they are. A folder that cannot be found is marked unavailable, and nothing in it is treated as deleted. The engine then compares the library with the older index and commits what differs. Devices notice that their cursors no longer match and reconcile. Events since the snapshot are lost. Keys and computers that were cut off since then stay cut off, as above.
 
 If the database is lost entirely, the files are not. Start fresh, adopt the directories, and pair devices again. Their files merge with what is there.
 

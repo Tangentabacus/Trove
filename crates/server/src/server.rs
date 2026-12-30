@@ -278,7 +278,9 @@ pub fn restore(s: &Settings, libraries: &[PathBuf]) -> Result<Vec<String>> {
             }
         }
     }
+    let before = db.read(|c| Ok(crate::backup::restore::Before::read(&s.data, c)))?;
     let (lines, _) = db.write(Actor::none(), |tx| {
+        before.keep_cut_off(tx)?;
         for l in libraries {
             folders::add_root(&fs::canonicalize(&s.data)?, tx.c, l, false)?;
         }
