@@ -120,17 +120,26 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `list_access` | `GET /api/v1/folders/{folder_id}/access` | owner or audit.read | read | yes | `api.called` |
 | `set_access` | `PUT /api/v1/folders/{folder_id}/access/{key_id}` | owner or admin | high | yes | `access.set` |
 | `remove_access` | `DELETE /api/v1/folders/{folder_id}/access/{key_id}` | owner or admin | high | yes | `access.removed` |
+| `list_people` | `GET /api/v1/people` | any | read | yes | `api.called` |
+| `list_shared` | `GET /api/v1/shared` | any | read | yes | `api.called` |
+| `list_shares` | `GET /api/v1/folders/{folder_id}/shares` | owner or audit.read | read | yes | `api.called` |
+| `set_share` | `PUT /api/v1/folders/{folder_id}/entries/{entry_id}/shares/{key_id}` | owner or admin | high | yes | `share.set` |
+| `remove_share` | `DELETE /api/v1/folders/{folder_id}/entries/{entry_id}/shares/{key_id}` | owner or admin | high | yes | `share.removed` |
 
 - `list_folders` returns folders the key has a role on, or all of them with `audit.read`.
 - `get_folder` returns size, file count, health (devices behind, open issues, damaged files, whether its disk is present) and each device's lag.
 - `list_directories` lists directories in the library that are not synced yet.
 - `create_folder` takes `name` and makes the caller its owner. With `directory`, it adopts an existing directory in place. That needs `admin`, because it gives access to files already there.
 - `remove_folder` stops syncing a folder. All files stay where they are, on the server and on every device. Old versions and trash go after `retention_days`. Adding it back means adopting the directory, after which devices join it again.
-- `set_access` takes `role`.
+- `set_access` takes `role`, and `download` (default true). With `download: false` the folder is not among the key's folders any more, so no computer syncs it. It appears in `list_shared` instead.
+- `list_people` returns the ID and name of every other key in use, and nothing else about them.
+- `list_shared` returns what is shared with the caller one by one. The `folder_id` of each item starts with `shr_` ([keys.md §2](keys.md#sharing-one-file-or-directory)).
+- `list_shares` returns the shares in a folder. With `entry_id`, only those that reach this entry: its own and those of the directories it is in.
+- `set_share` takes `role` and `download` (default true).
 
 ## 6. Files
 
-For people, scripts and agents:
+For people, scripts and agents. All but `open_link` also accept the ID of a share as `folder_id`. Paths and `parent_id` then start at the shared item.
 
 | Operation | Request | Who | Danger | Tool | Event |
 |---|---|---|---|---|---|

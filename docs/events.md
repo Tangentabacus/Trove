@@ -93,6 +93,8 @@ Secrets never appear. Values under `data` only gain fields over time.
 | `folder.found` | It is back | `directory` |
 | `access.set` | Role granted or changed | `target_key_id`, `before`, `after` |
 | `access.removed` | | `target_key_id`, `before` |
+| `share.set` | One file or directory was shared, or that was changed | `target_key_id`, `before`, `after` |
+| `share.removed` | | `target_key_id`, `before` |
 
 ### Files
 
@@ -140,7 +142,7 @@ A `delete` or `move` that is superseded is logged under `file.deleted`, `file.mo
 One endpoint, `list_events`, serves two views.
 
 - **Whole log**: keys with `audit.read` or `admin`.
-- **Own view**: every other key. It contains events where the caller's key acted, was the target or owns the device, plus every `file.*`, `folder.*` and `access.*` event in folders the key can read now. When another key acted, `ip` is null.
+- **Own view**: every other key. It contains events where the caller's key acted, was the target or owns the device, plus every `file.*`, `folder.*` and `access.*` event in folders the key can read now. When another key acted, `ip` is null. For folders the key cannot read as a whole, `path` and `message` leave out the directories, and `data` is empty, so that a share does not give away what it is in.
 
 The own view includes other people's actions in shared folders on purpose. "Why is my file gone?" is often answered by someone else's delete.
 

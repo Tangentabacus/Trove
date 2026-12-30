@@ -182,3 +182,9 @@ li { margin-bottom: .3rem; }
 .side .health a { display: inline; padding: 0; margin-left: .4rem; color: var(--accent); background: none; font-weight: 400; }
 .note.said { display: flex; gap: .7rem; align-items: flex-start; }
 .note.row p { margin: 0; }
+.person { display: flex; align-items: center; gap: .7rem; padding: .45rem 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.person:first-child { border-top: 0; }
+.person select { width: auto; }
+.person.new { margin-top: .6rem; }
+.person.new select:first-child { flex: 1; min-width: 10rem; }
+.people + p { margin-top: .8rem; }

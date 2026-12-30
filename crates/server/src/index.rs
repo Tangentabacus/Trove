@@ -96,10 +96,15 @@ pub fn live_children(c: &Connection, folder: &str, parent: Option<&str>) -> Resu
 
 /// `/Taxes/2026.pdf`
 pub fn path(c: &Connection, parent: Option<&str>, name: &str) -> Result<String> {
+    path_from(c, None, parent, name)
+}
+
+/// The same, as seen from the directory `top`.
+pub fn path_from(c: &Connection, top: Option<&str>, parent: Option<&str>, name: &str) -> Result<String> {
     let mut parts = vec![name.to_string()];
     let mut next = parent.map(String::from);
     let mut q = c.prepare_cached("SELECT parent_id, name FROM entry WHERE entry_id=?1")?;
-    while let Some(id) = next {
+    while let Some(id) = next.filter(|id| Some(id.as_str()) != top) {
         let (p, n): (Option<String>, String) = q.query_row([&id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         parts.push(n);
         next = p;
@@ -112,7 +117,7 @@ pub fn path(c: &Connection, parent: Option<&str>, name: &str) -> Result<String> 
     Ok(parts.join("/"))
 }
 
-fn depth(c: &Connection, parent: Option<&str>) -> Result<usize> {
+pub fn depth(c: &Connection, parent: Option<&str>) -> Result<usize> {
     let mut n = 0;
     let mut next = parent.map(String::from);
     let mut q = c.prepare_cached("SELECT parent_id FROM entry WHERE entry_id=?1")?;

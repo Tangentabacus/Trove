@@ -6,7 +6,7 @@ use crate::{
     error::{ApiError, Code, Result},
     event::{Actor, Event},
     ops::{self, Call, Operation, Run},
-    web,
+    shares, web,
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited, combinators::UnsyncBoxBody};
@@ -339,8 +339,8 @@ async fn answer(
     };
     if let Run::Raw(run) = op.run {
         let args = op.check(args)?;
-        let call = Call { app: app.clone(), op, who, actor, args, now };
-        let call = blocking(move || permit(&call).map(|()| call)).await?;
+        let mut call = Call { app: app.clone(), op, who, actor, args, now, scope: None };
+        let call = blocking(move || permit(&mut call).map(|()| call)).await?;
         return run(call, Body { inner: Some(body), headers, idem }).await;
     }
     let takes_body = op.params.iter().any(|p| p.at == ops::At::Body);
@@ -362,23 +362,26 @@ async fn answer(
         }
     }
     let args = op.check(args)?;
-    let call = Call { app: app.clone(), op, who, actor, args, now };
+    let mut call = Call { app: app.clone(), op, who, actor, args, now, scope: None };
     let v = blocking(move || {
-        permit(&call)?;
+        permit(&mut call)?;
         run(&call, idem)
     })
     .await?;
     Ok(json_reply(200, &v))
 }
 
-/// Checks scope and role on current data.
-pub fn permit(call: &Call) -> Result<()> {
-    match &call.who {
-        None => Ok(()),
-        Some(w) => call.app.db.read(|c| {
-            call.op.who.check(c, w, call.text("folder_id").filter(|_| call.op.path.contains("{folder_id}")))
-        }),
+/// Checks scope and role on current data. A share is replaced by the folder it is from and its limits.
+pub fn permit(call: &mut Call) -> Result<()> {
+    let Some(w) = &call.who else { return Ok(()) };
+    let folder = call.text("folder_id").filter(|_| call.op.path.contains("{folder_id}"));
+    if let Some(id) = folder.filter(|id| shares::is_share(id)) {
+        let s = call.app.db.read(|c| shares::enter(c, call.op, &w.key_id, id))?;
+        call.args.insert("folder_id".into(), s.folder.clone().into());
+        call.scope = Some(s);
+        return Ok(());
     }
+    call.app.db.read(|c| call.op.who.check(c, w, folder))
 }
 
 /// Runs an operation that takes and returns JSON, and logs the call if nothing else does.

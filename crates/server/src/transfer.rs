@@ -6,11 +6,12 @@ use crate::{
     db::Tx,
     error::{ApiError, Code, Result},
     event::Event,
-    files::{entry_json, entry_of, folder_of, make_dirs, split_path, version},
+    files::{entry_json, entry_of, folder_of, make_dirs, split_path, start, version, viewable},
     http::{Body, Out, Response, blocking, full, json_reply, percent_encode},
     index::{self, Commit, Entry, available, live_at},
     library::Msg,
     ops::{Call, Later},
+    shares,
     shelf::{self, Place, locate, part},
 };
 use bytes::{Buf, Bytes, BytesMut};
@@ -588,18 +589,32 @@ pub fn put_file(
         let parts = split_path(call.need("path"))?;
         let (name, dirs) = parts.split_last().ok_or_else(|| ApiError::invalid("path must name a file"))?;
         let f = folder_of(call, tx.c)?;
+        let base = call.hash("base_content");
+        // Beside a single shared file there is no place for a conflict copy.
+        let only = call.scope.as_ref().and_then(|s| s.one_file()).cloned();
+        let top = match &only {
+            Some(e) if !dirs.is_empty() || trove_core::name::key(name) != trove_core::name::key(&e.name) => {
+                return Err(ApiError::invalid("Only this one file is shared with you"));
+            }
+            Some(e) if base != e.content => {
+                return Err(ApiError::invalid(
+                    "The file was changed in the meantime. Look at it again first",
+                ));
+            }
+            Some(e) => e.parent.clone(),
+            None => start(call, tx.c, &parts)?,
+        };
         index::put_content(tx.c, &data.content_hash, data.size, &data.blocks)?;
         if !available(tx.c, &f.id, &data.content_hash)? {
             shelf::store(disk, tx.c, &f.id, temp, &data.content_hash, tx.now)?;
         }
         crate::upload::index_blocks(tx.c, &f.id, &data.content_hash, &data.blocks)?;
         let mut commit = Commit::new(tx, f)?;
-        let parent = make_dirs(&mut commit, dirs)?;
+        let parent = make_dirs(&mut commit, top, dirs)?;
         let there = live_at(commit.tx.c, &commit.folder.id, parent.as_deref(), name)?;
         if there.as_ref().is_some_and(|e| e.kind == Kind::Dir) {
             return Err(ApiError::new(Code::NameTaken, format!("{name:?} is a directory.")));
         }
-        let base = call.hash("base_content");
         let r = match there {
             Some(e) if base.is_some() && e.content == base => {
                 commit.modify(e, &base.expect("just checked"), data)?
@@ -607,9 +622,9 @@ pub fn put_file(
             _ => commit.create(&id::new("ent_", call.now), Kind::File, parent, name, Some(data))?,
         };
         let e = index::entry(tx.c, &r.entry_id)?.ok_or_else(|| ApiError::not_found("file"))?;
-        let mut v = json!({"status": r.status, "entry": entry_json(tx.c, &e)?});
+        let mut v = json!({"status": r.status, "entry": entry_json(tx.c, call.scope.as_ref(), &e)?});
         if let Some(c) = r.copy_id.as_deref().map(|c| index::entry(tx.c, c)).transpose()?.flatten() {
-            v["copy"] = entry_json(tx.c, &c)?;
+            v["copy"] = entry_json(tx.c, call.scope.as_ref(), &c)?;
         }
         Ok(v)
     })?;
@@ -989,13 +1004,21 @@ pub fn open_link(call: Call, body: Body) -> Later<Response> {
         let (f, e, path, content) = blocking(move || {
             let (f, e, path, hash) = app.db.read(|c| {
                 // The one who made it must still be allowed to read.
-                if !auth::alive(c, &l.device_id, now)?
-                    || !auth::readable(c, &l.device_id)?.contains_key(&l.folder)
-                {
+                let e = index::entry(c, &l.entry)?.ok_or_else(gone)?;
+                let may = match &l.share {
+                    Some(s) => {
+                        let key = l.actor.key_id.as_deref().unwrap_or("");
+                        match shares::resolve(c, key, s)? {
+                            Some(s) => (s.is_root(&e.id) || s.holds(c, &e)?) && viewable(&s, &e, l.inline),
+                            None => false,
+                        }
+                    }
+                    None => auth::readable(c, &l.device_id)?.contains_key(&l.folder),
+                };
+                if !may || !auth::alive(c, &l.device_id, now)? {
                     return Err(gone());
                 }
                 let f = index::folder(c, &l.folder)?.ok_or_else(gone)?;
-                let e = index::entry(c, &l.entry)?.ok_or_else(gone)?;
                 let path = index::path(c, e.parent.as_deref(), &e.name)?;
                 if e.kind == Kind::Dir {
                     if e.deleted_at.is_some() {

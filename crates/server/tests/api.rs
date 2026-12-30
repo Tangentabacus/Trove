@@ -983,3 +983,280 @@ async fn many_requests_on_one_connection() {
     );
     until("all are on disk", || fs::read_dir(w.files().join("f")).is_ok_and(|d| d.count() == 200)).await;
 }
+
+/// The ID under which `who` sees what was just shared, and the item itself.
+async fn shared(who: &common::Client, name: &str) -> (String, Value) {
+    let all = who.get("/api/v1/shared").await;
+    let v = all["items"].as_array().unwrap().iter().find(|i| i["name"] == name).cloned();
+    let v = v.unwrap_or_else(|| panic!("{name} is not in {all}"));
+    (format!("/api/v1/folders/{}", v["folder_id"].as_str().unwrap()), v)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sharing_one_directory() {
+    let w = World::new().await;
+    let a = &w.admin;
+    let made = a.post("/api/v1/keys", json!({"label": "Vera"})).await;
+    let (vera, vid) =
+        (a.with(made["secret"].as_str().unwrap()), made["key_id"].as_str().unwrap().to_string());
+    let made = a.post("/api/v1/keys", json!({"label": "Bo"})).await;
+    let (bo, bid) = (a.with(made["secret"].as_str().unwrap()), made["key_id"].as_str().unwrap().to_string());
+    for p in
+        ["Private/secret.txt", "Private/Trip/plan.txt", "Private/Trip/Day/photo.png", "Private/Trip/old.bin"]
+    {
+        a.raw("PUT", &w.at(&format!("/files?path=/{p}")), &[], p.to_string()).await;
+    }
+    let id = async |path: &str, name: &str| {
+        let v = a.get(&w.at(&format!("/entries?path={path}&q={name}"))).await;
+        v["items"][0]["entry_id"].as_str().unwrap().to_string()
+    };
+    let (trip, secret) = (id("/Private", "trip").await, id("/Private", "secret").await);
+    let share = |e: &str, k: &str| w.at(&format!("/entries/{e}/shares/{k}"));
+
+    let people = vera.get("/api/v1/people").await;
+    let names: Vec<_> = people["items"].as_array().unwrap().iter().map(|p| p["label"].clone()).collect();
+    assert_eq!(names, ["Bo", "Sam"]);
+    assert_eq!(vera.get("/api/v1/shared").await["items"], json!([]));
+    assert_eq!(vera.call("PUT", &share(&trip, &bid), json!({"role": "viewer"})).await.code(), "not_found");
+
+    // Looking.
+    a.put(&share(&trip, &vid), json!({"role": "viewer"})).await;
+    let (s, v) = shared(&vera, "Trip").await;
+    assert_eq!(
+        (v["role"].as_str(), v["download"].as_bool(), v["shared_by"].as_str()),
+        (Some("viewer"), Some(true), Some("Sam"))
+    );
+    assert!(
+        vera.get("/api/v1/folders").await["items"].as_array().unwrap().is_empty(),
+        "apps must not see it"
+    );
+    let l = vera.get(&format!("{s}/entries")).await;
+    assert!(!l.to_string().contains("Private") && l.get("parent").is_none(), "{l}");
+    let names: Vec<_> = l["items"].as_array().unwrap().iter().map(|e| e["path"].as_str().unwrap()).collect();
+    assert_eq!(names, ["/Day", "/old.bin", "/plan.txt"]);
+    let (day, plan) =
+        (l["items"][0]["entry_id"].as_str().unwrap(), l["items"][2]["entry_id"].as_str().unwrap());
+    assert!(
+        l["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["parent_id"].is_null() && e["folder_id"] == v["folder_id"])
+    );
+    let l = vera.get(&format!("{s}/entries?parent_id={day}")).await;
+    assert_eq!(
+        (l["parent"]["path"].as_str(), l["items"][0]["path"].as_str()),
+        (Some("/Day"), Some("/Day/photo.png"))
+    );
+    let l = vera.get(&format!("{s}/entries?recursive=true&q=t")).await;
+    assert_eq!(l["items"].as_array().unwrap().len(), 2, "{l}");
+    assert_eq!(
+        vera.raw("GET", &format!("{s}/entries/{plan}/content"), &[], "").await.body,
+        "Private/Trip/plan.txt"
+    );
+
+    // Nothing outside, whichever way it is named.
+    for bad in [
+        format!("{s}/entries/{secret}"),
+        format!("{s}/entries/{secret}/content"),
+        format!("{s}/entries/{secret}/versions"),
+        format!("{s}/entries/{trip}"),
+        format!("{s}/entries?parent_id={trip}"),
+        format!("{s}/entries?path=/Private"),
+        w.at("/entries"),
+        w.at(&format!("/entries/{plan}")),
+    ] {
+        assert_eq!(vera.call("GET", &bad, Value::Null).await.code(), "not_found", "{bad}");
+    }
+    assert_eq!(bo.call("GET", &format!("{s}/entries"), Value::Null).await.code(), "not_found");
+    for op in ["changes", "access", "wanted"] {
+        assert_eq!(vera.call("GET", &format!("{s}/{op}"), Value::Null).await.code(), "invalid_request", "{op}");
+    }
+    for (m, tail, body) in [
+        ("POST", "/entries".to_string(), json!({"path": "/New"})),
+        ("DELETE", format!("/entries/{plan}"), Value::Null),
+        ("PATCH", format!("/entries/{plan}"), json!({"name": "x"})),
+        ("PUT", format!("/entries/{plan}/shares/{bid}"), json!({"role": "viewer"})),
+    ] {
+        assert_eq!(vera.call(m, &format!("{s}{tail}"), body).await.code(), "forbidden", "{m} {tail}");
+    }
+
+    // Changing.
+    a.put(&share(&trip, &vid), json!({"role": "editor"})).await;
+    assert_eq!(shared(&vera, "Trip").await.0, s, "the address stays");
+    vera.post(&format!("{s}/entries"), json!({"path": "/New/Deep"})).await;
+    let r = vera.raw("PUT", &format!("{s}/files?path=/New/mine.txt"), &[], "mine").await.json();
+    assert_eq!(r["entry"]["path"], "/New/mine.txt");
+    let mine = r["entry"]["entry_id"].as_str().unwrap();
+    until("it is on the disk", || w.files().join("Private/Trip/New/mine.txt").exists()).await;
+    let m = vera.patch(&format!("{s}/entries/{mine}"), json!({"parent_id": null, "name": "top.txt"})).await;
+    assert_eq!((m["path"].as_str(), m["parent_id"].is_null()), (Some("/top.txt"), true));
+    let out = id("", "private").await;
+    for to in [&out, &trip, &secret] {
+        let r = vera.call("PATCH", &format!("{s}/entries/{mine}"), json!({"parent_id": to})).await;
+        assert_eq!(r.code(), "not_found");
+    }
+    vera.delete(&format!("{s}/entries/{mine}")).await;
+    a.delete(&w.at(&format!("/entries/{secret}"))).await;
+    let t = vera.get(&format!("{s}/entries?deleted=true")).await;
+    assert_eq!((t["items"].as_array().unwrap().len(), t["items"][0]["path"].as_str()), (1, Some("/top.txt")));
+    assert_eq!(
+        vera.call("DELETE", &format!("{s}/entries/{mine}/trash"), Value::Null).await.code(),
+        "forbidden"
+    );
+    vera.post(&format!("{s}/entries/{mine}/restore"), json!({})).await;
+
+    // The log does not say where it was, except to those who can open the folder.
+    let e = vera.get("/api/v1/events").await.to_string();
+    assert!(e.contains("top.txt") && !e.contains("Private/"), "{e}");
+    assert!(a.get("/api/v1/events?type=share.*").await.to_string().contains("/Private/Trip"));
+
+    // Handing on.
+    a.put(&share(&trip, &vid), json!({"role": "owner"})).await;
+    vera.put(&format!("{s}/entries/{day}/shares/{bid}"), json!({"role": "editor"})).await;
+    let (b, _) = shared(&bo, "Day").await;
+    assert_eq!(bo.get(&format!("{b}/entries")).await["items"][0]["path"], "/photo.png");
+    let l = a.get(&w.at("/shares")).await;
+    assert_eq!(l["items"].as_array().unwrap().len(), 2, "{l}");
+    let l = vera.get(&format!("{s}/shares?entry_id={day}")).await;
+    let seen: Vec<_> =
+        l["items"].as_array().unwrap().iter().map(|i| (i["label"].as_str(), i["path"].as_str())).collect();
+    assert_eq!(seen, [(Some("Bo"), Some("/Day")), (Some("Vera"), Some("/Trip"))]);
+
+    // A share follows the item, sleeps while it is deleted and ends when it is taken away.
+    a.patch(&w.at(&format!("/entries/{trip}")), json!({"parent_id": null, "name": "Journey"})).await;
+    assert_eq!(shared(&vera, "Journey").await.0, s);
+    a.delete(&w.at(&format!("/entries/{trip}?recursive=true"))).await;
+    assert_eq!(vera.call("GET", &format!("{s}/entries"), Value::Null).await.code(), "not_found");
+    assert_eq!(vera.get("/api/v1/shared").await["items"], json!([]));
+    a.post(&w.at(&format!("/entries/{trip}/restore")), json!({})).await;
+    vera.get(&format!("{s}/entries")).await;
+    let link =
+        vera.post(&format!("{s}/entries/{trip}/link"), json!({})).await["path"].as_str().unwrap().to_string();
+    assert_eq!(a.with("").raw("GET", &link, &[], "").await.header("content-type"), "application/zip");
+    a.delete(&share(&trip, &vid)).await;
+    assert_eq!(vera.call("GET", &format!("{s}/entries"), Value::Null).await.code(), "not_found");
+    assert_eq!(a.with("").raw("GET", &link, &[], "").await.status, 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sharing_without_downloads() {
+    let mut w = World::new().await;
+    let a = w.admin.clone();
+    let made = a.post("/api/v1/keys", json!({"label": "Vera"})).await;
+    let (vera, vid) =
+        (a.with(made["secret"].as_str().unwrap()), made["key_id"].as_str().unwrap().to_string());
+    let bid = a.post("/api/v1/keys", json!({"label": "Bo"})).await["key_id"].as_str().unwrap().to_string();
+    for p in ["D/a.txt", "D/b.bin", "D/Open/c.txt"] {
+        a.raw("PUT", &w.at(&format!("/files?path=/{p}")), &[], p).await;
+    }
+    let l = a.get(&w.at("/entries?recursive=true")).await;
+    let id = |n: &str| {
+        let e = l["items"].as_array().unwrap().iter().find(|e| e["name"] == n).unwrap();
+        e["entry_id"].as_str().unwrap().to_string()
+    };
+    let (d, txt, bin, open) = (id("D"), id("a.txt"), id("b.bin"), id("Open"));
+    let closed = json!({"role": "owner", "download": false});
+    a.put(&w.at(&format!("/entries/{d}/shares/{vid}")), closed.clone()).await;
+    let (s, _) = shared(&vera, "D").await;
+    assert_eq!(
+        vera.call("GET", &format!("{s}/entries/{txt}/content"), Value::Null).await.code(),
+        "forbidden"
+    );
+    for (e, inline) in [(&txt, false), (&bin, true), (&d, true), (&open, false)] {
+        let r = vera.call("POST", &format!("{s}/entries/{e}/link"), json!({"inline": inline})).await;
+        assert_eq!(r.code(), "forbidden");
+    }
+    let l = vera.post(&format!("{s}/entries/{txt}/link"), json!({"inline": true})).await;
+    let r = a.with("").raw("GET", l["path"].as_str().unwrap(), &[], "").await;
+    assert_eq!((r.header("content-type"), &r.body[..]), ("text/plain; charset=utf-8", &b"D/a.txt"[..]));
+    // A name that the browser shows does not stay a way in once it is another.
+    let l = vera.post(&format!("{s}/entries/{txt}/link"), json!({"inline": true})).await;
+    vera.patch(&format!("{s}/entries/{txt}"), json!({"name": "a.bin"})).await;
+    assert_eq!(a.with("").raw("GET", l["path"].as_str().unwrap(), &[], "").await.status, 404);
+
+    // Nobody gives more than they have, to others or to themselves.
+    let to = |k: &str| format!("{s}/entries/{txt}/shares/{k}");
+    assert_eq!(vera.call("PUT", &to(&bid), json!({"role": "viewer"})).await.code(), "forbidden");
+    vera.put(&to(&bid), json!({"role": "viewer", "download": false})).await;
+    assert_eq!(vera.call("PUT", &to(&vid), closed.clone()).await.code(), "invalid_request");
+    a.put(&w.at(&format!("/entries/{open}/shares/{vid}")), json!({"role": "viewer"})).await;
+    let r = vera.call("PATCH", &format!("{s}/entries/{txt}"), json!({"parent_id": open})).await;
+    assert_eq!(r.code(), "forbidden");
+
+    // A whole folder: it opens in the browser, and no computer can sync it.
+    let access = w.at(&format!("/access/{vid}"));
+    a.put(&access, json!({"role": "editor"})).await;
+    assert_eq!(vera.get("/api/v1/self").await["access"][0]["role"], "editor");
+    assert_eq!(
+        vera.get("/api/v1/shared").await["items"].as_array().unwrap().len(),
+        1,
+        "D is there with more rights"
+    );
+    a.put(&access, json!({"role": "viewer", "download": false})).await;
+    assert_eq!(vera.get("/api/v1/self").await["access"], json!([]));
+    assert_eq!(vera.call("GET", &w.at("/changes"), Value::Null).await.code(), "not_found");
+    let (whole, v) = shared(&vera, "Files").await;
+    assert_eq!((v["download"].as_bool(), v["entry_id"].is_null()), (Some(false), true));
+    assert_eq!(vera.get(&format!("{whole}/entries")).await["items"][0]["path"], "/D");
+    let l = a.get(&w.at("/access")).await;
+    assert!(
+        l["items"].as_array().unwrap().iter().any(|i| i["label"] == "Vera" && i["download"] == false),
+        "{l}"
+    );
+    w.restart().await;
+    let vera = w.admin.with(&vera.token);
+    vera.get(&format!("{whole}/entries")).await;
+    w.admin.delete(&access).await;
+    assert_eq!(vera.call("GET", &format!("{whole}/entries"), Value::Null).await.code(), "not_found");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sharing_one_file() {
+    let w = World::new().await;
+    let a = &w.admin;
+    let made = a.post("/api/v1/keys", json!({"label": "Vera"})).await;
+    let (vera, vid) =
+        (a.with(made["secret"].as_str().unwrap()), made["key_id"].as_str().unwrap().to_string());
+    let v = a.raw("PUT", &w.at("/files?path=/In/list.txt"), &[], "one").await.json();
+    a.raw("PUT", &w.at("/files?path=/In/other.txt"), &[], "other").await;
+    let id = v["entry"]["entry_id"].as_str().unwrap();
+    a.put(&w.at(&format!("/entries/{id}/shares/{vid}")), json!({"role": "editor"})).await;
+    let (s, v) = shared(&vera, "list.txt").await;
+    assert_eq!((v["type"].as_str(), v["size"].as_i64()), (Some("file"), Some(3)));
+    let l = vera.get(&format!("{s}/entries")).await;
+    assert_eq!(
+        (l["items"].as_array().unwrap().len(), l["items"][0]["path"].as_str()),
+        (1, Some("/list.txt"))
+    );
+    let hash = l["items"][0]["content_hash"].as_str().unwrap();
+    let r = vera.raw("PUT", &format!("{s}/files?path=/list.txt&base_content={hash}"), &[], "two").await;
+    assert_eq!((r.status, r.json()["entry"]["path"].as_str()), (200, Some("/list.txt")));
+    // Whoever has seen an older one does not overwrite this, and nothing appears beside it.
+    for tail in [
+        format!("path=/list.txt&base_content={hash}"),
+        "path=/list.txt".into(),
+        "path=/new.txt".into(),
+        "path=/a/list.txt".into(),
+    ] {
+        assert_eq!(
+            vera.raw("PUT", &format!("{s}/files?{tail}"), &[], "three").await.code(),
+            "invalid_request",
+            "{tail}"
+        );
+    }
+    assert_eq!(vera.call("POST", &format!("{s}/entries"), json!({"path": "/x"})).await.code(), "invalid_request");
+    assert_eq!(vera.call("DELETE", &format!("{s}/entries/{id}"), Value::Null).await.code(), "forbidden");
+    let r = vera.call("PATCH", &format!("{s}/entries/{id}"), json!({"parent_id": null, "name": "x"})).await;
+    assert_eq!(r.code(), "invalid_request");
+    assert_eq!(
+        vera.patch(&format!("{s}/entries/{id}"), json!({"name": "todo.txt"})).await["path"],
+        "/todo.txt"
+    );
+    assert_eq!(a.get(&w.at(&format!("/entries/{id}"))).await["path"], "/In/todo.txt");
+    assert_eq!(a.get(&w.at("/entries?path=/In")).await["items"].as_array().unwrap().len(), 2);
+    let old = vera.get(&format!("{s}/entries/{id}/versions")).await;
+    let old = old["items"][0]["version_id"].as_str().unwrap();
+    vera.post(&format!("{s}/entries/{id}/restore"), json!({"version_id": old})).await;
+    assert_eq!(vera.raw("GET", &format!("{s}/entries/{id}/content"), &[], "").await.body, "one");
+}

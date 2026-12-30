@@ -78,7 +78,8 @@ fn usable(o: &Operation, w: &Caller, roles: &[String]) -> bool {
 
 /// The tools a key may use, in the form of an MCP tool list.
 pub fn tools(w: &Caller, c: &Connection, extra: bool) -> Result<Vec<Value>> {
-    let roles: Vec<String> = auth::roles(c, &w.key_id)?.into_values().collect();
+    let mut roles: Vec<String> = auth::roles(c, &w.key_id)?.into_values().collect();
+    roles.extend(crate::shares::held(c, &w.key_id)?.into_values().map(|s| s.1));
     Ok(OPERATIONS
         .iter()
         .filter(|o| o.tool && usable(o, w, &roles))

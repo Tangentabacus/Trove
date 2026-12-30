@@ -2,11 +2,12 @@
 import { api, h, icon, sign, button, session, onSignedOut, toast, words, all } from '/lib.js';
 import { filesView, addFolder } from '/files.js';
 import { health, overview, connect, people, activity, settings } from '/admin.js';
+import { sharedView } from '/share.js';
 import { uploading } from '/upload.js';
 import { setup, signIn } from '/setup.js';
 
 const root = document.getElementById('app');
-let me, folders = [], days = 30, requests = 0;
+let me, folders = [], shares = [], days = 30, requests = 0;
 const live = { head: null, reload: () => start() };
 
 // What this browser is called in the list of devices.
@@ -42,6 +43,8 @@ async function start() {
     if (sees('audit.read')) days = (await api('GET', 'config').catch(() => null))?.retention_days ?? 30;
     requests = me.scopes.includes('admin') ? (await all('key-requests').catch(() => [])).length : 0;
     folders.forEach(f => { f.retention = days; });
+    // Each works like a small folder, with an ID that the server knows.
+    shares = (await all('shared')).map(s => ({ ...s, share: true, retention: days }));
   } catch (e) {
     if (!session.token && e.status === 401) return start();
     root.replaceChildren(h('div.center', h('div.panel', h('h1', 'Trove'), h('p', words(e)), button('Try again', start, 'main'))));
@@ -67,6 +70,7 @@ function frame() {
     brand(), h('h3', 'Folders'), ...list(folders.filter(f => f.role)),
     sees('folders.create') && button([icon('plus'), 'Add a folder'], () => addFolder(me, start), 'plain'),
     others.length > 0 && h('h3', 'Other people’s folders'), ...list(others),
+    shares.length > 0 && to('#/shared', 'people', 'Shared with me'),
     readable().length > 0 && to('#/trash', 'trash', 'Deleted files'),
     h('h3', 'Trove'), sees('audit.read') && to('#/server', 'heart', 'Overview'), to('#/keys', 'laptop', 'Keys and computers', requests),
     to('#/activity', 'list', 'Activity'), to('#/settings', 'gear', 'Settings'),
@@ -125,22 +129,24 @@ async function show() {
   main = fresh;
   live.head = null;
   scrollTo(0, 0);
-  const usable = readable();
+  const usable = readable(), open = [...usable, ...shares];
   try {
     if (view === 'files') {
-      const f = usable.find(f => f.folder_id === folder);
+      const f = open.find(f => f.folder_id === folder);
       if (f) await filesView(main, f, entry, { live });
       else main.append(h('p', 'That folder is not there, or you may not see it.'));
     } else if (view === 'trash') {
       if (!folder && usable.length === 1) return void location.replace(`#/trash/${usable[0].folder_id}`);
       if (!folder) main.append(h('h1', 'Deleted files'), h('p', 'Of which folder?'), h('div.list', usable.map(f => h('div.item', icon('folder', 'folder'), h('a.name', { href: `#/trash/${f.folder_id}` }, f.name)))));
-      else await filesView(main, usable.find(f => f.folder_id === folder), undefined, { trash: true, live });
+      else await filesView(main, open.find(f => f.folder_id === folder), undefined, { trash: true, live });
+    } else if (view === 'shared') { sharedView(main, shares);
     } else if (view === 'server') await overview(main, me);
     else if (view === 'connect') await connect(main, me, folder && decodeURIComponent(folder).slice(0, 60));
     else if (view === 'keys' || view === 'computers') await people(main, me, folders);
     else if (view === 'activity') await activity(main, me, folders, params);
     else if (view === 'settings') await settings(main, me);
     else if (usable.length) location.replace(`#/files/${usable[0].folder_id}`);
+    else if (shares.length) location.replace('#/shared');
     else main.append(h('div.empty', icon('folder'), h('h1', 'No folder yet'), h('p', sees('folders.create') ? 'Add one to begin.' : 'Ask the person who runs this server to give your key access to a folder.'),
       sees('folders.create') && button('Add a folder', () => addFolder(me, start), 'main')));
   } catch (e) {

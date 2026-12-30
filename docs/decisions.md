@@ -181,6 +181,15 @@ From the owner, 2026-12-29: updating takes one click or none, and never a websit
 
 **The server is left alone.** It runs as a Docker image, and a container cannot replace itself without control over Docker, which would give it the whole machine. What people use to run containers can update them. *Simple, secure.*
 
+### D34. Sharing single files and directories
+**Adds**, from the owner, 2026-12-30: share a file or directory with another user, as full control, edit or read only, with or without downloading ([keys.md §2](keys.md#sharing-one-file-or-directory)).
+
+**A share looks like a folder.** Every file operation and the page work with it as they are, and the limits are enforced in one place, where entries are looked up. Checking each path against a list of permissions in every operation would be easier to get wrong.
+
+**Not on computers yet.** Syncing a part of a folder needs a change feed that turns moves across its edge into creations and deletions. The IDs leave room for it.
+
+**People see each other's names.** To choose whom to share with, everybody with a key can list the names of the others. A server is for people who know each other. *Simple.*
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.

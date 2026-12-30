@@ -99,8 +99,8 @@ impl Filter {
         })
     }
 
-    /// Whether an event passes, and with what its address may be shown.
-    fn pass(&self, r: &Row) -> rusqlite::Result<Option<bool>> {
+    /// Whether an event passes, and what of it may be shown.
+    fn pass(&self, r: &Row) -> rusqlite::Result<Option<Shown>> {
         let get = |i: usize| -> rusqlite::Result<Option<&str>> { Ok(r.get_ref(i)?.as_str_or_null()?) };
         let kind = get(2)?.unwrap_or("");
         let data = get(17)?.unwrap_or("{}");
@@ -137,7 +137,9 @@ impl Filter {
                 return Ok(None);
             }
         }
-        let Some((me, devices, folders)) = &self.own else { return Ok(Some(true)) };
+        let Some((me, devices, folders)) = &self.own else {
+            return Ok(Some(Shown { ip: true, place: true }));
+        };
         let acted = get(5)? == Some(me);
         let shared = ["file.", "folder.", "access."].iter().any(|g| kind.starts_with(g))
             && get(9)?.is_some_and(|f| folders.contains(f));
@@ -146,7 +148,8 @@ impl Filter {
             || get(7)?.is_some_and(|d| devices.contains(d))
             || target("target_key_id", me)
             || (data.contains("target_device_id") && devices.iter().any(|d| target("target_device_id", d)));
-        Ok(mine.then_some(acted))
+        let place = get(9)?.is_none_or(|f| folders.contains(f));
+        Ok(mine.then_some(Shown { ip: acted, place }))
     }
 
     /// Up to `limit` events before `before`, newest first, and where to go on. Stops early at `until`.
@@ -183,8 +186,8 @@ impl Filter {
             if self.since.is_some_and(|t| r.get::<_, i64>(1).is_ok_and(|at| at < t - 3_600_000)) {
                 return Ok((out, None));
             }
-            if let Some(ip) = self.pass(r)? {
-                out.push(record(r, ip)?);
+            if let Some(shown) = self.pass(r)? {
+                out.push(record(r, &shown)?);
             }
             if out.len() == limit || end.is_some_and(|e| Instant::now() > e) {
                 return Ok((out, Some(id)));
@@ -194,16 +197,34 @@ impl Filter {
     }
 }
 
-fn record(r: &Row, ip: bool) -> rusqlite::Result<Value> {
+struct Shown {
+    ip: bool,
+    /// Whether to say where it was. What is shared one by one does not give away what it is in.
+    place: bool,
+}
+
+fn record(r: &Row, shown: &Shown) -> rusqlite::Result<Value> {
     let mut v = json!({});
     for (i, f) in FIELDS.iter().enumerate() {
         v[*f] = match *f {
             "id" | "seq" => json!(r.get::<_, Option<i64>>(i)?),
             "at" => at(Some(r.get(i)?)),
             "data" => serde_json::from_str(r.get_ref(i)?.as_str()?).unwrap_or_default(),
-            "ip" if !ip => Value::Null,
+            "ip" if !shown.ip => Value::Null,
             _ => json!(r.get::<_, Option<String>>(i)?),
         };
+    }
+    if !shown.place && v["path"].is_string() {
+        let mut said = v["message"].as_str().unwrap_or("").to_string();
+        for p in [v["data"]["from"].as_str(), v["path"].as_str()].into_iter().flatten() {
+            // Copies are beside the original, so the directory goes everywhere and not just this one path.
+            let (dir, _) = p.rsplit_once('/').unwrap_or_default();
+            said = said.replace(&format!("{dir}/"), "…/");
+        }
+        let name = v["path"].as_str().and_then(|p| p.rsplit('/').next()).unwrap_or("").to_string();
+        v["message"] = said.into();
+        v["path"] = format!("…/{name}").into();
+        v["data"] = json!({});
     }
     Ok(v)
 }

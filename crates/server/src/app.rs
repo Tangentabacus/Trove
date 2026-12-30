@@ -47,6 +47,8 @@ pub struct Link {
     pub device_id: String,
     pub actor: Actor,
     pub folder: String,
+    /// The share it was made through, whose limits still hold when it is opened.
+    pub share: Option<String>,
     pub entry: String,
     pub version: Option<String>,
     pub inline: bool,

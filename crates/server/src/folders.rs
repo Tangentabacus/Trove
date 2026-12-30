@@ -344,15 +344,18 @@ pub fn list_directories(call: &Call, c: &Connection) -> Result<Value> {
 
 pub fn list_access(call: &Call, c: &Connection) -> Result<Value> {
     let mut q = c.prepare(
-        "SELECT key_id, label, role FROM access JOIN key USING (key_id) WHERE folder_id=?1 AND revoked_at IS NULL ORDER BY label",
+        "SELECT key_id, label, role, 1 FROM access JOIN key USING (key_id) WHERE folder_id=?1 AND revoked_at IS NULL
+         UNION ALL SELECT key_id, label, role, download FROM share JOIN key USING (key_id)
+         WHERE folder_id=?1 AND entry_id='' AND revoked_at IS NULL ORDER BY label",
     )?;
     let rows = q.query_map([call.need("folder_id")], |r| {
-        Ok(json!({"key_id": r.get::<_, String>(0)?, "label": r.get::<_, String>(1)?, "role": r.get::<_, String>(2)?}))
+        Ok(json!({"key_id": r.get::<_, String>(0)?, "label": r.get::<_, String>(1)?, "role": r.get::<_, String>(2)?,
+            "download": r.get::<_, bool>(3)?}))
     })?;
     Ok(json!({"items": rows.collect::<rusqlite::Result<Vec<_>>>()?, "next": null}))
 }
 
-fn key_label(c: &Connection, key: &str) -> Result<String> {
+pub fn key_label(c: &Connection, key: &str) -> Result<String> {
     c.query_row(
         "SELECT label FROM key WHERE key_id=?1 AND revoked_at IS NULL AND key_id<>?2",
         [key, SERVER_KEY],
@@ -369,6 +372,7 @@ pub fn grant(tx: &mut Tx, f: &Folder, key: &str, role: &str) -> Result<()> {
         .c
         .query_row("SELECT role FROM access WHERE folder_id=?1 AND key_id=?2", [&f.id, key], |r| r.get(0))
         .optional()?;
+    crate::shares::drop_share(tx, &f.id, "", key)?;
     if before.as_deref() == Some(role) {
         return Ok(());
     }
@@ -386,8 +390,32 @@ pub fn grant(tx: &mut Tx, f: &Folder, key: &str, role: &str) -> Result<()> {
 pub fn set_access(call: &Call, tx: &mut Tx) -> Result<Value> {
     let f = find(call, tx.c)?;
     let (key, role) = (call.need("key_id"), call.need("role"));
-    grant(tx, &f, key, role)?;
-    Ok(json!({"folder_id": f.id, "key_id": key, "role": role}))
+    let download = !call.has("download") || call.flag("download");
+    if download {
+        grant(tx, &f, key, role)?;
+    } else {
+        // Without a row in `access` nothing can sync it, whatever the version of the app.
+        let label = key_label(tx.c, key)?;
+        let had: Option<String> =
+            tx.c.query_row(
+                "DELETE FROM access WHERE folder_id=?1 AND key_id=?2 RETURNING role",
+                [&f.id, key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let was = crate::shares::drop_share(tx, &f.id, "", key)?;
+        crate::shares::put(tx, &f.id, "", key, role, false, &call.who().key_id)?;
+        if was.as_ref().is_none_or(|w| w.0 != role) {
+            let msg = format!(
+                "{} made {label} {role} of the folder {}, without downloading",
+                tx.who.label(),
+                f.name
+            );
+            let data = json!({"target_key_id": key, "before": had.or(was.map(|w| w.0)), "after": role, "download": false});
+            tx.event(Event::new("access.set", msg).folder(&f.id, &f.name).data(data))?;
+        }
+    }
+    Ok(json!({"folder_id": f.id, "key_id": key, "role": role, "download": download}))
 }
 
 pub fn remove_access(call: &Call, tx: &mut Tx) -> Result<Value> {
@@ -398,7 +426,8 @@ pub fn remove_access(call: &Call, tx: &mut Tx) -> Result<Value> {
         .c
         .query_row("SELECT role FROM access WHERE folder_id=?1 AND key_id=?2", [&f.id, key], |r| r.get(0))
         .optional()?;
-    if let Some(before) = before {
+    let shared = crate::shares::drop_share(tx, &f.id, "", key)?;
+    if let Some(before) = before.or(shared.map(|s| s.0)) {
         tx.c.execute("DELETE FROM access WHERE folder_id=?1 AND key_id=?2", [&f.id, key])?;
         let msg = format!("{} took away {label}'s access to the folder {}", tx.who.label(), f.name);
         let data = json!({"target_key_id": key, "before": before});
