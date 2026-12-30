@@ -506,6 +506,20 @@ Expect 'Nor takes the folder away' (As ben "Rename-Item $team Other; Test-Path $
 As ben "attrib +U -P $team\free.txt; attrib +P -U $team\minutes.txt" | Out-Null
 Until 'Ben frees a file for everyone' 60 { Online "$team\free.txt" }
 Expect 'and Explorer has its status icon for Ben' (As ben "`$d = (New-Object -ComObject Shell.Application).Namespace('$team'); `$d.ParseName('free.txt').ExtendedProperty('System.FilePlaceholderStatus'); 'end'") '(?s)8.*end'
+# A choice that Trove refuses leaves everything as it was, above all a folder that is in use already.
+$before = (Get-Acl $team).Sddl
+$other = (Api POST folders @{ name = 'Other' }).folder_id
+$said = try { Everyone @{ do = 'share'; folder_id = $other; path = $team }; 'it was taken' } catch { "$_" }
+Expect 'A place that is in use is refused' $said 'is there already'
+# This one is refused only after the directory was prepared, because the key has no access to it.
+New-Item -ItemType Directory C:\as\Refused | Out-Null
+$refused = (Get-Acl C:\as\Refused).Sddl
+$said = try { Everyone @{ do = 'share'; folder_id = $other; path = 'C:\as\Refused' }; 'it was taken' } catch { "$_" }
+Expect 'So is a folder that the server does not offer' $said 'does not offer'
+$now = (Get-Acl C:\as\Refused).Sddl
+if ($now -ne $refused) { throw "A refused folder has other permissions: $refused is now $now" }
+if ((Get-Acl $team).Sddl -ne $before) { throw 'The folder in use has other permissions' }
+Expect 'and the permissions are as before' (As ben "Set-Content $team\still.txt still -NoNewline; Get-Content $team\still.txt") 'still'
 # Somebody's link must not make the administrator change permissions where it leads.
 New-Item -ItemType Directory C:\as\Target\Inside | Out-Null
 New-Item -ItemType Junction C:\as\Way -Target C:\as\Target | Out-Null
