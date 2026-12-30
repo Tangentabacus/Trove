@@ -165,12 +165,13 @@ fn settings_are_kept_and_damage_means_asking() {
 #[ignore = "needs the internet"]
 fn a_real_release_can_be_fetched() {
     let w = World::new("real");
-    let github = Source::at("https://github.com/Tangentabacus/Trove/releases", "").unwrap();
+    // An old release of GitHub's own program, because it stays as it is.
+    let github = Source::at("https://github.com/cli/cli/releases", "").unwrap();
     let u = Update {
-        version: "0.1.0".into(),
-        file: "trove-server-0.1.0-linux-i686".into(),
-        size: 50_000_000,
-        sha256: "ee07a9ce075547572952faffc6e742157f6553be598d298e05b8ad53e9be7c14".into(),
+        version: "2.0.0".into(),
+        file: "gh_2.0.0_checksums.txt".into(),
+        size: 1_376,
+        sha256: "bf5afb62abb8ff0158bf1bc1c96e0f91e6b6fed5ae0d961b9a6967d391561471".into(),
     };
     github.fetch(&u, &w.home).unwrap();
 }
