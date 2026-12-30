@@ -219,7 +219,7 @@ This does not work if Nextcloud's server-side encryption was turned on, or if it
 
 ## 10. What is there so far
 
-Version 0.3.0 has the personal engine for Windows, with its window, tray icon and installer, and on-demand files (§7).
+Version 0.4.0 has the personal engine for Windows, with its window, tray icon and installer, and on-demand files (§7).
 
 | Part | How |
 |---|---|
