@@ -10,7 +10,7 @@ use crate::{
     lock,
     net::{Fail, Net},
     store::Sql,
-    transfer::{Moving, Progress, Wire, part},
+    transfer::{Moving, Old, Progress, Wire, part},
     watch::{News, Watcher},
 };
 use bytes::Bytes;
@@ -928,16 +928,19 @@ impl Worker {
                 let Some(r) = o.client.saved.remote(&id)? else { continue };
                 let dir = o.client.saved.base_path(r.parent.as_deref())?;
                 let path = join(dir.as_deref().unwrap_or(""), &r.name);
-                let here = dir.is_some()
-                    && o.client.saved.base(&id)?.is_none()
-                    && matches!(o.wire.disk.stat(&path), Ok(Some(_)));
+                let base = o.client.saved.base(&id)?;
+                let here = dir.is_some() && base.is_none() && matches!(o.wire.disk.stat(&path), Ok(Some(_)));
                 if here {
                     a.look.dirs.insert(r.parent);
                     let i = Issue::new("file_busy", &path, "Waiting until the file that is here was read");
                     o.later.insert(id, (0, now + 30_000, i));
                 } else if let Some(c) = o.client.saved.content(&h)? {
+                    let old = match base.and_then(|b| b.content) {
+                        Some(b) => o.client.saved.content(&b)?.zip(o.client.saved.base_path(Some(&id))?),
+                        None => None,
+                    };
                     o.waiting.insert(id, h);
-                    ask.push((c, path));
+                    ask.push((c, path, old.map(|(content, path)| Old { path, content })));
                 }
             }
             Ok((a, ask, trouble))
@@ -947,15 +950,20 @@ impl Worker {
             self.log(format_args!("downloading files, because they cannot be online only: {e}"));
         }
         let o = self.open.as_mut().expect("it is open");
-        for (c, path) in ask {
+        for (c, path, old) in ask {
             if o.wire.has(&c.hash) {
                 o.waiting.retain(|_, h| *h != c.hash);
             } else {
-                o.wire.ask(c, &path);
+                o.wire.ask(c, &path, old);
             }
         }
         let still: HashSet<Hash> = o.waiting.values().copied().collect();
-        o.wire.keep_downloads(&still);
+        for h in o.wire.keep_downloads(&still) {
+            // A newer version took its place. Of a file that changes often, the leftovers would fill the disk.
+            if !o.client.saved.on_server(&h)? {
+                let _ = o.wire.disk.remove(&join(STAGING, &format!("{h}.tmp")));
+            }
+        }
         let failed: HashSet<&EntryId> = a.failed.iter().map(|f| &f.0).collect();
         o.later.retain(|id, l| l.1 > now || failed.contains(id));
         for (id, i) in a.failed {
