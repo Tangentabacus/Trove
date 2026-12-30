@@ -7,7 +7,7 @@ use crate::{
     state::{Base, Parent, Remote, State},
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     io,
 };
 use trove_core::{hash::Hash, id::EntryId, name, proto::Kind};
@@ -223,6 +223,25 @@ pub fn select<F: Fs, S: State>(
                     Some((pr, ..)) => pr.parent.clone(),
                     None => st.base(&p)?.and_then(|b| b.parent),
                 };
+            }
+        }
+        if bad.is_empty() {
+            // What was heard from the server so far can have one name twice, when the news that one of them was
+            // renamed is still to come. A disk that tells upper from lower case would take both.
+            let mut slots: HashMap<(&Parent, String), (bool, &EntryId)> = HashMap::new();
+            for (id, (r, from, _)) in cand.iter().filter(|(_, (r, ..))| !r.deleted) {
+                let key = name::key(&r.name);
+                let new =
+                    from.as_ref().is_none_or(|f| f.base.parent != r.parent || name::key(&f.base.name) != key);
+                match slots.entry((&r.parent, key)) {
+                    Entry::Vacant(e) => drop(e.insert((new, id))),
+                    // One that has the name already keeps it.
+                    Entry::Occupied(mut e) => {
+                        let (first, second) = ((new, id).min(*e.get()), (new, id).max(*e.get()));
+                        e.insert(first);
+                        bad.push(second.1.clone());
+                    }
+                }
             }
         }
         if bad.is_empty() {

@@ -274,6 +274,21 @@ impl<F: Fs, S: Store> Client<F, S> {
             self.saved.del_base(&id)?;
             self.saved.add_pending(&id)?;
         }
+        // What was on its way out may be gone already, with `base` still listing it. If the server gets it back
+        // or the user wants its directory again before the next scan, it would look like a deletion made here.
+        let mut left = Vec::new();
+        for id in self.saved.pending()? {
+            let out = self.saved.remote(&id)?.is_some_and(|r| r.deleted) || self.saved.hidden(&id)?;
+            if out
+                && let Some(path) = self.saved.base_path(Some(&id))?
+                && matches!(self.fs.stat(&path), Ok(None))
+            {
+                left.push(id);
+            }
+        }
+        for id in left {
+            self.forget(&id)?;
+        }
         Ok(())
     }
 

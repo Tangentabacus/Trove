@@ -6,7 +6,8 @@ use trove_core::{
     proto::{Kind, Op},
 };
 use trove_engine::{
-    client::Saved,
+    apply::{Get, select},
+    client::{Client, Saved},
     fs::{Fs, Stat},
     memfs::MemFs,
     plan::plan,
@@ -54,6 +55,55 @@ fn a_temporary_name_is_only_given_when_the_real_one_follows() {
     assert_eq!(file_in_place_of_its_directory(Some("other")), vec![]);
 }
 
+fn remote(b: &Base) -> Remote {
+    Remote {
+        id: b.id.clone(),
+        parent: b.parent.clone(),
+        name: b.name.clone(),
+        kind: b.kind,
+        content: b.content,
+        mtime: 0,
+        deleted: false,
+    }
+}
+
+/// The computer stopped after a file left the disk, and before that was written down. Then the user wants the
+/// directory back, or the server has the file again.
+#[test]
+fn what_was_on_its_way_out_does_not_become_a_deletion() {
+    for left_out in [true, false] {
+        let mut c = Client::new(MemFs::new(true), Saved::default());
+        let (dir, file) = (base("dir", None, "d", None), base("file", Some("dir"), "f", Some(hash("1"))));
+        for b in [&dir, &file] {
+            c.saved.put_base(b.clone()).unwrap();
+            c.saved.st.remote.insert(b.id.clone(), Remote { deleted: !left_out, ..remote(b) });
+            c.saved.pending.insert(b.id.clone());
+        }
+        if left_out {
+            c.skip(["dir".to_string()]).unwrap();
+        }
+        c.restart().unwrap();
+        c.skip([]).unwrap();
+        c.saved.st.remote.values_mut().for_each(|r| r.deleted = false);
+        let opt = Options { settle_ms: 0, ..Options::new(10_000) };
+        c.prepare(&Marks::everything(), &opt, 1000, |_, _| false, |_, _, _| true).unwrap();
+        assert_eq!(c.outgoing().unwrap().map(|b| b.ops), None, "left out: {left_out}");
+    }
+}
+
+/// Heard so far: two items with one name. That one of them has another name by now is still to come.
+#[test]
+fn two_items_never_share_a_name() {
+    let fs = MemFs::new(true);
+    let mut st = Saved::default();
+    for (id, name) in [("1", "b"), ("2", "B")] {
+        st.st.remote.insert(id.into(), remote(&base(id, None, name, None)));
+    }
+    let ids = || ["1".to_string(), "2".to_string()];
+    let sel = select(&fs, &st, ids(), |_, _, _| Ok(Get::Missing)).unwrap();
+    assert_eq!(sel.actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["1"]);
+}
+
 /// A file that is online only, of a content that nobody has any more, under a deleted entry of another content.
 #[test]
 fn an_empty_shell_of_a_deleted_entry_is_stale() {
@@ -64,16 +114,8 @@ fn an_empty_shell_of_a_deleted_entry_is_stale() {
         fs.make_online("B", 5, 1000, &hash("shell")).unwrap();
         let mut st = Saved::default();
         st.put_base(base("b", None, "B", Some(hash("old")))).unwrap();
-        let remote = Remote {
-            id: "b".into(),
-            parent: None,
-            name: "B".into(),
-            kind: Kind::File,
-            content: Some(hash(content)),
-            mtime: 0,
-            deleted,
-        };
-        st.st.remote.insert("b".into(), remote);
+        let b = base("b", None, "B", Some(hash(content)));
+        st.st.remote.insert("b".into(), Remote { deleted, ..remote(&b) });
         let d =
             scan(&fs, &st, &Marks::everything(), &Options { settle_ms: 0, ..Options::new(10_000) }).unwrap();
         // While the entry stands, removing the shell would delete it for everyone.

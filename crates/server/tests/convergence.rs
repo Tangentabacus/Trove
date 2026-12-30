@@ -347,7 +347,7 @@ impl Sim {
     }
 
     fn device(&mut self, i: usize, step: usize, lossy: bool, crash: bool) -> Result<(), Failure> {
-        let saved = self.clients[i].saved.clone();
+        let mut saved = self.clients[i].saved.clone();
         if crash {
             let n = self.r.below(12) as u32;
             self.say(&format!("d{i} step {step}, crash after {n}"));
@@ -439,6 +439,8 @@ impl Sim {
             }
             if step == 3 || step == 9 {
                 c.pull(&mut net, 1000)?;
+                // The app writes this down before it touches the disk.
+                saved = c.saved.clone();
                 let db = net.db;
                 let (rng, w) = (&mut *net.rng, &*net.w);
                 let applied = c.apply(
