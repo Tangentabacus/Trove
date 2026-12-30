@@ -17,7 +17,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::Sender,
     },
 };
@@ -60,6 +60,17 @@ struct Item {
     flow: Flow,
     tries: u32,
     moved: u64,
+    /// Whether a thread has it in hand.
+    started: bool,
+}
+
+/// A file that is on its way right now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Moving {
+    pub path: String,
+    pub up: bool,
+    pub size: u64,
+    pub moved: u64,
 }
 
 /// The transfers of one folder.
@@ -89,6 +100,8 @@ struct Queue {
 pub struct Pool {
     queue: Mutex<Queue>,
     news: Condvar,
+    /// All bytes that went over the line, to tell how fast it goes.
+    pub carried: AtomicU64,
 }
 
 impl Pool {
@@ -237,8 +250,14 @@ impl Wire {
                 i.path = path.into();
                 return matches!(i.flow, Flow::Done);
             }
-            let item =
-                Item { path: path.into(), content: Arc::new(c), flow: Flow::Waiting, tries: 0, moved: 0 };
+            let item = Item {
+                path: path.into(),
+                content: Arc::new(c),
+                flow: Flow::Waiting,
+                tries: 0,
+                moved: 0,
+                started: false,
+            };
             all.insert((way, hash), item);
         }
         self.pool.add((self.clone(), way, hash), size);
@@ -274,7 +293,7 @@ impl Wire {
         for ((way, h), i) in lock(&self.items).iter_mut() {
             if let Flow::Failed(tries, at, _) = i.flow {
                 if at <= now || everything {
-                    (i.flow, i.tries) = (Flow::Waiting, tries);
+                    (i.flow, i.tries, i.started) = (Flow::Waiting, tries, false);
                     due.push(((self.clone(), *way, *h), i.content.size));
                 } else {
                     next = Some(next.map_or(at, |n| n.min(at)));
@@ -299,6 +318,23 @@ impl Wire {
         }
         p
     }
+    /// The files that are moving now, the largest first.
+    pub fn moving(&self, most: usize) -> Vec<Moving> {
+        let all = lock(&self.items);
+        let mut v: Vec<Moving> = all
+            .iter()
+            .filter(|(_, i)| i.started && matches!(i.flow, Flow::Waiting))
+            .map(|((way, _), i)| Moving {
+                path: i.path.clone(),
+                up: *way == Way::Up,
+                size: i.content.size,
+                moved: i.moved.min(i.content.size),
+            })
+            .collect();
+        v.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
+        v.truncate(most);
+        v
+    }
     pub fn issues(&self) -> Vec<Issue> {
         let all = lock(&self.items);
         all.values()
@@ -308,14 +344,17 @@ impl Wire {
 
     /// What is still wanted of these.
     fn take(&self, way: Way, hashes: &[Hash]) -> Vec<(Hash, String, Arc<Content>)> {
-        let all = lock(&self.items);
+        let mut all = lock(&self.items);
         let mut seen = HashSet::new();
         hashes
             .iter()
             .filter(|h| seen.insert(**h))
             .filter_map(|h| {
-                let i = all.get(&(way, *h))?;
-                matches!(i.flow, Flow::Waiting).then(|| (*h, i.path.clone(), i.content.clone()))
+                let i = all.get_mut(&(way, *h))?;
+                matches!(i.flow, Flow::Waiting).then(|| {
+                    i.started = true;
+                    (*h, i.path.clone(), i.content.clone())
+                })
             })
             .collect()
     }
@@ -326,6 +365,9 @@ impl Wire {
         if let Some(i) = lock(&self.items).get_mut(&(way, *h)) {
             i.moved = bytes;
         }
+    }
+    fn carried(&self, bytes: u64) {
+        self.pool.carried.fetch_add(bytes, Ordering::Relaxed);
     }
     fn done(&self, way: Way, h: &Hash) {
         let path = {
@@ -364,7 +406,7 @@ impl Wire {
         for h in hashes {
             let issue = match f.code() {
                 _ if f.is_connection() => None,
-                "disk_full" => Some(Issue::new("disk_full", "", "The server's disk is full")),
+                "disk_full" => Some(Issue::new("disk_full", "", SERVER_FULL)),
                 "folder_missing" => {
                     Some(Issue::new("server_refused", "", "The folder's disk is not there on the server"))
                 }
@@ -433,8 +475,12 @@ impl Wire {
         if sent.is_empty() {
             return;
         }
+        let bytes = body.len() as u64;
         match self.net.send("POST", &self.at("/blocks"), &[], body.into()) {
-            Ok(_) => sent.iter().for_each(|h| self.done(Way::Up, h)),
+            Ok(_) => {
+                self.carried(bytes);
+                sent.iter().for_each(|h| self.done(Way::Up, h));
+            }
             Err(f) => self.refused(Way::Up, sent, &f),
         }
     }
@@ -476,6 +522,7 @@ impl Wire {
                 return self.refused(Way::Up, [*h], &f);
             }
             left -= bytes;
+            self.carried(bytes);
             self.moved(Way::Up, h, c.size - left);
         }
         self.done(Way::Up, h);
@@ -516,6 +563,7 @@ impl Wire {
         let headers = [("content-type", "application/json")];
         let mut buf: Vec<u8> = Vec::new();
         let read = self.net.read("POST", &self.at("/contents/fetch"), &headers, body, |b| {
+            self.carried(b.len() as u64);
             buf.extend_from_slice(&b);
             let mut at = 0;
             while let Some(head) = buf.get(at..at + frame::HEADER) {
@@ -607,6 +655,7 @@ impl Wire {
             let mut buf: Vec<u8> = Vec::with_capacity(BLOCK_SIZE + (1 << 20));
             let mut halt = false;
             let read = self.net.read("GET", &path, &[("range", &range)], Bytes::new(), |b| -> Result<()> {
+                self.carried(b.len() as u64);
                 buf.extend_from_slice(&b);
                 while have < c.blocks.len() && buf.len() >= block_len(c.size, have as u64) {
                     if self.stop.load(Ordering::Relaxed) || self.pool.held() || !self.wanted(Way::Down, h) {
@@ -641,4 +690,6 @@ impl Wire {
     }
 }
 
+/// `disk_full` is about this computer, unless it says this.
+pub const SERVER_FULL: &str = "The server's disk is full";
 const MISSING: &str = "The server does not have this content at the moment";

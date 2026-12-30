@@ -9,7 +9,7 @@ use crate::{
     lock,
     net::{Fail, Net},
     store::Sql,
-    transfer::{Progress, Wire, part},
+    transfer::{Moving, Progress, Wire, part},
     watch::{News, Watcher},
 };
 use bytes::Bytes;
@@ -28,16 +28,16 @@ use std::{
 use trove_core::{
     hash::Hash,
     id::EntryId,
-    proto::{Batch, BatchResponse, ChangePage, Op},
+    proto::{Batch, BatchResponse, ChangePage, Kind, Op},
     time::{self, now_ms},
 };
 use trove_engine::{
     Issue,
-    client::{Api, Client, KEPT, Store},
+    client::{Api, Client, KEPT, Store, untouched},
     fs::{Fs, STAGING, join, split},
     realfs::{self, RealFs},
     scan::{Marks, Options},
-    state::State,
+    state::{Base, State},
     touched::{Touched, nearest},
 };
 
@@ -62,6 +62,37 @@ pub enum Msg {
     Nudge,
     /// Somebody wants everything tried again now.
     Now,
+    /// Somebody chose how to settle a problem, and waits to hear whether it worked.
+    Fix(Fix, Sender<std::result::Result<(), String>>),
+}
+
+pub enum Fix {
+    /// Gives the item at a path another name, on the server if it cannot be stored here.
+    Rename { path: String, name: String },
+    /// Ends a conflict, by the ID of its copy. Without one, all of them.
+    Settle { copy: Option<EntryId>, keep: Keep },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Keep {
+    /// The one that has the file's own name.
+    Current,
+    Copy,
+    /// Both, and the copy gets an ordinary name.
+    Both,
+}
+
+/// Two versions of one file that were both kept (docs/protocol.md §6.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pair {
+    pub copy_id: EntryId,
+    pub path: String,
+    pub copy_path: String,
+    /// When each was changed, in ms, and its size.
+    pub current: (i64, u64),
+    pub copy: (i64, u64),
+    /// Only files can be chosen between.
+    pub files: bool,
 }
 
 /// What to show of a folder.
@@ -70,10 +101,16 @@ pub struct View {
     /// `starting`, `ok`, `syncing`, `paused`, `offline` or `stopped`.
     pub state: &'static str,
     pub reason: String,
+    /// Why it stopped: `missing`, `no_access` or `error`.
+    pub cause: &'static str,
     pub issues: Vec<Issue>,
+    pub conflicts: Arc<Vec<Pair>>,
     pub progress: Progress,
+    pub moving: Vec<Moving>,
     /// Large files that are being read before they can be compared or sent.
     pub reading: u64,
+    /// Which one of them it is at.
+    pub reading_now: String,
     /// Everything was in step then, in ms.
     pub synced_at: Option<i64>,
     pub files: u64,
@@ -101,7 +138,7 @@ impl Handle {
             view: view.clone(),
             stop: stop.clone(),
             open: None,
-            trouble: String::new(),
+            trouble: ("", String::new()),
             open_at: Instant::now(),
             reported: Value::Null,
             report_at: Instant::now(),
@@ -156,8 +193,8 @@ struct Worker {
     view: Arc<Mutex<View>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     open: Option<Open>,
-    /// Why the folder is not open.
-    trouble: String,
+    /// Why the folder is not open, as in [`View::cause`] and in words.
+    trouble: (&'static str, String),
     open_at: Instant,
     reported: Value,
     report_at: Instant,
@@ -201,6 +238,9 @@ struct Open {
     most: usize,
     synced_at: Option<i64>,
     count: (u64, u64),
+    conflicts: Arc<Vec<Pair>>,
+    /// Whether there may be other conflicts than those.
+    recount: bool,
     tidy_at: Instant,
 }
 
@@ -264,7 +304,7 @@ impl Worker {
                 // Start this folder over from what is on disk. The others are not affected.
                 self.log(format_args!("starting over: {e}"));
                 self.close();
-                self.trouble = format!("Something went wrong, and Trove tries again in a moment: {e}");
+                self.trouble = ("error", e);
                 self.open_at = Instant::now() + Duration::from_secs(30);
             }
             self.show();
@@ -314,8 +354,10 @@ impl Worker {
 
     fn hear(&mut self, m: Msg) {
         let Some(o) = &mut self.open else {
-            if matches!(m, Msg::Now) {
-                self.open_at = Instant::now();
+            match m {
+                Msg::Now => self.open_at = Instant::now(),
+                Msg::Fix(_, reply) => drop(reply.send(Err("The folder is not there at the moment".into()))),
+                _ => {}
             }
             return;
         };
@@ -350,6 +392,13 @@ impl Worker {
                 self.open.as_mut().expect("it was open just now").sent.push(p);
             }
             Msg::Nudge => {}
+            Msg::Fix(f, reply) => {
+                let done = self.fix(f);
+                if let Err(e) = &done {
+                    self.log(format_args!("a problem could not be settled: {e}"));
+                }
+                let _ = reply.send(done);
+            }
             Msg::Now => {
                 o.later.values_mut().for_each(|l| l.1 = 0);
                 o.refused.clear();
@@ -375,7 +424,8 @@ impl Worker {
                 self.log("its directory is gone");
             }
             self.close();
-            self.trouble = format!("{} is not there. If it is on another disk, connect it", dir.display());
+            self.trouble =
+                ("missing", format!("{} is not there. If it is on another disk, connect it", dir.display()));
             self.open_at = now + Duration::from_secs(10);
             return Ok(false);
         }
@@ -385,7 +435,7 @@ impl Worker {
         }
         self.close();
         self.open = Some(self.start(&dir, place)?);
-        self.trouble.clear();
+        self.trouble = ("", String::new());
         Ok(true)
     }
 
@@ -448,6 +498,8 @@ impl Worker {
             most: MOST,
             synced_at: None,
             count,
+            conflicts: Arc::default(),
+            recount: true,
             tidy_at: now + 10 * MINUTE,
         })
     }
@@ -595,7 +647,7 @@ impl Worker {
                 }
             }
             // The answer is in the server's news, and nothing is applied before that.
-            (o.pull, o.apply) = (true, true);
+            (o.pull, o.apply, o.recount) = (true, true, true);
             return Ok(());
         }
         let Some(f) = fail else { return Ok(()) };
@@ -807,6 +859,7 @@ impl Worker {
         let calm = o.wire.progress() == Progress::default();
         o.apply_at = Instant::now() + if calm { took / 2 } else { (took * 4).max(Duration::from_secs(1)) };
         if a.done > 0 {
+            o.recount = true;
             o.count = o.client.saved.count()?;
         }
         Ok(())
@@ -814,7 +867,12 @@ impl Worker {
 
     /// Notes when there is nothing left to do.
     fn settle(&mut self) -> Result<()> {
+        let viewer = self.role().is_some_and(|r| r == "viewer");
         let o = self.open.as_mut().expect("it is open");
+        if std::mem::take(&mut o.recount) {
+            // Somebody who may only read cannot settle them.
+            o.conflicts = Arc::new(if viewer { vec![] } else { o.pairs()? });
+        }
         if o.quiet()? {
             if o.synced_at.is_none() {
                 o.count = o.client.saved.count()?;
@@ -830,6 +888,11 @@ impl Worker {
         let role = self.role();
         if let Some(o) = &self.open {
             v.issues = o.issues();
+            v.conflicts = o.conflicts.clone();
+            v.moving = o.wire.moving(5);
+            if let Some(path) = o.wire.disk.reading() {
+                v.reading_now = path;
+            }
             v.progress = o.wire.progress();
             v.reading = o.wire.disk.queued() as u64;
             (v.files, v.bytes) = o.count;
@@ -837,11 +900,13 @@ impl Worker {
         }
         (v.state, v.reason) = if self.shared.paused() {
             ("paused", String::new())
-        } else if self.open.is_none() && !self.trouble.is_empty() {
-            ("stopped", self.trouble.clone())
+        } else if self.open.is_none() && !self.trouble.0.is_empty() {
+            v.cause = self.trouble.0;
+            ("stopped", self.trouble.1.clone())
         } else if !self.shared.online.load(Ordering::Relaxed) {
             ("offline", String::new())
         } else if role.is_none() {
+            v.cause = "no_access";
             ("stopped", "Your key has no access to this folder any more. The files stay here".into())
         } else {
             match self.open.as_ref().map(|o| o.quiet()) {
@@ -851,6 +916,45 @@ impl Worker {
             }
         };
         *lock(&self.view) = v;
+    }
+
+    fn fix(&mut self, f: Fix) -> std::result::Result<(), String> {
+        let o = self.open.as_mut().expect("the folder is open");
+        match f {
+            Fix::Settle { copy, keep } => {
+                let all = o.pairs().map_err(|e| e.to_string())?;
+                let some: Vec<Pair> =
+                    all.into_iter().filter(|p| copy.as_ref().is_none_or(|c| *c == p.copy_id)).collect();
+                if some.is_empty() {
+                    return Err("This was settled already".into());
+                }
+                for p in &some {
+                    o.settle_pair(p, keep)?;
+                }
+                o.conflicts = Arc::new(o.pairs().map_err(|e| e.to_string())?);
+            }
+            Fix::Rename { path, name } => {
+                let name = name.trim().to_string();
+                if !trove_core::name::valid(&name) || !trove_core::name::windows_ok(&name) {
+                    return Err("This name cannot be used on every kind of computer. Leave out < > : \" / \\ | ? * and a dot at the end".into());
+                }
+                let away = o.later.iter().find(|(_, l)| l.2.issue == "name_unsupported" && l.2.path == path);
+                if let Some((id, _)) = away {
+                    let id = id.clone();
+                    let at = format!("/api/v1/folders/{}/entries/{id}", self.folder.folder_id);
+                    self.net.call("PATCH", &at, &json!({ "name": name })).map_err(|f| f.to_string())?;
+                    o.later.remove(&id);
+                    o.pull = true;
+                } else {
+                    let to = join(split(&path).0, &name);
+                    o.client.fs.rename(&path, &to).map_err(|e| words(&e, &name))?;
+                    o.found.remove(&path);
+                    o.touched.add(to);
+                    o.touched.add(path);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Tells the server how it goes, so that it can be seen there too.
@@ -869,8 +973,12 @@ impl Worker {
         let issues: Vec<Value> = v
             .issues
             .iter()
-            .take(200)
             .map(|i| json!({"issue": i.issue, "path": format!("/{}", i.path), "detail": i.detail}))
+            .chain(v.conflicts.iter().map(|p| {
+                let name = split(&p.path).1;
+                json!({"issue": "conflict", "path": format!("/{}", p.copy_path), "detail": format!("There are two versions of {name}")})
+            }))
+            .take(200)
             .collect();
         let mut status = json!({
             "cursor": cursor, "state": state, "issues": issues,
@@ -895,7 +1003,109 @@ impl Worker {
     }
 }
 
+/// What went wrong with a file that somebody wanted to rename.
+fn words(e: &std::io::Error, name: &str) -> String {
+    use std::io::ErrorKind::*;
+    match e.kind() {
+        AlreadyExists => format!("There is a {name} already. Choose another name"),
+        NotFound => "The file is not there any more".into(),
+        _ => format!(
+            "This computer did not allow it. If the file is open in a program, close it and try again ({e})"
+        ),
+    }
+}
+
 impl Open {
+    /// The conflicts that are not settled yet: a copy, and beside it the file it is a copy of.
+    fn pairs(&self) -> Result<Vec<Pair>> {
+        let saved = &self.client.saved;
+        let mut out = Vec::new();
+        for c in saved.conflicts()? {
+            let Some(name) = trove_core::name::conflict_of(&c.name) else { continue };
+            let parent = c.parent.as_deref();
+            let is_dir = c.kind == Kind::Dir;
+            // The name of a copy may be cut short, and then does not say what the original is called.
+            let cut =
+                if trove_core::name::maybe_cut(&c.name) { saved.base_children(parent)? } else { vec![] };
+            let long = cut.into_iter().find(|b| trove_core::name::is_conflict_of(&c.name, &b.name, is_dir));
+            let original = match long {
+                Some(b) => Some(b),
+                None => saved.base_child(parent, &trove_core::name::key(&name))?,
+            };
+            let Some(b) = original.filter(|b| b.id != c.id) else { continue };
+            let Some(dir) = saved.base_path(c.parent.as_deref())? else { continue };
+            let (path, copy_path) = (join(&dir, &b.name), join(&dir, &c.name));
+            // One may be gone from the disk before the server has heard of it.
+            let here = |p: &str| matches!(self.client.fs.stat(p), Ok(Some(_)));
+            if !here(&path) || !here(&copy_path) {
+                continue;
+            }
+            let about = |b: &Base| (b.stat.mtime_ns / 1_000_000, b.stat.size);
+            out.push(Pair {
+                path,
+                copy_path,
+                current: about(&b),
+                copy: about(&c),
+                files: b.kind == Kind::File && c.kind == Kind::File,
+                copy_id: c.id,
+            });
+        }
+        Ok(out)
+    }
+
+    fn settle_pair(&mut self, p: &Pair, keep: Keep) -> std::result::Result<(), String> {
+        let fs = self.client.fs.clone();
+        let (dir, name) = split(&p.path);
+        let fail = |e: std::io::Error| words(&e, name);
+        if keep == Keep::Both {
+            let names = fs.names(dir).map_err(fail)?;
+            let taken: HashSet<String> = names.iter().map(|n| trove_core::name::key(n)).collect();
+            let free = (2..)
+                .map(|n| trove_core::name::numbered(name, n, !p.files))
+                .find(|n| !taken.contains(&trove_core::name::key(n)))
+                .expect("there is always another number");
+            let to = join(dir, &free);
+            fs.rename(&p.copy_path, &to).map_err(fail)?;
+            self.touched.add(p.copy_path.clone());
+            self.touched.add(to);
+            return Ok(());
+        }
+        if !p.files {
+            return Err("One of them is a folder, so both have to stay".into());
+        }
+        // The one that goes has to be on the server as it is, because that is where it can be got back from.
+        let goes = if keep == Keep::Copy { &p.path } else { &p.copy_path };
+        let safe = || -> Result<bool> {
+            let saved = &self.client.saved;
+            let parent = nearest(saved, dir)?;
+            let b = saved.base_child(parent.0.as_deref(), &trove_core::name::key(split(goes).1))?;
+            let Some(b) = b else { return Ok(false) };
+            let same = saved.remote(&b.id)?.is_some_and(|r| r.matches(&b));
+            Ok(same && untouched(&fs, goes, &b.stat))
+        };
+        if !safe().map_err(|e| e.to_string())? {
+            return Err(
+                "One of the two is still changing. Try again when Trove has finished syncing it".into()
+            );
+        }
+        if keep == Keep::Current {
+            fs.remove(goes).map_err(fail)?;
+        } else {
+            // Aside first, so that nothing is lost if the second step fails.
+            let _ = fs.mkdir(KEPT);
+            let aside = format!("{KEPT}/{}-{}-{name}", now_ms(), p.copy_id);
+            fs.rename(&p.path, &aside).map_err(fail)?;
+            if let Err(e) = fs.rename(&p.copy_path, &p.path) {
+                let _ = fs.rename(&aside, &p.path);
+                return Err(fail(e));
+            }
+            let _ = fs.remove(&aside);
+        }
+        self.touched.add(p.path.clone());
+        self.touched.add(p.copy_path.clone());
+        Ok(())
+    }
+
     fn quiet(&self) -> Result<bool> {
         Ok(self.compared
             && !self.pull
