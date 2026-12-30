@@ -6,17 +6,18 @@
 use crate::{
     Issue, Result,
     apply::{self, From, Get, Outcome},
-    fs::{Fs, STAGING, Stat, join, split},
+    fs::{FileKind, Fs, STAGING, Stat, join, split},
     plan::plan,
     record::{fix, record},
     scan::{Diff, Marks, Options, Seen, scan},
     state::{Base, MemState, Remote, State},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use trove_core::{
-    hash::{Content, Hash},
+    hash::{Content, Hash, MAX_FILE_SIZE},
     id::EntryId,
+    name,
     proto::{Batch, BatchResponse, Change, ChangePage, Kind, Op},
 };
 
@@ -64,6 +65,8 @@ pub trait Store: State {
     fn on_server(&self, hash: &Hash) -> Result<bool>;
     /// Whether the server may have lost the content that this entry has here.
     fn precious(&self, id: &str) -> Result<bool>;
+    /// See [`State::skipped`]. [`Client::skip`] does the rest of what a change needs.
+    fn set_skipped(&mut self, ids: HashSet<EntryId>) -> Result<()>;
 }
 
 /// Everything in memory, for tests.
@@ -97,6 +100,12 @@ impl State for Saved {
     }
     fn content(&self, hash: &Hash) -> Result<Option<Content>> {
         Ok(self.contents.get(hash).cloned())
+    }
+    fn skipped(&self) -> Option<&HashSet<EntryId>> {
+        self.st.skipped()
+    }
+    fn remote_children(&self, id: &str) -> Result<Vec<EntryId>> {
+        self.st.remote_children(id)
     }
     fn put_base(&mut self, b: Base) -> Result<()> {
         self.st.put_base(b)
@@ -144,6 +153,10 @@ impl Store for Saved {
     }
     fn precious(&self, _: &str) -> Result<bool> {
         Ok(false)
+    }
+    fn set_skipped(&mut self, ids: HashSet<EntryId>) -> Result<()> {
+        self.st.skipped = ids;
+        Ok(())
     }
 }
 
@@ -217,6 +230,8 @@ pub struct Applied {
 pub struct Client<F: Fs, S: Store = Saved> {
     pub fs: F,
     pub saved: S,
+    /// Whether the last look was for someone who may only read, so that nothing new here is ever sent.
+    reader: bool,
 }
 
 pub fn seq(cursor: &str) -> i64 {
@@ -228,7 +243,7 @@ pub const KEPT: &str = ".trove/kept";
 
 impl<F: Fs, S: Store> Client<F, S> {
     pub fn new(fs: F, saved: S) -> Client<F, S> {
-        Client { fs, saved }
+        Client { fs, saved, reader: false }
     }
 
     pub fn idle(&self) -> Result<bool> {
@@ -259,8 +274,13 @@ impl<F: Fs, S: Store> Client<F, S> {
         for _ in 0..pages {
             let Some(page) = api.list_changes(&at.cursor) else { return Ok(false) };
             for c in page.changes {
-                self.saved.add_pending(&c.entry_id)?;
+                let id = c.entry_id.clone();
+                self.saved.add_pending(&id)?;
+                let before = self.saved.hidden(&id)?;
                 self.saved.put_change(c)?;
+                if self.saved.hidden(&id)? != before {
+                    self.stir(&id)?;
+                }
             }
             at.cursor = page.cursor;
             self.saved.set_position(&at)?;
@@ -269,6 +289,87 @@ impl<F: Fs, S: Store> Client<F, S> {
             }
         }
         Ok(false)
+    }
+
+    /// Chooses the directories that this device leaves out (docs/protocol.md §7.6). The next rounds take them
+    /// off this disk, or bring them back. Returns whether that is a change.
+    pub fn skip(&mut self, ids: impl IntoIterator<Item = EntryId>) -> Result<bool> {
+        let new: HashSet<EntryId> = ids.into_iter().collect();
+        let old = self.saved.skipped().cloned().unwrap_or_default();
+        let changed: Vec<EntryId> = new.symmetric_difference(&old).cloned().collect();
+        if changed.is_empty() {
+            return Ok(false);
+        }
+        self.saved.set_skipped(new)?;
+        for id in changed {
+            self.stir(&id)?;
+        }
+        Ok(true)
+    }
+
+    /// Looks again at an entry that began or ceased to be left out, and at everything in it.
+    fn stir(&mut self, id: &str) -> Result<()> {
+        let back = !self.saved.hidden(id)?;
+        let mut todo = vec![id.to_string()];
+        while let Some(id) = todo.pop() {
+            if back && self.saved.skipped().is_some_and(|s| s.contains(&id)) {
+                continue;
+            }
+            // After a crash, `base` can have files that were just taken off this disk. From now on their
+            // absence would look like a deletion.
+            if back && self.saved.base(&id)?.is_some() {
+                let path = self.saved.base_path(Some(&id))?;
+                if path.is_none_or(|p| matches!(self.fs.stat(&p), Ok(None))) {
+                    self.saved.del_base(&id)?;
+                }
+            }
+            self.saved.add_pending(&id)?;
+            todo.extend(self.saved.remote_children(&id)?);
+        }
+        Ok(())
+    }
+
+    /// Whether nothing in a directory will ever be sent, so that waiting for it to become empty is no use.
+    fn stays_here(&self, id: &str, dir: &str) -> Result<bool> {
+        if self.saved.remote(id)?.is_none_or(|r| r.deleted) {
+            return Ok(false);
+        }
+        for l in self.fs.list(dir).unwrap_or_default() {
+            let Ok(n) = l.name else { continue };
+            if name::ignored(&n) || !name::valid(&n) {
+                continue;
+            }
+            let Ok(m) = l.meta else { return Ok(false) };
+            let stays = match m.kind {
+                FileKind::Other | FileKind::Away => true,
+                FileKind::File => self.reader || m.stat.size > MAX_FILE_SIZE,
+                FileKind::Dir => self.reader || self.saved.name_is_hidden(Some(id), &name::key(&n))?,
+            };
+            if !stays {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// What is gone from a directory that is left out here is not gone for the others. That is how it looks
+    /// after a crash while it was taken off this disk.
+    fn keep_hidden(&mut self, diff: &mut Diff) -> Result<()> {
+        if self.saved.skipped().is_none_or(HashSet::is_empty) {
+            return Ok(());
+        }
+        let mut gone = Vec::new();
+        // First all questions, then the changes, because the answers depend on `base`.
+        let mut left = Vec::new();
+        for id in std::mem::take(&mut diff.gone) {
+            if self.saved.hidden(&id)? { left.push(id) } else { gone.push(id) }
+        }
+        for id in left {
+            self.saved.del_base(&id)?;
+            self.saved.add_pending(&id)?;
+        }
+        diff.gone = gone;
+        Ok(())
     }
 
     /// Scans, plans a batch and saves it, unless one is still waiting for its answer. `stuck` holds back
@@ -284,7 +385,9 @@ impl<F: Fs, S: Store> Client<F, S> {
         if self.saved.outbox()?.is_some() {
             return Ok(Found { again: marks.clone(), ..Found::default() });
         }
+        self.reader = false;
         let mut diff = scan(&self.fs, &self.saved, marks, opt)?;
+        self.keep_hidden(&mut diff)?;
         for b in &diff.restat {
             // Restats of moved files keep the old place until the move is recorded.
             self.saved.put_base(b.clone())?;
@@ -405,6 +508,16 @@ impl<F: Fs, S: Store> Client<F, S> {
         if demand {
             out.settled.extend(sel.settled.iter().map(|id| (id.clone(), false)));
         }
+        for (id, path) in sel.leftover {
+            if self.stays_here(&id, &path)? {
+                // From now on it is a directory of the user's own. The next look says that it does not sync.
+                let parent = self.saved.base(&id)?.and_then(|b| b.parent);
+                out.look.dirs.insert(parent);
+                self.saved.del_base(&id)?;
+                out.done += 1;
+            }
+        }
+        let (fs, st) = (&self.fs, &mut self.saved);
         for (id, path) in sel.unstorable {
             let why = "This computer cannot store a file with this name";
             out.failed.push((id, Issue::new("name_unsupported", &path, why)));
@@ -422,7 +535,8 @@ impl<F: Fs, S: Store> Client<F, S> {
                         None => st.del_base(&action.id)?,
                     }
                     out.done += 1;
-                    if action.kind == Kind::File {
+                    // What the user left out themselves is no news.
+                    if action.kind == Kind::File && !st.hidden(&action.id)? {
                         let what = match (&action.from, &action.to) {
                             (None, Some(t)) => Some(("arrived", &t.path)),
                             (Some(_), Some(t)) if action.source.is_some() => Some(("updated", &t.path)),
@@ -507,6 +621,7 @@ impl<F: Fs, S: Store> Client<F, S> {
     /// For someone who may only read: puts back what was changed here, and keeps the change beside it
     /// under another name (docs/protocol.md §7.5). Files that were added are left alone.
     pub fn revert(&mut self, marks: &Marks, opt: &Options) -> Result<Found> {
+        self.reader = true;
         let mut diff = scan(&self.fs, &self.saved, marks, opt)?;
         for b in &diff.restat {
             self.saved.put_base(b.clone())?;
@@ -529,11 +644,9 @@ impl<F: Fs, S: Store> Client<F, S> {
             // Under a new name it is a file that was added here.
             let path = &diff.seen[&m.id].path;
             let (dir, name) = split(path);
-            let taken: BTreeSet<String> =
-                self.fs.names(dir)?.iter().map(|n| trove_core::name::key(n)).collect();
-            let free = trove_core::name::free_conflict(name, false, |c| {
-                Ok::<_, crate::Error>(taken.contains(&trove_core::name::key(c)))
-            })?;
+            let taken: BTreeSet<String> = self.fs.names(dir)?.iter().map(|n| name::key(n)).collect();
+            let free =
+                name::free_conflict(name, false, |c| Ok::<_, crate::Error>(taken.contains(&name::key(c))))?;
             match self.fs.rename(path, &join(dir, &free)) {
                 Ok(()) => {
                     self.forget(&m.id)?;

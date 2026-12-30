@@ -440,7 +440,7 @@ fn files(d: &Folder, issues: &[&Issue]) -> (Vec<Problem>, usize) {
     let mut groups: BTreeMap<(&str, &str), Vec<&Issue>> = BTreeMap::new();
     let mut more = 0;
     for &i in issues {
-        if matches!(i.issue, "name_invalid" | "name_unsupported" | "name_clash") {
+        if matches!(i.issue, "name_invalid" | "name_unsupported" | "name_clash" | "name_skipped") {
             if out.len() < MOST {
                 out.push(bad_name(d, i));
             } else {
@@ -472,12 +472,19 @@ fn bad_name(d: &Folder, i: &Issue) -> Problem {
     let old = last(&i.path);
     let new = match i.issue {
         "name_clash" => name::numbered(old, 2, false),
+        "name_skipped" => name::numbered(old, 2, true),
         _ => name::tidy(old),
     };
     let (title, text) = match i.issue {
         "name_unsupported" => (
             format!("This computer cannot store a file called {old}"),
             "It is on the server, but not on this computer. With another name it can be on both.".to_string(),
+        ),
+        "name_skipped" => (
+            format!("The folder {old} stays on this computer only"),
+            format!(
+                "You chose not to sync {old} from the server here, but there is a folder of that name on this computer. To sync what is in it, give it another name, or sync {old} here again. If you do not need it, delete it."
+            ),
         ),
         "name_clash" => {
             (format!("{old} is there twice"), format!("{}. Give it another name, and both sync.", i.detail))
@@ -491,6 +498,11 @@ fn bad_name(d: &Folder, i: &Issue) -> Problem {
     if new != old {
         actions.push(ask(&format!("Rename to {new}"), rename.clone()));
         actions.push(json!({"label": "Other name…", "view": "rename", "ask": rename}));
+    }
+    if i.issue == "name_skipped" {
+        actions.push(
+            json!({"label": "Choose subfolders…", "view": "subfolders", "folder_id": d.id, "name": d.name}),
+        );
     }
     if i.issue != "name_unsupported" {
         actions.push(reveal(d, &i.path));
@@ -716,6 +728,7 @@ mod tests {
         v.issues = [
             "name_invalid",
             "name_clash",
+            "name_skipped",
             "link_skipped",
             "cloud_only",
             "server_refused",
@@ -740,9 +753,9 @@ mod tests {
         let none = BTreeSet::new();
         let h = look(&facts(0, &v, &none), &mut since);
         let all = h["problems"].as_array().unwrap();
-        assert_eq!((all.len(), &h["title"]), (11, &json!("11 things need your attention")));
+        assert_eq!((all.len(), &h["title"]), (12, &json!("12 things need your attention")));
         let ids: BTreeSet<&str> = all.iter().map(|p| p["id"].as_str().unwrap()).collect();
-        assert_eq!(ids.len(), 11);
+        assert_eq!(ids.len(), 12);
         for p in all {
             assert!(!p["actions"].as_array().unwrap().is_empty(), "{p:#}");
             assert!(

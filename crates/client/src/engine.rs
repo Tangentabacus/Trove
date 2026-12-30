@@ -2,19 +2,21 @@
 
 use crate::{
     Result, VERSION, cloud,
-    config::{self, Config, Folder, Server},
+    config::{self, Config, Folder, Server, Settings},
     folder::{self, Fix, Handle, Keep, Msg, View},
     health::{self, Since},
     lock,
     net::{self, Broken, Fail, Net},
-    pairing, system,
+    pairing,
+    store::{Sql, Subfolder},
+    system,
     transfer::Pool,
     trust::{Judge, Trust},
 };
 use bytes::Bytes;
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -73,6 +75,9 @@ pub struct Shared {
 impl Shared {
     pub fn paused(&self) -> bool {
         lock(&self.config).paused_until > now_ms()
+    }
+    pub fn settings(&self) -> Settings {
+        lock(&self.config).settings.clone()
     }
     pub fn role(&self, folder: &str) -> Option<String> {
         let me = lock(&self.me);
@@ -296,7 +301,7 @@ impl Engine {
             shared.pool.hold(hold);
             shared.tell(None, || Msg::Pull);
         }
-        let awake = shared.pool.busy() && system::on_mains();
+        let awake = shared.pool.busy() && shared.settings().keep_awake && system::on_mains();
         if m.awake != awake {
             m.awake = awake;
             system::keep_awake(awake);
@@ -331,7 +336,12 @@ impl Engine {
         match v["do"].as_str().unwrap_or("") {
             "status" => Ok(self.status()),
             // Only what the icon needs, because it asks every second.
-            "health" => Ok(self.health()),
+            "health" => {
+                let mut h = self.health();
+                h["notify"] = self.shared.settings().notifications.into();
+                Ok(h)
+            }
+            "set" => self.set(&text("name"), v["on"].as_bool()),
             "rename" => self.fix(&text("folder_id"), Fix::Rename { path: text("path"), name: text("name") }),
             "settle" => {
                 let keep = match v["keep"].as_str() {
@@ -347,6 +357,8 @@ impl Engine {
                 self.fix(&text("folder_id"), Fix::Settle { copy, keep })
             }
             "ignore" => self.ignore(v),
+            "subfolders" => self.subfolders(&text("folder_id"), v["parent"].as_str()),
+            "choose_subfolders" => self.choose_subfolders(v),
             "ignore_nothing" => {
                 self.shared.save(|c| c.ignored.clear()).map_err(wrong)?;
                 Ok(json!({}))
@@ -460,7 +472,7 @@ impl Engine {
                 "folder_id": f.folder_id, "name": f.name, "path": f.path,
                 "role": self.shared.role(&f.folder_id), "state": v.state, "reason": v.reason, "cause": v.cause,
                 "issues": issues, "issue_count": v.issues.len(), "reading": v.reading, "synced_at": v.synced_at,
-                "files": v.files, "bytes": v.bytes, "up": v.progress.up, "up_bytes": v.progress.up_bytes,
+                "left_out": f.skip.len(), "files": v.files, "bytes": v.bytes, "up": v.progress.up, "up_bytes": v.progress.up_bytes,
                 "down": v.progress.down, "down_bytes": v.progress.down_bytes,
             }));
         }
@@ -478,6 +490,7 @@ impl Engine {
             "paused": paused, "paused_until": (paused && c.paused_until < i64::MAX).then_some(c.paused_until),
             "folders": folders, "available": available, "news": self.shared.news.json(50),
             "computer": system::computer_name(), "health": health, "moving": moving,
+            "settings": c.settings,
             "speed": self.shared.speed.load(Ordering::Relaxed),
         })
     }
@@ -711,7 +724,7 @@ impl Engine {
         self.forget_state(&id);
         folder::claim(&path, &id, &device)
             .map_err(|e| ("place", format!("Trove cannot write there: {e}")))?;
-        let f = Folder { folder_id: id, name, path, on_demand: true };
+        let f = Folder { folder_id: id, name, path, on_demand: true, skip: BTreeSet::new() };
         self.shared.save(|c| c.folders.push(f.clone())).map_err(wrong)?;
         self.shared.log(format_args!("added {} at {}", f.name, f.path.display()));
         self.open_folder(f, net).map_err(wrong)?;
@@ -736,6 +749,45 @@ impl Engine {
             Ok(done) => done.map(|()| json!({})).map_err(|e| ("failed", e)),
             Err(_) => Err(("busy", "Trove is busy with this folder. Try again in a moment".into())),
         }
+    }
+
+    /// The directories that the server has in a directory of a folder, to choose which ones to sync here.
+    fn subfolders(&self, id: &str, parent: Option<&str>) -> Reply {
+        let skip =
+            lock(&self.shared.config).folders.iter().find(|f| f.folder_id == id).map(|f| f.skip.clone());
+        let skip = skip.ok_or(("not_found", "This folder is not synced here".to_string()))?;
+        let all = Sql::open_to_read(&self.shared.state_file(id))
+            .and_then(|s| s.subfolders(parent))
+            .map_err(wrong)?;
+        let one = |s: &Subfolder| json!({"id": s.id, "name": s.name, "sync": !skip.contains(&s.id), "more": s.more, "files": s.files, "bytes": s.bytes});
+        Ok(json!({"subfolders": all.iter().map(one).collect::<Vec<_>>()}))
+    }
+
+    /// Leaves out the directories in `leave_out`, and syncs the ones in `sync` again. Others stay as they are.
+    fn choose_subfolders(&self, v: &Value) -> Reply {
+        let _one = lock(&self.changing);
+        let id = v["folder_id"].as_str().unwrap_or("");
+        let ids = |n: &str| -> Vec<String> {
+            v[n].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(String::from)).collect()
+        };
+        let (leave_out, sync) = (ids("leave_out"), ids("sync"));
+        let mut new = None;
+        self.shared
+            .save(|c| {
+                if let Some(f) = c.folders.iter_mut().find(|f| f.folder_id == id) {
+                    f.skip.retain(|i| !sync.contains(i));
+                    f.skip.extend(leave_out);
+                    new = Some(f.skip.clone());
+                }
+            })
+            .map_err(wrong)?;
+        let new = new.ok_or(("not_found", "This folder is not synced here".to_string()))?;
+        lock(&self.folders)
+            .iter_mut()
+            .filter(|h| h.folder.folder_id == id)
+            .for_each(|h| h.folder.skip = new.clone());
+        self.shared.tell(Some(id), || Msg::Skip(new.clone()));
+        Ok(json!({}))
     }
 
     /// Says nothing more about a problem that the user knows of.
@@ -784,6 +836,34 @@ impl Engine {
         lock(&self.folders).sort_by_key(|h| order.iter().position(|o| *o == h.folder.folder_id));
         done?;
         Ok(self.status())
+    }
+
+    /// Turns one of the settings on or off.
+    fn set(&self, name: &str, on: Option<bool>) -> Reply {
+        let _one = lock(&self.changing);
+        let on = on.ok_or(("invalid", "Say whether it should be on or off".to_string()))?;
+        let mut s = self.shared.settings();
+        let old = s.clone();
+        match name {
+            "storage_sense" => s.storage_sense = on,
+            "notifications" => s.notifications = on,
+            "keep_awake" => s.keep_awake = on,
+            _ => return Err(("invalid", format!("There is no setting \"{name}\""))),
+        }
+        if s == old {
+            return Ok(json!({}));
+        }
+        let frees = s.storage_sense != old.storage_sense;
+        self.shared.save(|c| c.settings = s).map_err(wrong)?;
+        self.shared.log(format_args!("{name} is {}", if on { "on" } else { "off" }));
+        if frees {
+            // Windows learns about it when a folder is opened.
+            let all = lock(&self.shared.config).folders.clone();
+            for f in all.iter().filter(|f| f.on_demand) {
+                self.reopen(&f.folder_id, |f| Ok(f.path.clone()))?;
+            }
+        }
+        Ok(json!({}))
     }
 
     /// The user moved a folder, and says where it is now.
@@ -905,7 +985,10 @@ impl Engine {
             let _ = net.call("DELETE", &format!("/api/v1/devices/{d}?keep_added=true"), &Value::Null);
         }
         *lock(&self.key) = None;
-        self.shared.save(|c| *c = Config::default()).map_err(wrong)?;
+        // The settings are about this computer, whatever server comes next.
+        self.shared
+            .save(|c| *c = Config { settings: c.settings.clone(), ..Config::default() })
+            .map_err(wrong)?;
         self.connect().map_err(wrong)?;
         Ok(self.status())
     }

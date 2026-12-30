@@ -32,7 +32,7 @@ pub enum Read {
 }
 
 #[cfg(windows)]
-pub use windows_side::{Root, attach, detach, detach_others, registered};
+pub use windows_side::{Root, attach, detach, detach_others, registered, windows_frees};
 
 #[cfg(not(windows))]
 mod other {
@@ -45,7 +45,10 @@ mod other {
     pub fn registered(_: &Path) -> bool {
         false
     }
-    pub fn attach(_: &Path, _: &str, _: &str, _: Arc<dyn Source>) -> io::Result<Root> {
+    pub fn windows_frees(_: &Path) -> Option<bool> {
+        None
+    }
+    pub fn attach(_: &Path, _: &str, _: &str, _: bool, _: Arc<dyn Source>) -> io::Result<Root> {
         Err(io::ErrorKind::Unsupported.into())
     }
     pub fn detach(_: &Path, _: &str) -> io::Result<()> {
@@ -54,7 +57,7 @@ mod other {
     pub fn detach_others(_: &[String]) {}
 }
 #[cfg(not(windows))]
-pub use other::{Root, attach, detach, detach_others, registered};
+pub use other::{Root, attach, detach, detach_others, registered, windows_frees};
 
 #[cfg(windows)]
 mod windows_side {
@@ -113,6 +116,22 @@ mod windows_side {
         }
     }
 
+    /// Whether Windows may free files of this on-demand folder by itself, as Storage Sense does.
+    pub fn windows_frees(dir: &Path) -> Option<bool> {
+        let p = wide(dir);
+        // What Trove calls the folder comes after the structure, and has to fit too.
+        let mut buf = [0u64; 512];
+        let what = cf::CF_SYNC_ROOT_INFO_STANDARD;
+        let size = size_of_val(&buf) as u32;
+        let r = unsafe {
+            cf::CfGetSyncRootInfoByPath(p.as_ptr(), what, buf.as_mut_ptr().cast(), size, null_mut())
+        };
+        let i = unsafe { &*buf.as_ptr().cast::<cf::CF_SYNC_ROOT_STANDARD_INFO>() };
+        (r >= 0).then_some(
+            i.HydrationPolicy.Modifier & cf::CF_HYDRATION_POLICY_MODIFIER_AUTO_DEHYDRATION_ALLOWED != 0,
+        )
+    }
+
     /// Who is signed in, as Windows writes it.
     fn user_sid() -> io::Result<String> {
         let ok = |r: i32| if r == 0 { Err(io::Error::last_os_error()) } else { Ok(()) };
@@ -157,11 +176,12 @@ mod windows_side {
         if name.eq_ignore_ascii_case(PROVIDER) { name.into() } else { format!("{PROVIDER} - {name}").into() }
     }
 
-    fn register(dir: &Path, folder: &str, name: &str) -> windows::core::Result<()> {
+    fn register(dir: &Path, folder: &str, name: &str, frees: bool) -> windows::core::Result<()> {
         let id = root_id(folder)
             .map_err(|e| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e.to_string()))?;
         let (title, icon, version) = (title(name), icon(), HSTRING::from(VERSION));
         if registered(dir)
+            && windows_frees(dir) == Some(frees)
             && let Ok(i) = wp::StorageProviderSyncRootManager::GetSyncRootInformationForId(&id)
             && i.DisplayNameResource().is_ok_and(|n| n == title)
             && i.IconResource().is_ok_and(|n| n == icon)
@@ -178,7 +198,11 @@ mod windows_side {
         i.SetIconResource(&icon)?;
         i.SetVersion(&version)?;
         i.SetHydrationPolicy(wp::StorageProviderHydrationPolicy::Progressive)?;
-        i.SetHydrationPolicyModifier(wp::StorageProviderHydrationPolicyModifier::AutoDehydrationAllowed)?;
+        i.SetHydrationPolicyModifier(if frees {
+            wp::StorageProviderHydrationPolicyModifier::AutoDehydrationAllowed
+        } else {
+            wp::StorageProviderHydrationPolicyModifier::None
+        })?;
         i.SetPopulationPolicy(wp::StorageProviderPopulationPolicy::AlwaysFull)?;
         i.SetInSyncPolicy(wp::StorageProviderInSyncPolicy::PreserveInsyncForSyncEngine)?;
         i.SetHardlinkPolicy(wp::StorageProviderHardlinkPolicy::None)?;
@@ -188,7 +212,7 @@ mod windows_side {
     }
 
     /// The same without Explorer's part, for systems where that does not work.
-    fn register_plainly(dir: &Path, folder: &str) -> io::Result<()> {
+    fn register_plainly(dir: &Path, folder: &str, frees: bool) -> io::Result<()> {
         let z = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
         let (name, version, p) = (z(PROVIDER), z(VERSION), wide(dir));
         unsafe {
@@ -201,7 +225,11 @@ mod windows_side {
             let mut s: cf::CF_SYNC_POLICIES = zeroed();
             s.StructSize = size_of::<cf::CF_SYNC_POLICIES>() as u32;
             s.Hydration.Primary = cf::CF_HYDRATION_POLICY_PROGRESSIVE;
-            s.Hydration.Modifier = cf::CF_HYDRATION_POLICY_MODIFIER_AUTO_DEHYDRATION_ALLOWED;
+            s.Hydration.Modifier = if frees {
+                cf::CF_HYDRATION_POLICY_MODIFIER_AUTO_DEHYDRATION_ALLOWED
+            } else {
+                cf::CF_HYDRATION_POLICY_MODIFIER_NONE
+            };
             s.Population.Primary = cf::CF_POPULATION_POLICY_ALWAYS_FULL;
             s.InSync = cf::CF_INSYNC_POLICY_PRESERVE_INSYNC_FOR_SYNC_ENGINE;
             let flags = cf::CF_REGISTER_FLAG_UPDATE
@@ -229,12 +257,23 @@ mod windows_side {
         }
     }
 
-    /// Makes a directory an on-demand folder, if it is not one yet, and answers for it from now on.
-    pub fn attach(dir: &Path, folder: &str, name: &str, source: Arc<dyn Source>) -> io::Result<Root> {
-        if let Err(e) = register(dir, folder, name) {
+    /// Makes a directory an on-demand folder, if it is not one yet, and answers for it from now on. `frees`
+    /// is whether Windows may free files by itself.
+    pub fn attach(
+        dir: &Path,
+        folder: &str,
+        name: &str,
+        frees: bool,
+        source: Arc<dyn Source>,
+    ) -> io::Result<Root> {
+        if let Err(e) = register(dir, folder, name, frees) {
             source.log(&format!("File Explorer does not take the folder: {e}"));
             if !registered(dir) {
-                register_plainly(dir, folder)?;
+                register_plainly(dir, folder, frees)?;
+            } else if windows_frees(dir) != Some(frees)
+                && let Err(e) = register_plainly(dir, folder, frees)
+            {
+                source.log(&format!("Windows does not hear whether it may free files: {e}"));
             }
         }
         in_sync(dir);

@@ -83,6 +83,15 @@ details summary { cursor: pointer; }
 dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--card); color: inherit; padding: 1.2rem 1.3rem; width: min(30rem, calc(100vw - 2rem)); }
 dialog::backdrop { background: #0007; }
 dialog h2 { margin-top: 0; font-size: 1.15rem; }
+.tree { max-height: min(22rem, 50vh); overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: .3rem .6rem; margin-bottom: .8rem; }
+.tree .tree { max-height: none; overflow: visible; border: 0; padding: 0 0 0 1.5rem; margin: 0; }
+.twig { display: flex; align-items: center; gap: .5rem; min-height: 2rem; }
+.twig label { display: flex; align-items: center; gap: .5rem; flex: 1; min-width: 0; }
+.twig input[type=checkbox] { margin: 0; }
+.fold { width: 1.5rem; height: 1.5rem; flex: none; border: 0; border-radius: 6px; background: none; cursor: pointer; color: var(--soft); }
+.fold:hover { background: var(--hover); }
+.fold::before { content: ""; display: inline-block; width: .45rem; height: .45rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateX(-.1rem) rotate(-45deg); }
+.fold[aria-expanded=true]::before { transform: translateY(-.1rem) rotate(45deg); }
 .actions { display: flex; justify-content: flex-end; gap: .6rem; margin-top: 1.1rem; flex-wrap: wrap; }
 </style>
 <main id="main"></main>
@@ -307,11 +316,61 @@ const line = (title, value, yes, go) => box(close => {
 });
 
 const stop = async f => { if (await sure(`Stop syncing ${f.name}?`, 'Files that are on this computer stay here. Files that are online only leave this computer and stay on the server.', 'Stop syncing', 'danger')) await ask('remove_folder', { folder_id: f.folder_id }); };
+
+// Which subfolders of a folder this computer syncs. The parts of the tree are asked for as they are opened.
+const subfolders = async f => {
+  const load = async parent => (await ask('subfolders', { folder_id: f.folder_id, ...(parent && { parent }) })).subfolders;
+  const top = await load();
+  if (!top.length) return void await tell(`${f.name} has no subfolders`, 'If it was added just now, try again when Trove has heard from the server.');
+  const changed = new Map();
+  const branch = (all, above) => {
+    const updates = [];
+    const rows = all.map(s => {
+      const name = h('span.cut', { title: s.name }, s.name), kids = h('div', { hidden: true }), inner = [];
+      let want = s.sync;
+      const tick = h('input', { type: 'checkbox', onchange: () => { want = tick.checked; if (want === s.sync) changed.delete(s.id); else changed.set(s.id, want); update(); } });
+      // What is in a folder that is left out is left out with it.
+      const update = () => {
+        const on = above.every(a => a.checked);
+        tick.disabled = !on;
+        tick.checked = on && want;
+        name.classList.toggle('soft', !tick.checked);
+        for (const i of inner) i();
+      };
+      const fold = s.more ? h('button.fold', { type: 'button', 'aria-expanded': 'false', 'aria-label': `Show what is in ${s.name}`, onclick: async () => {
+        const open = kids.hidden;
+        if (open && !kids.childNodes.length) {
+          fold.disabled = true;
+          try {
+            const b = branch(await load(s.id), [...above, tick]);
+            inner.push(...b.updates);
+            kids.replaceChildren(b);
+          } catch (e) { return void await tell('That did not work', e.message); } finally { fold.disabled = false; }
+        }
+        kids.hidden = !open;
+        fold.setAttribute('aria-expanded', open);
+      } }) : h('span', { style: 'width:1.5rem;flex:none' });
+      update();
+      updates.push(update);
+      return h('div', h('div.twig', fold, h('label', tick, name), h('span.soft.small', s.files ? size(s.bytes) : 'empty')), kids);
+    });
+    return Object.assign(h('div.tree', rows), { updates });
+  };
+  await box(close => [
+    h('h2', `Subfolders of ${f.name}`),
+    h('p.soft', 'Untick a folder to take it off this computer. It stays on the server and on your other computers. Tick it again, and it comes back.'),
+    branch(top, []),
+    h('div.actions', button('Cancel', () => close()), button('Save', async () => {
+      const pick = on => [...changed].filter(c => c[1] === on).map(c => c[0]);
+      if (changed.size) await ask('choose_subfolders', { folder_id: f.folder_id, leave_out: pick(false), sync: pick(true) });
+      close();
+    }, 'main'))]);
+};
 // What a button of a problem does when it is more than one request.
 const VIEWS = {
   connect: () => connect(status),
   address: () => line('Where is your server now?', status.server.address, 'Use this address', address => ask('address', { address })),
-  stop, rename: a => line(`A new name for ${base(a.ask.path)}`, a.ask.name, 'Rename', name => ask(a.ask.do, { ...a.ask, name })),
+  stop, subfolders, rename: a => line(`A new name for ${base(a.ask.path)}`, a.ask.name, 'Rename', name => ask(a.ask.do, { ...a.ask, name })),
   locate: async a => { const path = await ask('choose_folder', { from: status.folders.find(f => f.folder_id === a.folder_id)?.path ?? '', name: a.name }); if (path) await ask('locate', { folder_id: a.folder_id, path }); },
 };
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -352,9 +411,10 @@ const folder = f => {
   const mine = status.health.problems.some(p => p.id.split('|')[1] === f.folder_id || p.id.split('|')[0] === f.folder_id);
   const busy = f.up || f.down || f.reading;
   const [state, text] = f.state === 'paused' ? ['paused', 'Paused'] : mine ? ['attention', f.state === 'stopped' ? 'Not syncing. See above' : 'Needs attention. See above'] : f.state === 'offline' ? ['paused', 'Waiting for the server']
-    : busy ? ['syncing', work(f)] : f.state === 'starting' || (f.state !== 'ok' && status.health.state === 'syncing') ? ['syncing', 'Comparing files'] : ['ok', `${count(f.files, 'file')}, ${size(f.bytes)}`];
+    : busy ? ['syncing', work(f)] : f.state === 'starting' || (f.state !== 'ok' && status.health.state === 'syncing') ? ['syncing', 'Comparing files'] : ['ok', `${count(f.files, 'file')}, ${size(f.bytes)}${f.left_out ? ` · ${count(f.left_out, 'subfolder')} left out` : ''}`];
   return h('div.card', h('div.row', sign(state), h('div.grow', h('b', f.name), f.role === 'viewer' && h('span.soft.small', ' · read only'), h('div.soft.small.path', f.path), h('div.small.soft', text)),
     button('Open', () => ask('open_folder', { folder_id: f.folder_id }), 'plain'),
+    f.state !== 'stopped' && button('Subfolders', async () => { await subfolders(f); await tick(); }, 'plain'),
     button('Stop syncing', async () => { await stop(f); await tick(); }, 'plain')));
 };
 
@@ -376,7 +436,7 @@ const overview = s => {
     s.update?.version && h('div.note', h('div.row', h('div.grow', h('b', `Trove ${s.update.version} is ready`), h('div.small', 'Updating takes a few seconds.')),
       button('Update', () => ask('update'), 'main'))),
     ...s.folders.map(folder),
-    h('div.row', button('Add a folder', () => choose(false)), button('Check everything now', async () => { await ask('sync'); await tick(); }),
+    h('div.row', button('Add a folder', () => choose(false)), button('Check everything now', async () => { await ask('sync'); await tick(); }), button('Settings', () => settings(status)),
       g.ignored > 0 && button(`Show ${count(g.ignored, 'ignored file')}`, async () => { await ask('ignore_nothing'); await tick(); }, 'plain')),
     ...(s.news.length ? [h('h2', 'Recently'), h('div.card.events', s.news.slice(0, 15).map(n => h('div.event.small', h('span.soft', WHAT[n.what] ?? n.what), h('span.grow', { title: `${n.folder}/${n.path}` }, n.path), h('span.soft', clock(n.at)))))] : []),
     h('h2', 'Server'),
@@ -386,11 +446,29 @@ const overview = s => {
           if (!await sure('Disconnect this computer?', 'Trove stops syncing here and forgets the server. Files that are on this computer stay here. Files that are online only leave this computer and stay on the server.', 'Disconnect', 'danger')) return;
           await ask('disconnect'); view = null; await tick();
         }, 'danger'))),
-    h('div.row.soft.small', h('span.grow', `Trove ${s.version}`),
-      s.update && h('label.row', h('input', { type: 'checkbox', checked: s.update.always, onchange: async e => { try { await ask('always_update', { on: e.target.checked }); } catch (x) { await tell('That did not work', x.message); } await tick(); } }), 'Always automatically update Trove')),
+    h('div.soft.small', `Trove ${s.version}`),
   ].filter(Boolean));
   if (view === 'main') { scrollTo(0, at); if (now) (alike(now)[nth] ?? alike(now)[0])?.focus(); } else scrollTo(0, 0);
   view = 'main'; shown = key;
+};
+
+const settings = s => {
+  const choice = (title, text, on, set, more) => {
+    const box = h('input', { type: 'checkbox', checked: on, onchange: async () => {
+      box.disabled = true;
+      try { await set(box.checked); } catch (e) { box.checked = !box.checked; await tell('That did not work', e.message); }
+      box.disabled = false;
+    } });
+    return h('div.card', h('label.choice', box, h('div.grow', h('b', title), h('div.soft.small', text))), more && h('div', { style: 'margin:.4rem 0 0 1.35rem' }, more));
+  };
+  const engine = name => on => ask('set', { name, on });
+  show('settings', h('h1', 'Settings'),
+    choice('Work with Storage Sense', 'Windows may make files online only that you have not opened for a while, and Trove does so when the disk is nearly full. They stay on your server, still show in File Explorer, and come back when you open them. If this is off, files only leave this computer when you choose “Free up space” yourself.',
+      s.settings.storage_sense, engine('storage_sense'), button('Open Storage Sense in Windows', () => ask('settings', { page: 'storage' }), 'plain')),
+    choice('Notify me when something needs my attention', 'The icon next to the clock shows it either way.', s.settings.notifications, engine('notifications')),
+    choice('Keep this computer awake while files are syncing', 'Only while it is plugged in. The screen still turns off.', s.settings.keep_awake, engine('keep_awake')),
+    s.update && choice('Always automatically update Trove', 'If this is off, Trove asks before it installs a new version.', s.update.always, on => ask('always_update', { on })),
+    h('div.row', button('Back', async () => { view = null; await tick(); }, 'main')));
 };
 
 const invite = async () => {

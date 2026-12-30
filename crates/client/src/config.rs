@@ -4,6 +4,7 @@
 use crate::{Result, trust::Trust};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -17,7 +18,27 @@ pub struct Config {
     /// Pause until then, in ms since 1970. The largest number means until somebody resumes.
     pub paused_until: i64,
     /// Files whose problem the user does not want to hear about, as [`crate::health::ignored`] names them.
-    pub ignored: std::collections::BTreeSet<String>,
+    pub ignored: BTreeSet<String>,
+    pub settings: Settings,
+}
+
+/// What the user can switch on the settings page (docs/client.md §12). Everything is on until somebody
+/// turns it off.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Files may become online only without being asked for: by Storage Sense, and by Trove on a nearly
+    /// full disk.
+    pub storage_sense: bool,
+    /// Windows shows a notification when a problem needs somebody.
+    pub notifications: bool,
+    /// The computer does not go to sleep in the middle of a transfer.
+    pub keep_awake: bool,
+}
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { storage_sense: true, notifications: true, keep_awake: true }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -41,6 +62,9 @@ pub struct Folder {
     /// Whether files may be online only, where the system can do that (docs/client.md §7).
     #[serde(default = "yes")]
     pub on_demand: bool,
+    /// Directories in it that this computer leaves out, by the ID that the server has for them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub skip: BTreeSet<String>,
 }
 fn yes() -> bool {
     true

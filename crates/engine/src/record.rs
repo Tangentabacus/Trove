@@ -23,7 +23,8 @@ pub enum Fix {
     /// The server has this file's content under an entry that is elsewhere on this disk.
     DropFile { path: String, stat: Stat, content: Hash, twin: EntryId },
     /// Put the contents of this directory into the entry `into`, and that entry in its place.
-    MergeDir { path: String, into: EntryId },
+    /// `was` is where that entry is, as far as `base` knew.
+    MergeDir { path: String, into: EntryId, was: Option<String> },
 }
 
 pub struct Recorded {
@@ -86,7 +87,8 @@ pub fn record<S: State>(
                 match twin.filter(|t| !gone.contains(&t.id)) {
                     None => st.put_base(sent)?,
                     Some(t) if *kind == Kind::Dir && t.kind == Kind::Dir => {
-                        r.fixes.push(Fix::MergeDir { path: seen.path.clone(), into: t.id.clone() });
+                        let was = st.base_path(Some(&t.id))?;
+                        r.fixes.push(Fix::MergeDir { path: seen.path.clone(), into: t.id.clone(), was });
                         // Inside itself it cannot go. Then it stays, and takes in what the new one has.
                         if !inside(st, sent.parent.as_deref(), &t.id)? {
                             st.put_base(Base { parent: sent.parent, name: sent.name, ..t })?;
@@ -165,16 +167,16 @@ pub fn fix<F: Fs, S: State>(
                     let _ = keep(&path, &content);
                 }
             }
-            Fix::MergeDir { path, into } => dirs.push((path, into)),
+            Fix::MergeDir { path, into, was } => dirs.push((path, into, was)),
         }
     }
     // Inner directories first, so that the paths of outer ones stay right.
-    dirs.sort_by_key(|(p, _)| std::cmp::Reverse(p.matches('/').count()));
-    for (from, into) in dirs {
+    dirs.sort_by_key(|(p, ..)| std::cmp::Reverse(p.matches('/').count()));
+    for (from, into, was) in dirs {
         let to = match diff.seen.get(&into) {
             Some(s) => s.path.clone(),
             // `base` already names the new place, so look the old one up by identity.
-            None => match find_dir(fs, st, &into)? {
+            None => match find_dir(fs, st, &into)?.or(was) {
                 Some(p) => p,
                 None => continue,
             },

@@ -53,6 +53,54 @@ pub trait State {
     fn put_base(&mut self, b: Base) -> Result<()>;
     fn del_base(&mut self, id: &str) -> Result<()>;
 
+    /// Directories that this device leaves out, with all that is in them (docs/protocol.md §7.6).
+    fn skipped(&self) -> Option<&HashSet<EntryId>> {
+        None
+    }
+    /// What the server has in a directory. Only needed where directories can be left out.
+    fn remote_children(&self, _id: &str) -> Result<Vec<EntryId>> {
+        Ok(Vec::new())
+    }
+
+    /// Whether an entry is in a directory that this device leaves out, or is one.
+    fn hidden(&self, id: &str) -> Result<bool> {
+        let Some(skipped) = self.skipped().filter(|s| !s.is_empty()) else { return Ok(false) };
+        let mut next = Some(id.to_string());
+        for _ in 0..name::MAX_DEPTH * 4 {
+            let Some(id) = next else { break };
+            if skipped.contains(&id) {
+                return Ok(true);
+            }
+            next = match self.remote(&id)? {
+                Some(r) => r.parent,
+                None => self.base(&id)?.and_then(|b| b.parent),
+            };
+        }
+        Ok(false)
+    }
+
+    /// Whether a name belongs to a directory of the server that is left out here and not on this disk. A new
+    /// directory of that name must not be sent, because it would become one with the other.
+    fn name_is_hidden(&self, parent: Option<&str>, name_key: &str) -> Result<bool> {
+        let Some(skipped) = self.skipped().filter(|s| !s.is_empty()) else { return Ok(false) };
+        let some = match parent {
+            Some(p) if self.hidden(p)? => self.remote_children(p)?,
+            _ => skipped.iter().cloned().collect(),
+        };
+        for id in some {
+            if let Some(r) = self.remote(&id)?
+                && !r.deleted
+                && r.kind.is_dir()
+                && r.parent.as_deref() == parent
+                && name::key(&r.name) == name_key
+                && self.base(&id)?.is_none()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Where an entry is on disk according to `base`. `None` if it, or a directory above it, is unknown.
     fn base_path(&self, id: Option<&str>) -> Result<Option<String>> {
         let Some(id) = id else { return Ok(Some(String::new())) };
@@ -78,6 +126,7 @@ pub struct MemState {
     children: HashMap<Parent, BTreeMap<EntryId, ()>>,
     names: HashMap<(Parent, String), HashSet<EntryId>>,
     pub remote: HashMap<EntryId, Remote>,
+    pub skipped: HashSet<EntryId>,
 }
 
 impl MemState {
@@ -108,6 +157,12 @@ impl State for MemState {
     }
     fn remote(&self, id: &str) -> Result<Option<Remote>> {
         Ok(self.remote.get(id).cloned())
+    }
+    fn skipped(&self) -> Option<&HashSet<EntryId>> {
+        Some(&self.skipped)
+    }
+    fn remote_children(&self, id: &str) -> Result<Vec<EntryId>> {
+        Ok(self.remote.values().filter(|r| r.parent.as_deref() == Some(id)).map(|r| r.id.clone()).collect())
     }
     fn put_base(&mut self, b: Base) -> Result<()> {
         self.del_base(&b.id)?;
