@@ -82,7 +82,7 @@ fn what_was_on_its_way_out_does_not_become_a_deletion() {
         if left_out {
             c.skip(["dir".to_string()]).unwrap();
         }
-        c.restart().unwrap();
+        c.restart(2000).unwrap();
         c.skip([]).unwrap();
         c.saved.st.remote.values_mut().for_each(|r| r.deleted = false);
         let opt = Options { settle_ms: 0, ..Options::new(10_000) };
@@ -161,7 +161,7 @@ fn a_power_cut_during_a_round_is_not_an_edit() {
             }
 
             c.saved = saved;
-            c.restart().unwrap();
+            c.restart(2000).unwrap();
             let opt = Options { settle_ms: 0, ..Options::new(10_000) };
             c.prepare(&Marks::everything(), &opt, 1000, |_, _| false, |_, _, _| true).unwrap();
             let ops = c.outgoing().unwrap().map_or(vec![], |b| b.ops);
@@ -171,6 +171,25 @@ fn a_power_cut_during_a_round_is_not_an_edit() {
             assert!(c.fs.names(".trove/staging").unwrap().is_empty());
         }
     }
+}
+
+/// The power goes after a deletion was written down, before its old file is gone. The file does not come back
+/// into the folder, and as nothing knows its content any more, it is kept.
+#[test]
+fn a_deleted_file_does_not_come_back_after_a_power_cut() {
+    let mut c = Client::new(MemFs::new(true), Saved::default());
+    c.fs.write("a", b"one", 1000).unwrap();
+    let one = Base { stat: c.fs.stat("a").unwrap().unwrap().stat, ..base("1", None, "a", Some(hash("one"))) };
+    c.saved.put_base(one.clone()).unwrap();
+    c.saved.st.remote.insert("1".into(), Remote { deleted: true, content: None, ..remote(&one) });
+    c.saved.pending.insert("1".to_string());
+    let applied = c.apply(2000, |_| false, |_, _| Get::Later).unwrap();
+    assert_eq!(applied.old.len(), 1);
+
+    c.restart(3000).unwrap();
+    assert!(c.fs.tree().is_empty(), "{:?}", c.fs.tree());
+    assert!(c.fs.names(".trove/staging").unwrap().is_empty());
+    assert_eq!(c.fs.names(".trove/kept").unwrap(), ["3000-1-file"]);
 }
 
 /// A file that is online only, of a content that nobody has any more, under a deleted entry of another content.

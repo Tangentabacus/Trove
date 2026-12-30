@@ -502,7 +502,7 @@ impl Sim {
         })();
         if self.clients[i].fs.reboot() {
             self.clients[i].saved = saved;
-            self.clients[i].restart().map_err(|e| format!("restart: {e}"))?;
+            self.clients[i].restart(now).map_err(|e| format!("restart: {e}"))?;
             return Ok(());
         }
         run.map_err(|e| format!("device {i}: {e}"))

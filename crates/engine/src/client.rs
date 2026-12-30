@@ -262,15 +262,23 @@ impl<F: Fs, S: Store> Client<F, S> {
     }
 
     /// Puts the disk in order after a start, clean or not.
-    pub fn restart(&mut self) -> Result<()> {
+    pub fn restart(&mut self, now_ms: i64) -> Result<()> {
         let (st, fs) = (&self.saved, &self.fs);
         let forget = apply::recover(fs, st, |id, path, hash, done| {
             // The server has every content that `remote` or `base` ever named.
             let known = done || st.on_server(hash)? || st.base(id)?.is_some_and(|b| b.content == Some(*hash));
             if known {
                 fs.remove(path)?;
+                return Ok(true);
             }
-            Ok(known)
+            if st.base(id)?.is_some() {
+                return Ok(false);
+            }
+            // That the entry is gone was written down, and only its old file is left. It must not come back
+            // into the folder. No content is known for it any more, so it is kept.
+            let _ = fs.mkdir(KEPT);
+            fs.unmark(path);
+            Ok(fs.rename(path, &format!("{KEPT}/{now_ms}-{id}-file")).is_ok())
         })?;
         for id in forget {
             self.saved.del_base(&id)?;

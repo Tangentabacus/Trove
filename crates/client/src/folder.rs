@@ -537,7 +537,7 @@ impl Worker {
         }
         let mut client = Client::new(disk.clone(), store);
         client.saved.begin()?;
-        client.restart()?;
+        client.restart(now_ms())?;
         client.skip(self.folder.skip.iter().cloned())?;
         // Downloads that nobody wants any more.
         for n in disk.names(STAGING)? {
