@@ -35,7 +35,7 @@ You need Windows 10 (version 1809 or later) or Windows 11. You do not need to be
 
 Trove then runs in the background and starts by itself when you sign in. The icon next to the clock shows how it is doing.
 
-**To update**, run the newer installer over the old one. **To remove it**, use Windows' list of installed apps. Your files stay either way. Files that are online only leave the computer when you remove Trove, and stay on the server.
+**To update**, click **Update** when Trove tells you that there is a new version. Tick **Always automatically update Trove**, and it does this by itself from then on. **To remove it**, use Windows' list of installed apps. Your files stay either way. Files that are online only leave the computer when you remove Trove, and stay on the server.
 
 ## Keys and computers
 

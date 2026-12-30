@@ -373,6 +373,8 @@ const overview = s => {
     ...g.problems.map(problem),
     g.more > 0 && h('p.soft.small', `and ${count(g.more, 'more problem')}, which show up here when these are settled.`),
     !s.paused && s.moving.length > 0 && h('div.card.events', s.moving.map(moving)),
+    s.update?.version && h('div.note', h('div.row', h('div.grow', h('b', `Trove ${s.update.version} is ready`), h('div.small', 'Updating takes a few seconds.')),
+      button('Update', () => ask('update'), 'main'))),
     ...s.folders.map(folder),
     h('div.row', button('Add a folder', () => choose(false)), button('Check everything now', async () => { await ask('sync'); await tick(); }),
       g.ignored > 0 && button(`Show ${count(g.ignored, 'ignored file')}`, async () => { await ask('ignore_nothing'); await tick(); }, 'plain')),
@@ -384,7 +386,9 @@ const overview = s => {
           if (!await sure('Disconnect this computer?', 'Trove stops syncing here and forgets the server. Files that are on this computer stay here. Files that are online only leave this computer and stay on the server.', 'Disconnect', 'danger')) return;
           await ask('disconnect'); view = null; await tick();
         }, 'danger'))),
-    h('p.soft.small', `Trove ${s.version}`)].filter(Boolean));
+    h('div.row.soft.small', h('span.grow', `Trove ${s.version}`),
+      s.update && h('label.row', h('input', { type: 'checkbox', checked: s.update.always, onchange: async e => { try { await ask('always_update', { on: e.target.checked }); } catch (x) { await tell('That did not work', x.message); } await tick(); } }), 'Always automatically update Trove')),
+  ].filter(Boolean));
   if (view === 'main') { scrollTo(0, at); if (now) (alike(now)[nth] ?? alike(now)[0])?.focus(); } else scrollTo(0, 0);
   view = 'main'; shown = key;
 };

@@ -35,6 +35,19 @@ jobs:
         with:
           command: check licenses sources
 
+  # Finds out before a release whether its updates will be accepted. Pull requests from forks get no secrets.
+  update-key:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The secret and the public key belong together
+        run: |
+          [ -n "$UPDATE_KEY" ] || { echo "::error::The secret UPDATE_KEY is missing."; exit 1; }
+          grep -q "KEY: &str = \"$(deploy/windows/sign.sh --public)\"" crates/client/src/update.rs || { echo "::error::UPDATE_KEY does not belong to the key in crates/client/src/update.rs."; exit 1; }
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+
   programs:
     runs-on: ubuntu-latest
     strategy:
@@ -105,6 +118,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked -p trove-core -p trove-engine -p trove-client -p trove-app --all-targets -- -D warnings
       - run: cargo test --locked -p trove-core -p trove-engine -p trove-client --no-fail-fast
+      - run: cargo test --locked -p trove-client --test update -- --ignored
 
   installer:
     runs-on: windows-latest
@@ -116,12 +130,20 @@ jobs:
         with:
           name: trove-setup
           path: dist/
+      # The same as a much later version, which the installed one updates itself to.
+      - run: sed -i 's/^version = .*/version = "99.0.0"/' Cargo.toml && cargo update --workspace
+        shell: bash
+      - run: deploy\windows\build.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: trove-setup-next
+          path: dist/Trove-Setup-99.0.0.exe
 
   # Installs it, syncs with a real server, updates it and removes it.
   install:
     needs: [programs, installer]
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -132,8 +154,19 @@ jobs:
         with:
           name: trove-server-linux-x86_64
           path: got
+      - uses: actions/download-artifact@v8
+        with:
+          name: trove-setup-next
+          path: updates/download/v99.0.0
+      - name: Make a release for it, signed with a key for this run only
+        shell: bash
+        run: |
+          export UPDATE_KEY=$(openssl genpkey -algorithm ed25519 -outform DER | base64 -w0)
+          mkdir -p updates/latest/download
+          deploy/windows/sign.sh updates/download/v99.0.0/Trove-Setup-99.0.0.exe > updates/latest/download/windows.update
+          deploy/windows/sign.sh --public > updates/key
       - run: wsl --install -d Ubuntu --no-launch
-      - run: deploy\windows\test.ps1 -Setup (Get-Item got\Trove-Setup*).FullName -Server (Get-Item got\trove-server*).FullName
+      - run: deploy\windows\test.ps1 -Setup (Get-Item got\Trove-Setup*).FullName -Server (Get-Item got\trove-server*).FullName -Updates updates
       - uses: actions/upload-artifact@v7
         if: always()
         with:

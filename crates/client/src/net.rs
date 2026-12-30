@@ -282,7 +282,7 @@ impl From<Fail> for Broken {
 }
 
 /// The innermost cause, which is the one that says something.
-fn reason(e: &dyn std::error::Error) -> String {
+pub(crate) fn reason(e: &dyn std::error::Error) -> String {
     let mut e = e;
     while let Some(s) = e.source() {
         e = s;
