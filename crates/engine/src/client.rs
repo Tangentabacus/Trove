@@ -540,6 +540,7 @@ impl<F: Fs, S: Store> Client<F, S> {
         }
         for id in &sel.forget {
             st.del_base(id)?;
+            st.add_pending(id)?;
         }
         let leftover = sel.leftover;
         let mut out = Applied {

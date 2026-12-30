@@ -104,6 +104,30 @@ fn two_items_never_share_a_name() {
     assert_eq!(sel.actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["1"]);
 }
 
+/// `base` can be behind the disk, after moves that were only partly sent.
+#[test]
+fn nothing_is_placed_in_a_directory_that_is_not_there() {
+    let fs = MemFs::new(true);
+    let mut st = Saved::default();
+    st.put_base(base("gone", None, "d", None)).unwrap();
+    // This one is in a directory that `base` does not know.
+    st.put_base(base("orphan", Some("nowhere"), "o", None)).unwrap();
+    for b in [
+        base("gone", None, "d", None),
+        base("orphan", Some("nowhere"), "o", None),
+        base("in-gone", Some("gone"), "x", None),
+        base("in-orphan", Some("orphan"), "x", None),
+        base("free", None, "x", None),
+    ] {
+        st.st.remote.insert(b.id.clone(), remote(&b));
+    }
+    let ids = ["in-gone", "in-orphan", "free"].map(String::from);
+    let sel = select(&fs, &st, ids, |_, _, _| Ok(Get::Missing)).unwrap();
+    assert_eq!(sel.actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["free"]);
+    assert!(sel.look.dirs.contains(&None), "the place of the missing directory is looked at");
+    assert_eq!(sel.forget, ["orphan"], "it arrives again");
+}
+
 /// A file that is online only, of a content that nobody has any more, under a deleted entry of another content.
 #[test]
 fn an_empty_shell_of_a_deleted_entry_is_stale() {

@@ -340,6 +340,7 @@ impl<F: Fs> Shelf<F> {
         for id in &sel.settled {
             self.pending.remove(id);
         }
+        self.pending.extend(sel.forget.iter().cloned());
         if !sel.forget.is_empty() {
             db.write_at(now, Actor::none(), |tx| {
                 let mut st = LibState { c: tx.c, folder: &fid };

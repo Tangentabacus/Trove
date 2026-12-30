@@ -95,7 +95,9 @@ pub fn select<F: Fs, S: State>(
             }
             None => None,
             Some(b) if r.matches(&b) => {
-                sel.settled.push(id);
+                // In a directory that `base` does not know, it is at no place at all.
+                let there = st.base_path(Some(&id))?.is_some();
+                if there { &mut sel.settled } else { &mut sel.forget }.push(id);
                 continue;
             }
             Some(b) => {
@@ -139,6 +141,8 @@ pub fn select<F: Fs, S: State>(
     let mut names: HashMap<EntryId, HashMap<String, String>> = HashMap::new();
     let mut top_names: Option<HashMap<String, String>> = None;
     let mut checked = HashSet::new();
+    // Whether the parents that stay where they are, are there.
+    let mut dirs: HashMap<EntryId, bool> = HashMap::new();
     loop {
         let mut bad = Vec::new();
         for (id, (r, from, _)) in &cand {
@@ -168,9 +172,28 @@ pub fn select<F: Fs, S: State>(
             }
             // The parent has to be on this disk, now or after this round.
             if let Some(p) = &r.parent {
-                let there = match cand.get(p) {
-                    Some((pr, ..)) => !pr.deleted,
-                    None => st.base(p)?.is_some(),
+                let there = match (cand.get(p), dirs.get(p)) {
+                    (Some((pr, ..)), _) => !pr.deleted,
+                    (None, Some(known)) => *known,
+                    (None, None) => {
+                        // `base` can be behind the disk. Another directory may be about to take the place.
+                        let there = match (st.base(p)?, st.base_path(Some(p))?) {
+                            (Some(b), Some(path)) => {
+                                let there = is_dir_at(fs, &path);
+                                if !there {
+                                    sel.look.dirs.insert(b.parent);
+                                }
+                                there
+                            }
+                            (Some(_), None) => {
+                                sel.forget.push(p.clone());
+                                false
+                            }
+                            (None, _) => false,
+                        };
+                        dirs.insert(p.clone(), there);
+                        there
+                    }
                 };
                 if !there {
                     bad.push(id.clone());
