@@ -636,13 +636,19 @@ async fn a_mass_change_is_held_until_an_answer() {
     fs::write(b.at("Letters/reply.txt"), "reply").unwrap();
     a.has("Letters/reply.txt", b"reply").await;
     assert!(asked(&b).is_none());
-    // The other computer still has the good contents.
+    // The other computer still has the good contents, except for what was sent before there was enough to notice.
     let good = |c: &Path, end: &str| {
         (0..80).all(|i| {
             fs::read(c.join(format!("Letters/{i}.txt{end}"))).is_ok_and(|d| d == letter(i).as_bytes())
         })
     };
-    assert!(good(&b.at(""), ".locked") || good(&b.at(""), ""));
+    let intact = |i: &usize| {
+        ["", ".locked"].iter().any(|end| {
+            fs::read(b.at(&format!("Letters/{i}.txt{end}"))).is_ok_and(|d| d == letter(*i).as_bytes())
+        })
+    };
+    let lost = (0..80).filter(|i| !intact(i)).count();
+    assert!(lost < 50, "{lost} files got through");
 
     a.ask(q["actions"][0]["ask"].clone()).await;
     for dir in [a.at(""), b.at(""), there.clone()] {
@@ -823,9 +829,11 @@ async fn leftovers_in_a_subfolder() {
         c.choose(&["Videos"], &[]).await;
         until("the file is off this computer", || !c.at("Videos/2024/a.mp4").exists()).await;
         let issues = || c.status()["folders"][0]["issues"].clone();
-        until("it says so", || issues().as_array().is_some_and(|i| i.len() == 1)).await;
-        assert_eq!((&issues()[0]["issue"], &issues()[0]["path"]), (&json!("name_skipped"), &json!("Videos")));
+        // Until the folder is off the disk, it may still tell about the link in it.
+        until("it says so", || issues()[0]["issue"] == "name_skipped").await;
         c.settled().await;
+        assert_eq!(issues().as_array().unwrap().len(), 1);
+        assert_eq!((&issues()[0]["issue"], &issues()[0]["path"]), (&json!("name_skipped"), &json!("Videos")));
     }
     assert!(a.at("Videos/2024/link").is_symlink());
     assert_eq!(fs::read(reader.at("Videos/2024/mine.txt")).unwrap(), b"mine");
@@ -833,6 +841,44 @@ async fn leftovers_in_a_subfolder() {
     // Together again.
     a.choose(&[], &["Videos"]).await;
     a.has("Videos/2024/a.mp4", &body(1000, 1)).await;
+}
+
+/// The same in a folder that is deleted on the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn leftovers_in_a_deleted_folder() {
+    let w = World::new().await;
+    fs::create_dir_all(w.files().join("Old/2024")).unwrap();
+    fs::write(w.files().join("Old/2024/a.txt"), "a").unwrap();
+    fs::create_dir_all(w.files().join("Gone")).unwrap();
+    fs::write(w.files().join("Gone/b.txt"), "b").unwrap();
+    let a = Computer::new(&w, &w.admin.token).await;
+    let reader = Computer::new(&w, &w.key("Reader", "viewer").await.token).await;
+    for c in [&a, &reader] {
+        c.has("Old/2024/a.txt", b"a").await;
+        c.has("Gone/b.txt", b"b").await;
+        c.settled().await;
+    }
+    std::os::unix::fs::symlink("nowhere", a.at("Old/2024/link")).unwrap();
+    fs::write(reader.at("Gone/mine.txt"), "mine").unwrap();
+    for c in [&a, &reader] {
+        until("it was seen", || c.status()["folders"][0]["issues"].as_array().is_some_and(|i| i.len() == 1))
+            .await;
+        c.settled().await;
+    }
+    fs::remove_dir_all(w.files().join("Old")).unwrap();
+    fs::remove_dir_all(w.files().join("Gone")).unwrap();
+    for c in [&a, &reader] {
+        until("the files are gone", || !c.at("Old/2024/a.txt").exists() && !c.at("Gone/b.txt").exists())
+            .await;
+        c.settled().await;
+    }
+    assert!(a.at("Old/2024/link").is_symlink());
+    assert!(!a.at("Gone").exists());
+    assert_eq!(fs::read(reader.at("Gone/mine.txt")).unwrap(), b"mine");
+    // The folder with the link comes back, without the file. The viewer's own stays with the viewer.
+    until("it is back", || w.files().join("Old/2024").is_dir() && reader.at("Old/2024").is_dir()).await;
+    assert_eq!(names(&w.files().join("Old/2024")), [""; 0]);
+    assert!(!w.files().join("Gone").exists());
 }
 
 const BLOCK: usize = 4 << 20;

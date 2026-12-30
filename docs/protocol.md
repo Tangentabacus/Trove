@@ -303,7 +303,7 @@ For `missing_content`, upload it and try again in a new batch. Other rejections 
 An entry is **clean** when its place and content on disk equal `base`. Only clean entries, and entries new to this device, are changed. A dirty entry waits until it has been pushed.
 
 1. Take every clean entry where `remote` differs from `base`. An entry inside a skipped subfolder (§7.6) counts as deleted here. Queue downloads for contents this device lacks.
-2. Drop those that cannot be done yet: the content is still downloading, the target name is held by an item not in this set, the parent is not on this device, a directory to delete still has other children, or a directory would end up inside itself. Repeat until nothing more drops. A later loop handles them.
+2. Drop those that cannot be done yet: the content is still downloading, the target name is held by an item not in this set, the parent is not on this device, a directory to delete still has other children, or a directory would end up inside itself. Repeat until nothing more drops. A later loop handles them. If all that keeps a deleted directory is something that can never be pushed, such as a link or a viewer's own files, it leaves `base` and stays on this disk as a new directory. An editor's device then pushes it again, without what was deleted from it.
 3. Move aside everything that moves or is deleted, then place everything, parents first.
 4. Update `base` for each entry as it is finished.
 

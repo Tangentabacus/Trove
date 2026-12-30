@@ -347,7 +347,8 @@ if ($moved) {
     Until 'the missing folder is noticed again' 60 { (Health).problems.actions.view -contains 'locate' }
     $files = "$env:USERPROFILE\Trove\Files"
     Press @{ do = 'locate'; folder_id = $id; path = $files }
-    Until 'it goes on under its new name' 90 { (Health).state -eq 'ok' }
+    # Health says nothing about a folder that is only just being opened. Its files can be read once it is open.
+    Until 'it goes on under its new name' 90 { (Health).state -eq 'ok' -and ((Status).folders | Where-Object folder_id -eq $id).state -eq 'ok' }
     if (-not (Online "$files\online only.bin")) { throw 'Renaming the folder downloaded the file, or lost it' }
     if (-not (Sidebar)) { throw 'The renamed folder is not in the sidebar' }
     $sum = (wsl -u root -- sh -c "sha256sum '/root/trove/files/Files/online only.bin'").Split(' ')[0]

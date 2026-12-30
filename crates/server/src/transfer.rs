@@ -659,15 +659,18 @@ struct Ready {
 fn open(app: &App, folder: &str, hash: &Hash) -> Result<Ready> {
     let disk = app.disk(folder)?;
     // The worker may move the file between looking and opening. A new file has left staging/ before the
-    // database says so, and on a busy hard disk flushing in between can take seconds.
+    // database says so, and on a busy hard disk flushing in between can take seconds. The one that it
+    // replaced is then neither where the database has it nor known to be an old version.
     let (start, mut nap) = (Instant::now(), Duration::from_millis(5));
     loop {
         let found = app.db.read(|c| {
             let Some(k) = index::content(c, hash)? else { return Ok(None) };
-            Ok(locate(&*disk, c, folder, hash)?.map(|p| (p, k)))
+            let place = locate(&*disk, c, folder, hash)?;
+            Ok((place.is_some() || index::available(c, folder, hash)?).then_some((place, k)))
         })?;
-        let Some((Place { path, .. }, (size, blocks))) = found else { break };
-        if let Ok(f) = disk.open_file(&path)
+        let Some((place, (size, blocks))) = found else { break };
+        if let Some(Place { path, .. }) = place
+            && let Ok(f) = disk.open_file(&path)
             && f.metadata().is_ok_and(|m| m.is_file() && m.len() == size)
         {
             return Ok(Ready { file: Arc::new(f), size, blocks: Arc::new(blocks) });

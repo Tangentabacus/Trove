@@ -88,7 +88,8 @@ impl Remote {
         let (port, secret) = text.trim().split_once(' ').ok_or("the control file is damaged")?;
         let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port.parse()?))?;
         s.set_nodelay(true)?;
-        s.set_read_timeout(Some(Duration::from_secs(5)))?;
+        // Long enough for an engine on a computer whose disk is busy.
+        s.set_read_timeout(Some(Duration::from_secs(30)))?;
         let mut lines = BufReader::new(s.try_clone()?);
         let mut line = String::new();
         (&mut lines).take(200).read_line(&mut line)?;
