@@ -236,7 +236,7 @@ Not there yet, and described above as if it were:
 
 ## 11. Updates
 
-Windows only so far. `Trove.exe` looks for a new release half a minute after it starts and then every 6 hours. It downloads the installer first and asks afterwards, so that updating takes seconds:
+Windows only so far. `Trove.exe` looks for a new release half a minute after it starts and then every 6 hours, or sooner after something went wrong. It downloads the installer first and asks afterwards, so that updating takes seconds:
 
 > **There's a new version of Trove. Do you want to update?**
 > ☐ Always automatically update Trove

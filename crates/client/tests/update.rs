@@ -160,6 +160,25 @@ fn settings_are_kept_and_damage_means_asking() {
     assert_eq!(Settings::load(&w.home), Settings::default());
 }
 
+/// Virus scanners open new files for a moment, in a way that keeps everybody else from replacing them.
+#[cfg(windows)]
+#[test]
+fn settings_are_saved_although_a_scanner_has_them_open() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let w = World::new("held");
+    Settings { trying: Some("1.2.3".into()), ..Settings::default() }.save(&w.home).unwrap();
+    let only_reading = 1;
+    let held =
+        fs::OpenOptions::new().read(true).share_mode(only_reading).open(w.home.join("update.json")).unwrap();
+    let free = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        drop(held);
+    });
+    Settings { always: true, ..Settings::default() }.save(&w.home).unwrap();
+    free.join().unwrap();
+    assert_eq!(Settings::load(&w.home), Settings { always: true, ..Settings::default() });
+}
+
 /// Whether GitHub, and wherever it keeps the files, can be reached in the way that updates need.
 #[test]
 #[ignore = "needs the internet"]

@@ -116,7 +116,9 @@ impl Updater {
                 s.later = Some((v.clone(), now_ms() + DAY));
             }
             // First of all, because whatever ends this program now would make it look like a failure.
-            let _ = s.save(&app.home);
+            if let Err(e) = s.save(&app.home) {
+                log(app, &format!("cannot save how the update went: {e}"));
+            }
             if failed {
                 log(app, &format!("the update to {v} did not work"));
             } else {
@@ -138,7 +140,7 @@ impl Updater {
         // Signing in is busy enough.
         std::thread::sleep(Duration::from_secs(30));
         // By the clock on the wall, so that time asleep counts.
-        let (mut next, mut since, mut said) = (0, 0, String::new());
+        let (mut next, mut since, mut said, mut fails) = (0, 0, String::new(), 0);
         loop {
             let now = now_ms();
             // The second part is for a clock that was set back.
@@ -159,7 +161,15 @@ impl Updater {
                     log(app, &words);
                     said = words;
                 }
-                next = now + if found.is_ok() { 6 * 60 * MINUTE } else { 60 * MINUTE };
+                fails = if found.is_ok() { 0 } else { fails + 1 };
+                // Often it is over in a moment, such as a network that is not up yet.
+                next = now
+                    + match fails {
+                        0 => 6 * 60 * MINUTE,
+                        1 => MINUTE,
+                        2 => 5 * MINUTE,
+                        _ => 60 * MINUTE,
+                    };
                 if let Ok(u) = found {
                     let mut old = lock(&self.found);
                     if *old != u {
