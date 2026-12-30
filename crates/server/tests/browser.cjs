@@ -525,6 +525,17 @@ let failed = 0;
       await p.click('.toast button:text-is("Undo")');
       await p.waitForSelector('.item:has-text("extra.txt")');
       await wait('that was not undone', () => letters().length === 58);
+      // When only an empty directory is new, it can go too.
+      await p.waitForTimeout(1100);
+      const now = await p.evaluate(() => { const t = new Date(); return new Date(t - t.getTimezoneOffset() * 6e4).toISOString().slice(0, 19); });
+      await p.waitForTimeout(1100);
+      await call(laptop.token, 'POST', `folders/${folder}/entries`, { path: '/Letters/Empty' });
+      await p.waitForSelector('.item:has-text("Empty")');
+      await p.click('main button:text-is("Restore to a date")');
+      await p.evaluate(v => { const e = document.querySelector('dialog input[type=datetime-local]'); e.value = v; e.dispatchEvent(new Event('change')); }, now);
+      await p.check('dialog label:has-text("Also move 1 folder added since then") input');
+      await p.click('dialog button:text-is("Restore")');
+      await p.waitForSelector('.item:has-text("Empty")', { state: 'detached' });
       await p.click('.side a:has(span:text-is("Keys and computers"))');
       await p.waitForTimeout(300);
     });
