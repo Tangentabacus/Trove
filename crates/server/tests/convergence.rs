@@ -978,3 +978,31 @@ fn an_edit_renamed_in_an_unfinished_scan_is_kept() {
         }
     }
 }
+
+/// Two devices move two directories into each other. One of them had to step aside first.
+#[test]
+fn a_move_that_would_cycle_leaves_no_temporary_name() {
+    let s = Sim::new(1, false);
+    let send = |batch: u64, ops: Vec<Op>| -> BatchResponse {
+        let body = serde_json::to_vec(&Batch { batch, ops }).unwrap();
+        let r = s.db.write_at(s.t, actor(0), |tx| sync::submit(tx, folder(), "dev_0", &body)).unwrap();
+        serde_json::from_slice(&r.0).unwrap()
+    };
+    let (a, b) = (trove_core::id::new("ent_", T0), trove_core::id::new("ent_", T0));
+    let make = |id: &String, name: &str| Op::Create {
+        entry_id: id.clone(),
+        kind: trove_core::proto::Kind::Dir,
+        parent_id: None,
+        name: name.into(),
+        data: None,
+    };
+    let to = |id: &String, parent_id: Option<&String>, name: &str| Op::Move {
+        entry_id: id.clone(),
+        parent_id: parent_id.cloned(),
+        name: name.into(),
+    };
+    send(1, vec![make(&a, "a"), make(&b, "b"), to(&b, Some(&a), "b")]);
+    let temp = format!("{}{a}", trove_core::name::TEMP_PREFIX);
+    send(2, vec![to(&a, None, &temp), to(&a, Some(&b), "new")]);
+    assert_eq!(s.index_tree(), [("new".to_string(), None), ("new/b".to_string(), None)]);
+}

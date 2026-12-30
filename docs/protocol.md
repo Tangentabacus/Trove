@@ -190,7 +190,7 @@ If an earlier operation in the batch was merged into another entry, later refere
 | Case | Result |
 |---|---|
 | The entry is deleted | `superseded: deleted` |
-| The target is inside the entry itself | `superseded: would_cycle` |
+| The target is inside the entry itself | `superseded: would_cycle`. An entry with a temporary name (§7.3) gets the name that was sent, where it is |
 | The target name is taken | Move it under a conflict name. `applied` |
 | Otherwise | `applied` |
 
