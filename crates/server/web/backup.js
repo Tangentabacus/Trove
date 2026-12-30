@@ -1,5 +1,5 @@
 // The second copy of everything: how it goes, setting it up, and bringing a server back from it.
-import { api, h, add, sign, button, attempt, confirm, form, field, size, count, ago, moment, wait } from '/lib.js';
+import { Failure, api, h, add, sign, button, attempt, confirm, form, field, size, count, ago, moment, wait, copy } from '/lib.js';
 
 // How to give Trove another disk, by the system it runs on.
 const mount = host => ({
@@ -24,7 +24,48 @@ export function cloud(now = {}, first = false) {
 }
 
 const keep = days => field('Keep replaced and deleted files in the backup for (days)', h('input', { type: 'number', name: 'keep_days', min: '1', max: '3650', required: true, value: days ?? 90 }));
-const send = kind => ({ keep_days, ...v }) => api('PUT', 'backup', { kind, ...v, keep_days: +keep_days });
+const send = kind => ({ keep_days, encrypted, password2, saved, ...v }) => {
+  if (encrypted && v.password !== password2) throw new Failure(0, { message: 'The two passwords are not the same.' });
+  if (!encrypted) delete v.password;
+  return api('PUT', 'backup', { kind, ...v, encrypted: !!encrypted, keep_days: +keep_days });
+};
+
+// Easy to copy from paper: no letters that look alike.
+function strong() {
+  const from = 'abcdefghjkmnpqrstuvwxyz23456789', out = [];
+  while (out.length < 24) for (const n of crypto.getRandomValues(new Uint8Array(32))) if (n < 248 && out.length < 24) out.push(from[n % 31]);
+  return out.join('').match(/.{4}/g).join('-');
+}
+
+// Whether to encrypt, and with which password. `b` is the backup there is so far.
+function encryption(b) {
+  const had = !!b.target && b.encrypted;
+  const input = name => h('input', { type: 'password', name, minlength: '12', autocomplete: 'new-password', spellcheck: 'false', autocapitalize: 'off' });
+  const one = input('password'), two = input('password2');
+  const saved = h('input', { type: 'checkbox', name: 'saved' });
+  const box = h('input', { type: 'checkbox', name: 'encrypted', checked: had });
+  const made = h('div');
+  const make = button('Make a strong one', () => {
+    one.value = two.value = strong();
+    made.replaceChildren(h('div.row.spaced', h('code.grow', one.value), button('Copy', () => copy(one.value))));
+    need();
+  });
+  const more = h('div.more', had && h('p.small.soft', 'Leave this empty to keep the password as it is.'),
+    field(had ? 'New password' : 'Password', one, 'At least 12 characters.'), field('The same again', two), make, made,
+    h('p.small.warn.spaced', 'Without this password, nobody can open the backup when the server is gone, and nobody can reset it. Keep it somewhere other than on this server.'),
+    h('label.row', saved, h('span.grow', 'I have saved the password in a safe place')));
+  const change = h('p.small.soft', `The next backup starts from the beginning. The ${had ? 'encrypted one' : 'one that is not encrypted'} stays until you delete it.`);
+  const need = () => {
+    const now = box.checked && (!had || !!one.value || !!two.value);
+    more.hidden = !box.checked;
+    change.hidden = !b.target || box.checked === had;
+    for (const e of [one, two, saved]) { e.required = now; e.disabled = !box.checked; }
+  };
+  for (const e of [box, one, two]) e.addEventListener('input', need);
+  for (const e of [one, two]) e.addEventListener('input', () => made.replaceChildren());
+  need();
+  return [h('label.choice', box, h('span.grow', 'Encrypt the backup', h('span.hint', 'Good for cloud storage: nobody there can read your files or their names. The price: files open only with Trove and a password.'))), change, more];
+}
 
 function disk(b) {
   const at = b.target?.path ?? (b.choices.find(c => !c.same_disk) ?? b.choices[0])?.path;
@@ -32,11 +73,11 @@ function disk(b) {
     b.choices.map(c => h('label.choice', h('input', { type: 'radio', name: 'path', value: c.path, required: true, checked: c.path === at }),
       h('span.grow', h('span.mono', c.path), h('span.hint', `${size(c.free_bytes)} free of ${size(c.total_bytes)}${c.network ? ', on the network' : ''}`),
         c.same_disk && h('span.hint.warn', 'This is the disk that your files are on. If it breaks, the backup is lost with them.')))),
-    keep(b.keep_days),
+    encryption(b), keep(b.keep_days),
     h('details', h('summary', 'The disk I want is not here'), h('p.small', mount(b.host))),
   ], 'Start backing up', send('directory'));
 }
-const s3 = b => form('Back up to cloud storage', [...cloud(b.target?.kind === 's3' ? b.target : {}), keep(b.keep_days)], 'Start backing up', send('s3'));
+const s3 = b => form('Back up to cloud storage', [...cloud(b.target?.kind === 's3' ? b.target : {}), encryption(b), keep(b.keep_days)], 'Start backing up', send('s3'));
 
 // How far a copy, a check or a restore has come.
 export function progress(p) {
@@ -75,8 +116,10 @@ export async function backup(main, me) {
       ['Where', b.where], ['Last finished', b.finished_at ? `${moment(b.finished_at)} (${ago(b.finished_at)})` : 'Not yet'],
       b.finished_at && ['Holds', `${count(b.files, 'file')}, ${size(b.bytes)}`],
       b.finished_at && ['Last checked', !c ? 'Not yet' : c.damaged ? `${ago(c.at)}: ${count(c.damaged, 'file')} damaged. The next backup copies ${c.damaged === 1 ? 'it' : 'them'} again.` : `${ago(c.at)}: the database opens, and ${count(c.files, 'file')} read back unchanged`],
+      ['Encrypted', b.encrypted ? 'Yes, with your password' : 'No'],
       ['Keeps old files for', count(b.keep_days, 'day')],
     ].filter(Boolean).map(([k, v]) => h('tr', h('td.soft', k), h('td', v))))),
+    b.encrypted && b.open_copy && !p && h('div.note.spaced', h('b', 'There is still a copy that is not encrypted'), h('p', 'It is in the directory trove-backup, beside the new one in trove-backup-encrypted. Anybody who can read that place can read it. Delete it when you no longer need it.')),
     b.left_out > 0 && h('details.spaced', h('summary', `${count(b.left_out, 'file')} could not be read, so the backup has no new copy`), b.examples.map(e => h('p.small.mono', e))),
     admin && !b.restoring && h('div.row.spaced', button('Back up now', () => attempt(() => api('POST', 'backup/run', {}), 'The backup starts in a moment.').then(load), 'main', { disabled: !!p }),
       button('Change', () => change(b).then(ok => ok && load())),
@@ -86,7 +129,7 @@ export async function backup(main, me) {
   };
   const start = b => h('div.card', h('h2', 'Keep a second copy of everything'),
     h('p', 'Every night, Trove can copy your files and everything it needs itself to a second place. If the server or its disk dies, you can bring it all back from there.'),
-    h('p', 'The copies are ordinary files that any computer can open. Files you replace or delete stay in the backup for a while. After each backup, Trove reads files back to check that they are sound.'),
+    h('p', 'The copies are ordinary files that any computer can open, unless you choose to encrypt them. Files you replace or delete stay in the backup for a while. After each backup, Trove reads files back to check that they are sound.'),
     admin ? h('div.row', b.choices.length > 0 && button('Use a disk or share', () => disk(b).then(ok => ok && load()), 'main'), button('Use cloud storage', () => s3(b).then(ok => ok && load()), b.choices.length ? '' : 'main'))
       : h('p.soft', 'Somebody with an admin key can set it up.'),
     admin && !b.choices.length && h('div.note.spaced', h('b', 'To use another disk, or a share on another server'), h('p', mount(b.host), ' It then appears here.')));
@@ -100,11 +143,14 @@ export async function backup(main, me) {
     box.replaceChildren();
     add(box, b.target || b.restoring ? state(b) : start(b),
       b.finished_at && !b.restoring && h('div.card', h('h2', 'When something is lost'),
-        h('p', h('b', 'One file or directory: '), 'look in “Deleted files” first. If it is not there, copy it from the backup, where it has its own name under trove-backup/Files, or trove-backup/Older for earlier copies.'),
-        h('p', h('b', 'The whole server: '), 'install Trove on any machine, give it the backup, and choose “Bring a server back” on its first page.'),
+        h('p', h('b', 'One file or directory: '), 'look in “Deleted files” first. If it is not there, ', b.encrypted
+          ? 'enter this on the machine that runs Trove. It copies everything with that text in its path to the directory from-backup in Trove’s data, earlier copies too. Delete that directory afterwards.'
+          : 'copy it from the backup, where it has its own name under trove-backup/Files, or trove-backup/Older for earlier copies.'),
+        b.encrypted && h('pre', 'docker exec trove /trove-server read-backup --to /data/from-backup "part of the name"'),
+        h('p', h('b', 'The whole server: '), `install Trove on any machine, give it the backup${b.encrypted ? ' and its password' : ''}, and choose “Bring a server back” on its first page.`),
         h('p', h('b', 'A disk with folders on it: '), 'put in a new disk, and bring everything back here.'),
         admin && h('p', button('Bring everything back', () => restore(b)))),
-      b.target && h('p.small.soft', 'Whoever can read the backup can read every file in it, so keep it as safe as the server.'),
+      b.target && h('p.small.soft', b.encrypted ? 'The backup opens only with its password. If you forget it while this server still runs, choose a new one under Change.' : 'Whoever can read the backup can read every file in it, so keep it as safe as the server.'),
       h('details.own', { open }, h('summary', 'I use a backup program of my own'), own));
   };
   const s = await api('GET', 'status');
@@ -140,6 +186,12 @@ export async function bringBack(page, code, back) {
   const { found } = await api('POST', 'setup/backup', { code }, { token: '' });
   const look = async from => {
     const b = await api('POST', 'setup/backup', { code, ...from }, { token: '' });
+    if (b.locked) {
+      return page(1, `Password of the backup of ${b.server_name}`, [
+        h('p', `The backup of ${moment(b.finished_at)} is encrypted. Type the password that was chosen for it.`),
+        field('Password', h('input', { type: 'password', name: 'password', required: true, autocomplete: 'off' })),
+      ], { run: v => look({ ...from, encrypted: true, password: v.password }) }, choose);
+    }
     page(2, `Bring back ${b.server_name}`, [
       h('p', `This is the backup of ${moment(b.finished_at)}.`),
       h('table', h('tbody', b.folders.map(f => h('tr', h('td', f.name), h('td.soft', `${count(f.files, 'file')}, ${size(f.bytes)}`))))),
@@ -153,10 +205,10 @@ export async function bringBack(page, code, back) {
   };
   const other = () => page(1, 'Backup in cloud storage', cloud({}, true), { run: v => look({ kind: 's3', ...v }) }, choose);
   const choose = () => page(1, 'Where is the backup?', [
-    found.map((f, i) => h('label.choice', h('input', { type: 'radio', name: 'path', value: f.path, checked: !i }),
-      h('span.grow', f.server_name, h('span.hint', h('span.mono', f.path)), h('span.hint', `${moment(f.finished_at)}, ${count(f.files, 'file')}, ${size(f.bytes)}`)))),
-    h('label.choice', h('input', { type: 'radio', name: 'path', value: '', checked: !found.length }), h('span.grow', 'In cloud storage')),
-    h('details', { open: !found.length }, h('summary', 'It is on a disk or share that is not listed'), h('p.small', 'In Docker, add the disk to the container as /backup and start it again. The disk has to hold the directory trove-backup. Without Docker, mount the disk, or name its directory in TROVE_BACKUP.')),
-  ], { run: v => v.path ? look({ kind: 'directory', path: v.path }) : other() }, back);
+    found.map((f, i) => h('label.choice', h('input', { type: 'radio', name: 'place', value: String(i), checked: !i }),
+      h('span.grow', f.server_name, h('span.hint', h('span.mono', f.path)), h('span.hint', `${moment(f.finished_at)}, ${count(f.files, 'file')}, ${size(f.bytes)}${f.encrypted ? ', encrypted' : ''}`)))),
+    h('label.choice', h('input', { type: 'radio', name: 'place', value: '', checked: !found.length }), h('span.grow', 'In cloud storage')),
+    h('details', { open: !found.length }, h('summary', 'It is on a disk or share that is not listed'), h('p.small', 'In Docker, add the disk to the container as /backup and start it again. The disk has to hold the directory trove-backup or trove-backup-encrypted. Without Docker, mount the disk, or name its directory in TROVE_BACKUP.')),
+  ], { run: v => found[v.place] ? look({ kind: 'directory', path: found[v.place].path, encrypted: found[v.place].encrypted }) : other() }, back);
   choose();
 }

@@ -57,7 +57,7 @@ Trove switches between home and away by itself. Your files stay encrypted betwee
 
 ## Good to know
 
-- **Keep a second copy.** Under **Backup**, Trove copies everything to another disk, a network share or cloud storage (S3) every night, as ordinary files, and checks that it can be read. For a disk or share, add `-v /path/of/the/disk:/backup` to the first command. After a disaster, install Trove anywhere and choose **Bring a server back** on its first page.
+- **Keep a second copy.** Under **Backup**, Trove copies everything to another disk, a network share or cloud storage (S3) every night, as ordinary files, and checks that it can be read. For cloud storage, you can have it encrypted with a password of your own. For a disk or share, add `-v /path/of/the/disk:/backup` to the first command. After a disaster, install Trove anywhere and choose **Bring a server back** on its first page.
 - Trove is new. Keep another backup of anything you cannot lose.
 - One file that cannot sync never holds up the others. Trove lists it and says why.
 - Several people use one Windows computer? Tick **For everyone who uses this computer** when you add a folder. They all use one copy of it, and only you have to set it up. Windows asks for an administrator once.

@@ -6,7 +6,8 @@
 
 use super::{
     Mark, Plan, functions, list_dirs, open_places,
-    place::{Place, Verified, failed},
+    place::{Place, Store, Verified, failed},
+    seal::Held,
     tops,
 };
 use crate::{
@@ -42,11 +43,11 @@ fn sql<T>(r: rusqlite::Result<T>) -> io::Result<T> {
 
 /// Copies one file of the backup, if it is the one that is meant.
 pub fn read_back(place: &Place, at: &str, hash: &Hash, to: &mut dyn Write) -> io::Result<bool> {
-    let from = match (place.get(at), place) {
+    let from = match (place.get(at), &place.store) {
         (Ok(Some(f)), _) => f,
         (Ok(None), _) => return Ok(false),
         // What a disk cannot read is lost. A storage that does not answer may do so later.
-        (Err(_), Place::Dir(root)) if root.is_dir() => return Ok(false),
+        (Err(_), Store::Dir(root)) if root.is_dir() => return Ok(false),
         (Err(e), _) => return Err(e),
     };
     let mut from = Verified::new(from, *hash);
@@ -56,7 +57,7 @@ pub fn read_back(place: &Place, at: &str, hash: &Hash, to: &mut dyn Write) -> io
             Ok(0) => return Ok(true),
             Ok(n) => to.write_all(&buf[..n])?,
             Err(e) if e.kind() == io::ErrorKind::InvalidData => return Ok(false),
-            Err(_) if matches!(place, Place::Dir(root) if root.is_dir()) => return Ok(false),
+            Err(_) if matches!(&place.store, Store::Dir(root) if root.is_dir()) => return Ok(false),
             Err(e) => return Err(e),
         }
     }
@@ -165,7 +166,14 @@ fn waiting(data: &Path) -> PathBuf {
 }
 
 /// Fetches what the next start needs. Nothing of the running server changes.
-pub fn stage(data: &Path, place: &Place, mark: &Mark, plan: &Plan, secret: &str) -> io::Result<()> {
+pub fn stage(
+    data: &Path,
+    place: &Place,
+    mark: &Mark,
+    plan: &Plan,
+    secret: &str,
+    held: Option<&Held>,
+) -> io::Result<()> {
     let to = waiting(data);
     let kit = Kit::fetch(place, &data.join("backup/check"))?;
     let _ = fs::remove_dir_all(&to);
@@ -181,6 +189,9 @@ pub fn stage(data: &Path, place: &Place, mark: &Mark, plan: &Plan, secret: &str)
         super::fetch(place, &format!("Server/tls/{f}"), &to.join("tls").join(f))?;
     }
     fs::write(to.join("login"), secret)?;
+    if let Some(h) = held {
+        super::set_held(&to, h)?;
+    }
     // Written last: only with it does the next start use the rest.
     let text = serde_json::to_string(plan).map_err(io::Error::other)?;
     let mut f = fs::File::create(to.join("ready.tmp"))?;
@@ -398,6 +409,9 @@ pub fn adopt(data: &Path) -> Result<()> {
         }
     }
     super::set_secret(data, &fs::read_to_string(from.join("login"))?)?;
+    if let Some(h) = super::held(&from) {
+        super::set_held(data, &h)?;
+    }
     let db = Db::open(&data.join("trove.db"), 1)?;
     let before = db.read(|c| Ok(Before::read(data, c)))?;
     db.write(Actor::none(), |tx| {

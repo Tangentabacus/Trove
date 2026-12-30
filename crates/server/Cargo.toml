@@ -37,6 +37,8 @@ trove-core.workspace = true
 trove-engine.workspace = true
 webpki-roots = "1"
 lettre = { version = "0.11.27", default-features = false, features = ["smtp-transport", "builder", "rustls", "ring", "webpki-roots"] }
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 hyper = { version = "1", features = ["client", "http1", "http2"] }

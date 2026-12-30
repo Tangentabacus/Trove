@@ -1,11 +1,12 @@
 //! What people can do about the backup (docs/api.md §3).
 
 use super::{
-    KEEP_DAYS, Mark, Plan, job, mark,
+    KEEP_DAYS, Mark, Plan, held, held_for, job, mark,
     place::{Place, Target},
     plan, put_mark, report,
     restore::{Kit, stage},
-    secret, server_id, set_secret,
+    seal::Held,
+    secret, server_id, set_held, set_secret,
 };
 use crate::{
     app::{App, lock},
@@ -42,6 +43,8 @@ struct Form {
     access_key: String,
     secret_key: String,
     keep_days: Option<i64>,
+    encrypted: Option<bool>,
+    password: String,
 }
 
 fn bad(e: &io::Error) -> ApiError {
@@ -117,6 +120,7 @@ pub fn summary(app: &App, c: &Connection) -> Result<Value> {
         "target": p.as_ref().map(|p| &p.target),
         "where": p.as_ref().map(|p| p.target.words()),
         "keep_days": p.as_ref().map(|p| p.keep_days),
+        "encrypted": p.as_ref().is_some_and(|p| p.encrypted), "open_copy": r.open_copy,
         "finished_at": at(r.finished_at), "tried_at": at(r.tried_at), "error": r.error,
         "files": r.files, "bytes": r.bytes, "copied": r.copied, "left_out": r.left_out, "examples": r.examples,
         "check": r.check.map(|c| json!({"at": at(Some(c.at)), "files": c.files, "bytes": c.bytes, "damaged": c.damaged})),
@@ -140,7 +144,11 @@ fn set(call: &Call, f: &Form) -> Result<Value> {
     if target.is_cloud() && (secret.trim().is_empty() || f.access_key.trim().is_empty()) {
         return Err(ApiError::invalid("The key ID and the secret key of the storage are missing"));
     }
-    let place = Place::open(&target, &secret).map_err(|e| bad(&e))?;
+    let encrypted = f.encrypted.unwrap_or(old.as_ref().is_some_and(|o| o.encrypted));
+    if !encrypted && !f.password.is_empty() {
+        return Err(ApiError::invalid("There is a password, but the backup is not to be encrypted"));
+    }
+    let mut place = Place::open(&target, &secret, encrypted).map_err(|e| bad(&e))?;
     let here = server_id(app)?;
     let there = mark(&place).map_err(|e| bad(&e))?;
     if let Some(m) = there.as_ref().filter(|m| m.server_id != here) {
@@ -150,10 +158,22 @@ fn set(call: &Call, f: &Form) -> Result<Value> {
         ))
         .hint("Choose another disk. In a bucket, choose another directory."));
     }
-    place.probe().map_err(|e| bad(&e))?;
     let backup_id = there.as_ref().map_or_else(|| id::new("bak_", call.now), |m| m.backup_id.clone());
+    let key = if encrypted {
+        let h = key(app, there.as_ref(), &backup_id, &f.password)?;
+        place.unlock(h.seal().map_err(|e| bad(&e))?);
+        Some(h)
+    } else {
+        None
+    };
+    place.probe().map_err(|e| bad(&e))?;
+    let lock = key.as_ref().map(|k| k.lock.clone());
+    if let Some(m) = there.as_ref().filter(|m| m.lock != lock) {
+        put_mark(&place, &Mark { lock: lock.clone(), ..m.clone() }).map_err(|e| bad(&e))?;
+    }
     if there.is_none() {
         let m = Mark {
+            lock,
             backup_id: backup_id.clone(),
             server_id: here,
             server_name: app.config().server_name.clone(),
@@ -166,10 +186,14 @@ fn set(call: &Call, f: &Form) -> Result<Value> {
     if target.is_cloud() {
         set_secret(&app.data, &secret)?;
     }
+    if let Some(k) = &key {
+        set_held(&app.data, k)?;
+    }
     let same = old.as_ref().is_some_and(|o| o.backup_id == backup_id);
     let new = Plan {
         backup_id,
         keep_days: f.keep_days.or(old.as_ref().map(|o| o.keep_days)).unwrap_or(KEEP_DAYS),
+        encrypted,
         since: old.filter(|_| same).map_or(call.now, |o| o.since),
         target,
     };
@@ -181,13 +205,29 @@ fn set(call: &Call, f: &Form) -> Result<Value> {
         }
         let msg = format!("{} set up the backup to {words}", tx.who.label());
         tx.event(
-            Event::new("config.updated", msg)
-                .data(json!({"after": {"backup": words, "keep_days": new.keep_days}})),
+            Event::new("config.updated", msg).data(
+                json!({"after": {"backup": words, "keep_days": new.keep_days, "encrypted": encrypted}}),
+            ),
         )
     })?;
     app.backup.cancel.store(true, Ordering::Relaxed);
     app.backup.asked.store(true, Ordering::Relaxed);
     app.db.read(|c| get_backup(call, c))
+}
+
+/// The key of an encrypted backup: a new one, the one that this server has, or the one that the password opens.
+fn key(app: &App, there: Option<&Mark>, backup_id: &str, password: &str) -> Result<Held> {
+    let Some(m) = there else { return Held::new(backup_id, password).map_err(|e| bad(&e)) };
+    let known = held(&app.data).filter(|h| h.backup_id == backup_id);
+    match (known, &m.lock) {
+        (Some(h), _) if password.is_empty() => Ok(h),
+        (Some(h), _) => h.change(password).map_err(|e| bad(&e)),
+        (None, _) if password.is_empty() => {
+            Err(ApiError::invalid("There is an encrypted backup of this server already. Type its password"))
+        }
+        (None, Some(l)) => Held::open(backup_id, l, password).map_err(|e| bad(&e)),
+        (None, None) => Err(ApiError::invalid("The file backup.json in the backup is damaged")),
+    }
 }
 
 pub fn remove_backup(call: &Call, tx: &mut Tx) -> Result<Value> {
@@ -211,14 +251,32 @@ pub fn run_backup(call: &Call, c: &Connection) -> Result<Value> {
     Ok(json!({"started": true}))
 }
 
-/// Opens the backup that somebody wants to restore from.
+/// A finished backup that somebody wants to restore from. An encrypted one is not unlocked yet.
 fn found(app: &App, f: &Form) -> Result<(Target, Place, Mark)> {
     let target = app.db.read(|c| target(app, c, f))?;
-    let place = Place::open(&target, &f.secret_key).map_err(|e| bad(&e))?;
-    let m = mark(&place).map_err(|e| bad(&e))?.filter(|m| m.finished_at.is_some());
-    let m =
-        m.ok_or_else(|| ApiError::invalid(format!("There is no finished backup at {}", target.words())))?;
+    let mut best: Option<(Place, Mark)> = None;
+    for encrypted in [false, true].into_iter().filter(|e| f.encrypted.is_none_or(|f| f == *e)) {
+        let place = Place::open(&target, &f.secret_key, encrypted).map_err(|e| bad(&e))?;
+        // Of an encrypted and an ordinary one, the last is meant.
+        if let Some(m) = mark(&place).map_err(|e| bad(&e))?.filter(|m| m.finished_at.is_some())
+            && best.as_ref().is_none_or(|b| b.1.finished_at < m.finished_at)
+        {
+            best = Some((place, m));
+        }
+    }
+    let (place, m) =
+        best.ok_or_else(|| ApiError::invalid(format!("There is no finished backup at {}", target.words())))?;
     Ok((target, place, m))
+}
+
+fn unlock(place: &mut Place, m: &Mark, password: &str) -> Result<Option<Held>> {
+    let Some(lock) = m.lock.as_ref().filter(|_| place.encrypted) else { return Ok(None) };
+    if password.is_empty() {
+        return Err(ApiError::invalid("This backup is encrypted. Type its password"));
+    }
+    let h = Held::open(&m.backup_id, lock, password).map_err(|e| bad(&e))?;
+    place.unlock(h.seal().map_err(|e| bad(&e))?);
+    Ok(Some(h))
 }
 
 pub fn check_restore(call: Call, body: Body) -> Later<Response> {
@@ -228,20 +286,28 @@ pub fn check_restore(call: Call, body: Body) -> Later<Response> {
             crate::setup::open(&call.app, &f.code)?;
             if f.kind.is_empty() {
                 let v = call.app.db.read(|c| choices(&call.app, c))?;
-                let full = |v: &Value| {
+                let mut list = Vec::new();
+                for (v, encrypted) in v.iter().flat_map(|v| [(v, false), (v, true)]) {
                     let t = Target::Directory { path: v["path"].as_str().unwrap_or_default().into() };
-                    Place::open(&t, "").and_then(|p| mark(&p)).ok().flatten().filter(|m| m.finished_at.is_some())
-                };
-                let list: Vec<Value> = v.iter().filter_map(|v| Some((v, full(v)?))).map(|(v, m)| json!({
-                    "path": v["path"], "server_name": m.server_name, "finished_at": m.finished_at, "files": m.files, "bytes": m.bytes,
-                })).collect();
+                    let m = Place::open(&t, "", encrypted).and_then(|p| mark(&p)).ok().flatten();
+                    if let Some(m) = m.filter(|m| m.finished_at.is_some()) {
+                        list.push(json!({
+                            "path": v["path"], "encrypted": encrypted, "server_name": m.server_name,
+                            "finished_at": m.finished_at, "files": m.files, "bytes": m.bytes,
+                        }));
+                    }
+                }
                 return Ok(json!({"found": list}));
             }
-            let (_, place, m) = found(&call.app, &f)?;
+            let (_, mut place, m) = found(&call.app, &f)?;
+            if place.encrypted && f.password.is_empty() {
+                return Ok(json!({"server_name": m.server_name, "finished_at": m.finished_at, "encrypted": true, "locked": true}));
+            }
+            unlock(&mut place, &m, &f.password)?;
             let kit = Kit::fetch(&place, &call.app.data.join("backup/check")).map_err(|e| bad(&e))?;
             let folders: Vec<Value> = kit.folders().map_err(|e| bad(&e))?.into_iter()
                 .map(|(n, files, bytes)| json!({"name": n, "files": files, "bytes": bytes})).collect();
-            Ok(json!({"server_name": m.server_name, "finished_at": m.finished_at, "folders": folders}))
+            Ok(json!({"server_name": m.server_name, "finished_at": m.finished_at, "encrypted": place.encrypted, "folders": folders}))
         })
         .await?;
         Ok(json_reply(200, &v))
@@ -255,10 +321,12 @@ fn begin(
     place: &Place,
     m: &Mark,
     secret: &str,
+    key: Option<&Held>,
     keep_days: i64,
 ) -> Result<Value> {
-    let plan = Plan { backup_id: m.backup_id.clone(), target, keep_days, since: now_ms() };
-    stage(&app.data, place, m, &plan, secret).map_err(|e| bad(&e))?;
+    let encrypted = place.encrypted;
+    let plan = Plan { backup_id: m.backup_id.clone(), target, keep_days, since: now_ms(), encrypted };
+    stage(&app.data, place, m, &plan, secret, key).map_err(|e| bad(&e))?;
     app.backup.cancel.store(true, Ordering::Relaxed);
     app.restart.notify_one();
     Ok(json!({"restarting": true}))
@@ -269,8 +337,9 @@ pub fn run_restore(call: Call, body: Body) -> Later<Response> {
         let f = form(&call, body).await?;
         let v = blocking(move || {
             crate::setup::open(&call.app, &f.code)?;
-            let (target, place, m) = found(&call.app, &f)?;
-            begin(&call.app, target, &place, &m, &f.secret_key, KEEP_DAYS)
+            let (target, mut place, m) = found(&call.app, &f)?;
+            let key = unlock(&mut place, &m, &f.password)?;
+            begin(&call.app, target, &place, &m, &f.secret_key, key.as_ref(), KEEP_DAYS)
         })
         .await?;
         Ok(json_reply(200, &v))
@@ -286,7 +355,9 @@ pub fn restore_backup(call: Call, _: Body) -> Later<Response> {
             let place = super::open(app, &p).map_err(|e| bad(&e))?;
             let m = mark(&place).map_err(|e| bad(&e))?.filter(|m| m.finished_at.is_some());
             let m = m.ok_or_else(|| ApiError::invalid("No backup has finished yet"))?;
-            let v = begin(app, p.target.clone(), &place, &m, &secret, p.keep_days)?;
+            let key =
+                p.encrypted.then(|| held_for(&app.data, &p.backup_id)).transpose().map_err(|e| bad(&e))?;
+            let v = begin(app, p.target.clone(), &place, &m, &secret, key.as_ref(), p.keep_days)?;
             let msg = format!(
                 "{} brought the server back from the backup of {}",
                 call.actor.label(),
