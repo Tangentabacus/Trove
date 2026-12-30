@@ -1553,6 +1553,10 @@ async fn alerts() {
         (Some("my-topic"), Some("Trove: Alerts work"))
     );
     assert!(w.admin.get("/api/v1/alerts").await["failed"]["email"].is_string());
+    let ask = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "test_alerts", "arguments": {}}});
+    let v = w.admin.post("/mcp", ask).await;
+    assert_eq!(v["result"]["isError"], false, "{v}");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap()["title"], "Trove: Alerts work");
     set(json!({"email": null})).await;
     assert_eq!(w.admin.get("/api/v1/alerts").await["failed"], json!({}));
 

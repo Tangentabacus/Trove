@@ -591,45 +591,34 @@ pub fn reload(app: &App) {
 }
 
 /// Sends a message by every way at once and says how it went.
+pub fn test(call: &Call) -> Value {
+    let app = &call.app;
+    let ways = lock(&app.alerts.0).ways.clone();
+    let names = ways.names();
+    let l = Letter {
+        subject: format!("{}: Alerts work", app.config().server_name),
+        body: "This is a test. Trove will write to you here when something is wrong.".into(),
+        link: app.origin(),
+        serious: false,
+    };
+    let mut out = json!({});
+    for way in &names {
+        let r = deliver(&ways, way, &l);
+        note(app, &mut lock(&app.alerts.0).state, way, &r, json!({"ways": [way], "titles": ["Test"]}));
+        out[*way] = match &r {
+            Ok(()) => json!({"sent": true}),
+            Err(e) => json!({"sent": false, "error": e.message, "hint": e.hint}),
+        };
+    }
+    keep(app);
+    let e = Event::new("server.alert", format!("{} tested alerts", call.actor.label()));
+    app.log_event(&call.actor, e.data(json!({"ways": names, "titles": ["Test"]})));
+    out["at"] = when(now_ms()).into();
+    out
+}
+
 pub fn test_alerts(call: Call, _: Body) -> Later<Response> {
-    Box::pin(async move {
-        let v = blocking(move || {
-            let app = &call.app;
-            let ways = lock(&app.alerts.0).ways.clone();
-            let l = Letter {
-                subject: format!("{}: Alerts work", app.config().server_name),
-                body: "This is a test. Trove will write to you here when something is wrong.".into(),
-                link: app.origin(),
-                serious: false,
-            };
-            let mut out = json!({});
-            for way in ways.names() {
-                let r = deliver(&ways, way, &l);
-                note(
-                    app,
-                    &mut lock(&app.alerts.0).state,
-                    way,
-                    &r,
-                    json!({"ways": [way], "titles": ["Test"]}),
-                );
-                out[way] = match &r {
-                    Ok(()) => json!({"sent": true}),
-                    Err(e) => json!({"sent": false, "error": e.message, "hint": e.hint}),
-                };
-            }
-            keep(app);
-            let names: Vec<&str> = ways.names();
-            let msg = format!("{} tested alerts", call.actor.label());
-            app.log_event(
-                &call.actor,
-                Event::new("server.alert", msg).data(json!({"ways": names, "titles": ["Test"]})),
-            );
-            out["at"] = when(now_ms()).into();
-            Ok(out)
-        })
-        .await?;
-        Ok(json_reply(200, &v))
-    })
+    Box::pin(async move { Ok(json_reply(200, &blocking(move || Ok(test(&call))).await?)) })
 }
 
 #[cfg(test)]
