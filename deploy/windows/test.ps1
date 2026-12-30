@@ -194,6 +194,20 @@ Start-Sleep 1
 Picture '7-syncing'
 $hash = (Get-FileHash "$files\film.mov").Hash
 Until 'the large file arrived whole' 180 { (wsl -u root -- sh -c 'sha256sum /root/trove/files/Files/film.mov 2>/dev/null').Split(' ')[0] -eq $hash }
+# One byte changes on the server. Only its block comes down, and the rest is taken from the file that is here.
+function Sent { (wsl -u root -- sh -c 'cat /sys/class/net/*/statistics/tx_bytes' | Measure-Object -Sum).Sum }
+Start-Sleep 5
+$was = (Get-Item "$files\film.mov").LastWriteTimeUtc
+$sent = Sent
+if ($sent -lt 200MB) { throw 'The bytes that the server sent cannot be counted' }
+wsl -u root -- sh -c 'printf x | dd of=/root/trove/files/Files/film.mov bs=1 seek=100000000 conv=notrunc 2>/dev/null'
+$new = (wsl -u root -- sh -c 'sha256sum /root/trove/files/Files/film.mov').Split(' ')[0]
+Until 'a change to the large file arrived' 180 { $f = Get-Item "$files\film.mov" -ErrorAction SilentlyContinue; $f -and $f.LastWriteTimeUtc -ne $was }
+if ((Get-FileHash "$files\film.mov").Hash -ne $new) { throw 'It is not the file that the server has' }
+$sent = (Sent) - $sent
+Write-Host "The server sent $([math]::Round($sent / 1MB, 1)) MB of 200 MB"
+if ($sent -gt 60MB) { throw 'The whole file was downloaded again' }
+$hash = $new
 # The server gets a newer version of a file that is open here. It has to wait, and nothing else does.
 Set-Content "$files\open.txt" 'old' -NoNewline
 Until 'the file is there' 60 { (There 'Files/open.txt') -match 'old' }

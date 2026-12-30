@@ -232,7 +232,7 @@ Not there yet, and described above as if it were:
 - Shared computers (§3): until then, each Windows user connects their own copy.
 - Skipping subfolders (§7), "keep separate for this computer" (§5), bandwidth caps and finding a moved server on the network (§4).
 - macOS and Linux. The engine runs on Linux, where the tests use it, but has no autostart there.
-- Changing one block of a large file fetches the whole file again on the other computers. Sending it transfers only what changed.
+- A changed file takes over blocks only from its own previous version on that computer. A copy of a large file is downloaded as a whole.
 - A signed installer ([platforms.md](platforms.md)).
 
 ## 11. Updates

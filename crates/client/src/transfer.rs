@@ -14,6 +14,7 @@ use bytes::Bytes;
 use serde_json::json;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
     sync::{
         Arc, Condvar, Mutex,
@@ -28,7 +29,7 @@ use trove_core::{
 };
 use trove_engine::{
     Issue,
-    fs::{Fs, STAGING},
+    fs::{FileKind, Fs, Meta, STAGING},
 };
 
 const THREADS: usize = 8;
@@ -57,11 +58,20 @@ struct Item {
     /// For an upload, where the file is. For a download, where it will be, as far as is known.
     path: String,
     content: Arc<Content>,
+    /// For a download, the file that it will replace.
+    old: Option<Arc<Old>>,
     flow: Flow,
     tries: u32,
     moved: u64,
     /// Whether a thread has it in hand.
     started: bool,
+}
+
+/// A file that is here already, and what is in it. The next version may share most of its blocks.
+#[derive(Clone, Debug)]
+pub struct Old {
+    pub path: String,
+    pub content: Content,
 }
 
 /// A file that is on its way right now.
@@ -81,6 +91,8 @@ pub struct Wire {
     pool: Arc<Pool>,
     tell: Mutex<Sender<Msg>>,
     items: Mutex<HashMap<(Way, Hash), Item>>,
+    /// Large files that a thread is writing into staging.
+    writing: Mutex<HashSet<Hash>>,
     stop: AtomicBool,
 }
 
@@ -224,6 +236,7 @@ impl Wire {
             pool,
             tell: Mutex::new(tell),
             items: Mutex::default(),
+            writing: Mutex::default(),
             stop: AtomicBool::new(false),
         })
     }
@@ -241,18 +254,19 @@ impl Wire {
         lock(&self.items).get(&(way, *h)).map_or(0, |i| i.content.size)
     }
 
-    fn want(self: &Arc<Wire>, way: Way, c: Content, path: &str) -> bool {
-        let (hash, size) = (c.hash, c.size);
+    fn want(self: &Arc<Wire>, way: Way, c: Content, path: &str, old: Option<Old>) -> bool {
+        let (hash, size, old) = (c.hash, c.size, old.map(Arc::new));
         {
             let mut all = lock(&self.items);
             if let Some(i) = all.get_mut(&(way, hash)) {
                 // The same content may be somewhere else by now.
-                i.path = path.into();
+                (i.path, i.old) = (path.into(), old);
                 return matches!(i.flow, Flow::Done);
             }
             let item = Item {
                 path: path.into(),
                 content: Arc::new(c),
+                old,
                 flow: Flow::Waiting,
                 tries: 0,
                 moved: 0,
@@ -265,11 +279,11 @@ impl Wire {
     }
     /// Whether the server has a content by now. If not, it is on its way from here on.
     pub fn offer(self: &Arc<Wire>, c: &Content, path: &str) -> bool {
-        self.want(Way::Up, c.clone(), path)
+        self.want(Way::Up, c.clone(), path, None)
     }
-    /// Asks for a content, which will be in staging once it is all there.
-    pub fn ask(self: &Arc<Wire>, c: Content, path: &str) {
-        self.want(Way::Down, c, path);
+    /// Asks for a content, which will be in staging once it is all there. What `old` has of it is not downloaded.
+    pub fn ask(self: &Arc<Wire>, c: Content, path: &str, old: Option<Old>) {
+        self.want(Way::Down, c, path, old);
     }
     pub fn has(&self, h: &Hash) -> bool {
         matches!(lock(&self.items).get(&(Way::Down, *h)), Some(Item { flow: Flow::Done, .. }))
@@ -280,10 +294,12 @@ impl Wire {
     pub fn forget_download(&self, h: &Hash) {
         lock(&self.items).remove(&(Way::Down, *h));
     }
-    /// Drops unfinished downloads that are not in the set, because nobody waits for them any more.
-    pub fn keep_downloads(&self, still: &HashSet<Hash>) {
-        lock(&self.items)
-            .retain(|(w, h), i| *w == Way::Up || matches!(i.flow, Flow::Done) || still.contains(h));
+    /// Drops unfinished downloads that are not in the set, because nobody waits for them any more. Returns them.
+    pub fn keep_downloads(&self, still: &HashSet<Hash>) -> Vec<Hash> {
+        let drop = |(w, h): &(Way, Hash), i: &mut Item| {
+            *w == Way::Down && !matches!(i.flow, Flow::Done) && !still.contains(h)
+        };
+        lock(&self.items).extract_if(drop).map(|((_, h), _)| h).collect()
     }
 
     /// Starts again what is due, and says when the next one is.
@@ -628,10 +644,18 @@ impl Wire {
     }
 
     /// Returns false if it was not wanted to the end.
+    ///
+    /// The file is written from start to end, so that what is there after an interruption is right as far as it
+    /// goes. Each block comes from the old file if that has it, and from the server if not.
     fn fetch_large(&self, h: &Hash, c: &Content) -> std::result::Result<bool, Broken> {
         fn local(e: io::Error) -> Broken {
             Broken::Local(e.into())
         }
+        // It may have been given up and asked for again while a thread was still at it.
+        let Some(_only) = Writing::start(&self.writing, h) else {
+            self.failed(Way::Down, h, None);
+            return Ok(false);
+        };
         let (tmp, to) = (format!("{STAGING}/{h}.tmp"), part(h));
         if self.disk.stat(&to).map_err(local)?.is_some() {
             return Ok(true);
@@ -651,43 +675,147 @@ impl Wire {
         let start = (have as u64 * BLOCK_SIZE as u64).min(c.size);
         f.set_len(start).and_then(|()| f.seek(SeekFrom::Start(start))).map_err(local)?;
         self.moved(Way::Down, h, start);
-        if have < c.blocks.len() {
-            let (range, path) = (format!("bytes={start}-"), self.at(&format!("/contents/{h}")));
-            let mut buf: Vec<u8> = Vec::with_capacity(BLOCK_SIZE + (1 << 20));
-            let mut halt = false;
-            let read = self.net.read("GET", &path, &[("range", &range)], Bytes::new(), |b| -> Result<()> {
-                self.carried(b.len() as u64);
-                buf.extend_from_slice(&b);
-                while have < c.blocks.len() && buf.len() >= block_len(c.size, have as u64) {
-                    if self.stop.load(Ordering::Relaxed) || self.pool.held() || !self.wanted(Way::Down, h) {
-                        halt = true;
-                        return Err("stopped".into());
+        let old = lock(&self.items).get(&(Way::Down, *h)).and_then(|i| i.old.clone());
+        let mut here: HashMap<Hash, u64> = HashMap::new();
+        if let Some(o) = &old {
+            here.extend(o.content.blocks.iter().zip(0..).map(|(b, i)| (*b, i)));
+        }
+        while have < c.blocks.len() {
+            if let Some(o) = &old
+                && here.contains_key(&c.blocks[have])
+            {
+                match self.reuse(h, c, o, &here, &mut f, &mut have)? {
+                    Reused::All => {}
+                    // Only this block, because the others may still be as they were.
+                    Reused::Changed => drop(here.remove(&c.blocks[have])),
+                    Reused::Gone => here.clear(),
+                    Reused::Halt => {
+                        self.failed(Way::Down, h, None);
+                        return Ok(false);
                     }
-                    let n = block_len(c.size, have as u64);
-                    if block_hash(&buf[..n]) != c.blocks[have] {
-                        halt = true;
-                        return Err("damaged on its way".into());
-                    }
-                    f.write_all(&buf[..n])?;
-                    buf.drain(..n);
-                    have += 1;
-                    self.moved(Way::Down, h, (have as u64 * BLOCK_SIZE as u64).min(c.size));
                 }
-                Ok(())
-            });
-            if halt {
+                continue;
+            }
+            let more = c.blocks[have..].iter().take_while(|b| !here.contains_key(*b)).count();
+            if !self.fetch_blocks(h, c, have + more, &mut f, &mut have)? {
                 self.failed(Way::Down, h, None);
                 return Ok(false);
-            }
-            read?;
-            if have < c.blocks.len() {
-                return Err(Fail::Offline("the answer was cut short".into()).into());
             }
         }
         f.sync_all().map_err(local)?;
         drop(f);
         self.disk.rename(&tmp, &to).map_err(local)?;
         Ok(true)
+    }
+
+    /// Whether to stop with a download for now.
+    fn halted(&self, h: &Hash) -> bool {
+        self.stop.load(Ordering::Relaxed) || self.pool.held() || !self.wanted(Way::Down, h)
+    }
+
+    /// Copies blocks from the old file for as long as it has the next one. The old file is the user's, who may
+    /// change or delete it meanwhile, so it is open only here, and each block is checked.
+    fn reuse(
+        &self,
+        h: &Hash,
+        c: &Content,
+        old: &Old,
+        here: &HashMap<Hash, u64>,
+        f: &mut File,
+        have: &mut usize,
+    ) -> std::result::Result<Reused, Broken> {
+        // Reading a file that is online only would download it.
+        let is_here = |m: Meta| m.kind == FileKind::File && !m.cloud.online;
+        if !self.disk.stat(&old.path).is_ok_and(|m| m.is_some_and(is_here)) {
+            return Ok(Reused::Gone);
+        }
+        let Ok(mut from) = self.disk.real.open_file(&old.path) else { return Ok(Reused::Gone) };
+        let mut b = vec![0; BLOCK_SIZE];
+        while let Some(want) = c.blocks.get(*have)
+            && let Some(at) = here.get(want)
+        {
+            if self.halted(h) {
+                return Ok(Reused::Halt);
+            }
+            let b = &mut b[..block_len(c.size, *have as u64)];
+            let read = from.seek(SeekFrom::Start(at * BLOCK_SIZE as u64)).and_then(|_| from.read_exact(b));
+            if read.is_err() || block_hash(b) != *want {
+                return Ok(Reused::Changed);
+            }
+            f.write_all(b).map_err(|e| Broken::Local(e.into()))?;
+            *have += 1;
+            self.moved(Way::Down, h, (*have as u64 * BLOCK_SIZE as u64).min(c.size));
+        }
+        Ok(Reused::All)
+    }
+
+    /// Downloads the blocks from `have` to before `end`. Returns false if it has to be tried again later.
+    fn fetch_blocks(
+        &self,
+        h: &Hash,
+        c: &Content,
+        end: usize,
+        f: &mut File,
+        have: &mut usize,
+    ) -> std::result::Result<bool, Broken> {
+        let place = |i: usize| (i as u64 * BLOCK_SIZE as u64).min(c.size);
+        let range = format!("bytes={}-{}", place(*have), place(end) - 1);
+        let path = self.at(&format!("/contents/{h}"));
+        let mut buf: Vec<u8> = Vec::with_capacity(BLOCK_SIZE + (1 << 20));
+        let mut halt = false;
+        let read = self.net.read("GET", &path, &[("range", &range)], Bytes::new(), |b| -> Result<()> {
+            self.carried(b.len() as u64);
+            buf.extend_from_slice(&b);
+            while *have < end && buf.len() >= block_len(c.size, *have as u64) {
+                if self.halted(h) {
+                    halt = true;
+                    return Err("stopped".into());
+                }
+                let n = block_len(c.size, *have as u64);
+                if block_hash(&buf[..n]) != c.blocks[*have] {
+                    halt = true;
+                    return Err("damaged on its way".into());
+                }
+                f.write_all(&buf[..n])?;
+                buf.drain(..n);
+                *have += 1;
+                self.moved(Way::Down, h, place(*have));
+            }
+            Ok(())
+        });
+        if halt {
+            return Ok(false);
+        }
+        read?;
+        if *have < end {
+            return Err(Fail::Offline("the answer was cut short".into()).into());
+        }
+        Ok(true)
+    }
+}
+
+/// How copying blocks from the old file ended.
+enum Reused {
+    /// The next block is not in it, or there is none.
+    All,
+    /// The next block is not what it was.
+    Changed,
+    /// The file cannot be read.
+    Gone,
+    /// The download is not wanted at the moment.
+    Halt,
+}
+
+/// The only thread that writes a content, until this is dropped.
+struct Writing<'a>(&'a Mutex<HashSet<Hash>>, Hash);
+impl<'a> Writing<'a> {
+    fn start(all: &'a Mutex<HashSet<Hash>>, h: &Hash) -> Option<Writing<'a>> {
+        lock(all).insert(*h).then(|| Writing(all, *h))
+    }
+}
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        lock(self.0).remove(&self.1);
     }
 }
 
