@@ -126,7 +126,7 @@ export function dialog(make, cls = 'box') {
     const d = h(`dialog.${cls}`);
     const close = v => { d.close(); d.remove(); done(v); };
     d.addEventListener('cancel', e => { e.preventDefault(); close(); });
-    d.addEventListener('click', e => { if (e.target === d && cls !== 'box') close(); });
+    d.addEventListener('click', e => { if (e.target === d && cls === 'view') close(); });
     add(d, make(close));
     document.body.append(d);
     d.showModal();

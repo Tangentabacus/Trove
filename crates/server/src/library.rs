@@ -184,6 +184,7 @@ struct Worker {
     compare_took: Duration,
     look_at: Instant,
     keep_at: Instant,
+    thin_at: Instant,
     low_at: Option<i64>,
     apply: bool,
     stop: bool,
@@ -206,6 +207,7 @@ impl Worker {
             compare_took: Duration::ZERO,
             look_at: now,
             keep_at: now,
+            thin_at: now,
             low_at: None,
             apply: false,
             stop: false,
@@ -527,6 +529,32 @@ impl Worker {
         Ok(())
     }
 
+    /// Removes versions that have a newer one close by, so that a file that is saved all day long does not fill
+    /// the disk.
+    fn thin(&self, now: i64, tight: bool) -> Result<()> {
+        let rows: Vec<Old> = self.app.db.read(|c| {
+            let mut q = c.prepare_cached(
+                "SELECT v.version_id, v.entry_id, c.at, v.superseded_at, v.placed FROM version v
+                 JOIN entry e USING (entry_id) JOIN change c ON c.seq=v.seq
+                 WHERE e.folder_id=?1 ORDER BY v.entry_id, v.seq DESC, v.superseded_at DESC",
+            )?;
+            let rows = q.query_map([&self.folder.id], |r| {
+                Ok(Old {
+                    id: r.get(0)?,
+                    entry: r.get(1)?,
+                    saved: r.get(2)?,
+                    superseded: r.get(3)?,
+                    placed: r.get(4)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })?;
+        for some in crowded(&rows, now, tight).chunks(500) {
+            self.destroy(some, "thinned")?;
+        }
+        Ok(())
+    }
+
     /// Regular upkeep: what has outlived its time, and what has to go because space is short.
     fn keep(&mut self) -> Result<()> {
         let Some(shelf) = &self.shelf else { return Ok(()) };
@@ -540,6 +568,10 @@ impl Worker {
             now - config.retention_days * crate::config::DAY,
             i64::MAX,
         )?;
+        if Instant::now() >= self.thin_at {
+            self.thin(now, false)?;
+            self.thin_at = Instant::now() + Duration::from_secs(3600);
+        }
 
         // Uploads that nobody came back for, unless something still has to be made from them.
         let old: Vec<Hash> = self.app.db.read(|c| {
@@ -564,6 +596,11 @@ impl Worker {
 
         let (mut free, total) = real.free_bytes()?;
         let want = config.min_free(total);
+        if free < want {
+            // One file that is saved often must not push out the only old versions of all the others.
+            self.thin(now, true)?;
+            free = real.free_bytes()?.0;
+        }
         if free < want {
             self.drop_versions("space", "?2>=0", 0, (want - free) as i64)?;
             free = real.free_bytes()?.0;
@@ -606,14 +643,19 @@ impl Worker {
             if take.is_empty() {
                 return Ok(());
             }
-            let (_, fx) = self.app.db.write(Actor::none(), |tx| purge(tx, &self.folder, &take, cause))?;
-            if let Some(s) = &self.shelf {
-                for (_, v) in &fx.purged {
-                    let _ = s.fs.remove(&version_path(v));
-                }
-            }
+            self.destroy(&take, cause)?;
             if cause == "retention" && take.len() < 500 {
                 return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    fn destroy(&self, versions: &[String], cause: &str) -> Result<()> {
+        let (_, fx) = self.app.db.write(Actor::none(), |tx| purge(tx, &self.folder, versions, cause))?;
+        if let Some(s) = &self.shelf {
+            for (_, v) in &fx.purged {
+                let _ = s.fs.remove(&version_path(v));
             }
         }
         Ok(())
@@ -632,6 +674,45 @@ impl Worker {
             Ok(())
         });
     }
+}
+
+/// An old version, as far as thinning needs to know it.
+struct Old {
+    id: String,
+    entry: String,
+    saved: i64,
+    superseded: i64,
+    placed: bool,
+}
+
+/// How far apart old versions have to be, by how long ago they stopped being current. `tight` is for a disk that
+/// is nearly full.
+fn spacing(age: i64, tight: bool) -> Option<i64> {
+    const HOUR: i64 = 3_600_000;
+    match age {
+        _ if age < if tight { HOUR } else { crate::config::DAY } => None,
+        _ if age < 7 * crate::config::DAY => Some(HOUR),
+        _ => Some(crate::config::DAY),
+    }
+}
+
+/// The versions that go because a newer one was saved in the same period. The newest one of each file always
+/// stays, which for a deleted file is what brings it back. `rows` has the versions of a file together, newest
+/// first.
+///
+/// Periods go by when a version was saved and not by when it was replaced. Otherwise a file that was good for
+/// a week and then ruined by two quick saves would keep only the ruined one.
+fn crowded(rows: &[Old], now: i64, tight: bool) -> Vec<String> {
+    rows.windows(2)
+        .filter(|w| {
+            let (newer, v) = (&w[0], &w[1]);
+            newer.entry == v.entry
+                && v.placed
+                && spacing(now - v.superseded, tight)
+                    .is_some_and(|s| newer.saved.div_euclid(s) == v.saved.div_euclid(s))
+        })
+        .map(|w| w[1].id.clone())
+        .collect()
 }
 
 /// Deletes versions, with one event for each file they belong to. The caller removes the files in `fx.purged`.
@@ -658,6 +739,7 @@ pub fn purge(tx: &mut Tx, folder: &Folder, versions: &[String], cause: &str) -> 
         let why = match cause {
             "retention" => "after its time in the trash was over",
             "space" => "because the disk was nearly full",
+            "thinned" => "because newer ones from about the same time are kept",
             _ => "on request",
         };
         let what = if n == 1 { "an old version".into() } else { format!("{n} old versions") };
@@ -956,5 +1038,68 @@ impl App {
         names.extend(crate::config::split_address(&c.address).map(|(h, _)| h.to_string()));
         names.push(crate::machine::address());
         names
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINUTE: i64 = 60_000;
+    const DAY: i64 = crate::config::DAY;
+
+    /// What is left of one file that was saved at these times, the last of which is current.
+    fn left(saves: &[i64], now: i64, tight: bool) -> Vec<i64> {
+        let old = |w: &[i64]| Old {
+            id: w[0].to_string(),
+            entry: "a".into(),
+            saved: w[0],
+            superseded: w[1],
+            placed: true,
+        };
+        let rows: Vec<Old> = saves.windows(2).map(old).rev().collect();
+        let gone = crowded(&rows, now, tight);
+        rows.iter().rev().filter(|v| !gone.contains(&v.id)).map(|v| v.saved).collect()
+    }
+
+    #[test]
+    fn versions_thin_out_with_age() {
+        let start = 1000 * DAY;
+        // Saved every minute for a whole day.
+        let saves: Vec<i64> = (0..=1440).map(|i| start + i * MINUTE).collect();
+        let end = start + DAY;
+        assert_eq!(left(&saves, end, false).len(), 1440);
+        // All of the last hour, and one for each before.
+        assert_eq!(left(&saves, end, true).len(), 60 + 23);
+        assert_eq!(left(&saves, end + 2 * DAY, false).len(), 24);
+        assert_eq!(left(&saves, end + 8 * DAY, false), [end - MINUTE]);
+        // Step by step it comes to the same as at once.
+        let mut some = saves.clone();
+        for h in 0..=240 {
+            some = left(&some, end + h * 60 * MINUTE, false);
+            some.push(end);
+        }
+        assert_eq!(some, [end - MINUTE, end]);
+    }
+
+    #[test]
+    fn a_good_version_outlives_a_bad_hour() {
+        let bad = 1000 * DAY;
+        let saves = [bad - 5 * DAY, bad, bad + MINUTE, bad + 2 * MINUTE];
+        assert_eq!(left(&saves, bad + 20 * DAY, false), [bad - 5 * DAY, bad + MINUTE]);
+        // Nothing goes within a day, or within an hour if space is short.
+        assert_eq!(left(&saves, bad + 23 * 60 * MINUTE, false).len(), 3);
+        assert_eq!(left(&saves, bad + 50 * MINUTE, true).len(), 3);
+        // The only old version of a file stays, however close it is to the current one.
+        assert_eq!(left(&[bad, bad + 1], bad + 20 * DAY, true), [bad]);
+        // Files do not count for each other.
+        let of = |entry: &str| Old {
+            id: entry.into(),
+            entry: entry.into(),
+            saved: bad,
+            superseded: bad + 1,
+            placed: true,
+        };
+        assert!(crowded(&[of("a"), of("b")], bad + 20 * DAY, false).is_empty());
     }
 }
