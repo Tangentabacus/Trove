@@ -1025,7 +1025,8 @@ pub fn open_link(call: Call, body: Body) -> Later<Response> {
                 let f = index::folder(c, &l.folder)?.ok_or_else(gone)?;
                 let path = index::path(c, e.parent.as_deref(), &e.name)?;
                 if e.kind == Kind::Dir || !l.also.is_empty() {
-                    let name = if l.also.is_empty() { e.name.clone() } else { together(c, &e)? };
+                    let name =
+                        if l.also.is_empty() { e.name.clone() } else { together(c, &e, scope.as_ref())? };
                     let mut tops = Vec::new();
                     // What was deleted since is left out.
                     for id in std::iter::once(&l.entry).chain(&l.also) {
