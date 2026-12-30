@@ -268,6 +268,35 @@ async fn keys_and_devices() {
     }
 }
 
+/// What apps of other versions rely on (docs/protocol.md §12).
+#[tokio::test(flavor = "multi_thread")]
+async fn other_versions() {
+    let w = World::new().await;
+    let new = w.admin.call("GET", "/api/v2/self", Value::Null).await;
+    assert_eq!((new.status, new.code().as_str()), (426, "unsupported_version"));
+    let unknown = w.admin.call("GET", "/api/v1/something-new", Value::Null).await;
+    assert_eq!((unknown.status, unknown.code().as_str()), (404, "not_found"));
+    // Apps in use know it by these words.
+    assert_eq!(unknown.json()["error"]["message"], "There is nothing at this address.");
+
+    // The server notices when an app has updated itself, and no browser passes for one.
+    let about = json!({"kind": "sync", "name": "laptop", "app_version": "0.3.0"});
+    let laptop = w.admin.post("/api/v1/devices", about).await;
+    let me = w.admin.with(laptop["token"].as_str().unwrap());
+    w.db().execute("UPDATE device SET last_seen_at=0 WHERE kind='sync'", []).unwrap();
+    me.raw("GET", "/api/v1/self", &[("user-agent", "Trove/0.4.0")], "").await;
+    let version = || {
+        let q = "SELECT app_version FROM device WHERE kind='sync'";
+        w.db().query_row(q, [], |r| r.get::<_, String>(0)).unwrap()
+    };
+    until("the new version is noted", || version() == "0.4.0").await;
+    w.db().execute("UPDATE device SET last_seen_at=0 WHERE kind='sync'", []).unwrap();
+    me.raw("GET", "/api/v1/self", &[("user-agent", "Mozilla/5.0")], "").await;
+    let seen = "SELECT last_seen_at>0 FROM device WHERE kind='sync'";
+    until("it was seen", || w.db().query_row(seen, [], |r| r.get(0)).unwrap()).await;
+    assert_eq!(version(), "0.4.0");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_key_comes_back() {
     let mut w = World::new().await;

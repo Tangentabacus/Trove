@@ -388,6 +388,22 @@ A device that lost its own state simply registers again and starts at cursor `"0
 | Old request replayed | §6.1 |
 | Server restored from backup | §8 |
 
-## 12. Versioning
+## 12. Versions
 
-The protocol version is the `v1` in the path. Additions that old clients can ignore keep it. Anything else becomes `v2`, served alongside. An unsupported version gets `unsupported_version`, and the client asks the user to update.
+**The promise.** The app and the server work together whichever of the two is newer, from 0.3.0 on. People update them at different times and in any order, and syncing goes on meanwhile. What is new in one of them may have to wait for the other.
+
+The version of the protocol is the `v1` in the path. A change that keeps the promise stays in `v1`:
+
+| Change | Allowed in `v1` | Because |
+|---|---|---|
+| A new operation | Yes | An older server answers `not_found` with fixed words. The app then says that the server needs an update, and does not take it for a missing file |
+| A new field in an answer, a new event in `stream_heads`, a new error code | Yes | Older apps ignore the first two, and treat an unknown code as any other error |
+| A new parameter that may be left out | Yes, but the app sends it only if the `version` in `get_self` knows it | Servers refuse parameters they do not know. Ignoring one could do something else than was asked |
+| A new `op`, `type`, `status` or framing in §4 to §6 | No | An older app or server could not read the rest of the message either |
+| Removing or renaming anything, a new required parameter, a new meaning | No | |
+
+Anything else becomes `v2`, and the server keeps `v1` beside it for at least a year. A server answers `unsupported_version` for a version that it does not have, whether it is too old or too new for it. The app then keeps its files and its connection, asks the user to update, and goes on by itself afterwards.
+
+**Data on disk** follows the same idea. A newer Trove takes over the database of an older one. The format number goes up only when an older version could not use the database any more, and that older version then refuses to open it and changes nothing.
+
+**Checked on every change.** `deploy/versions.sh` takes the oldest and the latest released version, updates the server before the app and the app before the server, and syncs in both directions after each step.

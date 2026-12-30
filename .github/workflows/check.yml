@@ -27,6 +27,24 @@ jobs:
           test=$(cargo test --locked -p trove-server --test api --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "api") | .executable')
           sudo systemd-run --scope --uid="$(id -u)" -p MemoryMax=512M -p MemorySwapMax=0 -p AllowedCPUs=0 "$test"
 
+  # People update their server and their computers at different times, so this version has to work with the
+  # oldest and the latest one that were released (docs/protocol.md §12).
+  versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@v2
+      - name: Build this version and the released ones
+        run: |
+          build() { cargo build --locked -p trove-server -p trove-client && install -D -t "versions/$1" target/debug/trove-server target/debug/trove-engine; }
+          build new
+          git tag -l 'v*' --sort=v:refname | sed -n '1p;$p' | uniq >tags
+          while read -r tag; do git checkout -q "$tag" && build "$tag"; done <tags
+          git checkout -q "$GITHUB_SHA"
+      - run: for old in versions/v*; do echo "With $old"; deploy/versions.sh "$old" versions/new; done
+
   licences:
     runs-on: ubuntu-latest
     steps:

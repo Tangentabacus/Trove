@@ -37,6 +37,8 @@ Trove then runs in the background and starts by itself when you sign in. The ico
 
 **To update**, click **Update** when Trove tells you that there is a new version. Tick **Always automatically update Trove**, and it does this by itself from then on. **To remove it**, use Windows' list of installed apps. Your files stay either way. Files that are online only leave the computer when you remove Trove, and stay on the server.
 
+The app and the server do not need to have the same version. Update them in any order, whenever it suits you.
+
 ## Keys and computers
 
 - **A key is a person.** You sign in with it, and it decides which folders you may open.

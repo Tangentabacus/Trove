@@ -234,7 +234,7 @@ Changes apply at once. A few things are needed before the API is up, so they are
 | `batch_reused` | 409 | Same batch number, different contents |
 | `gone` | 410 | The content is past its retention period |
 | `too_large` | 413 | |
-| `unsupported_version` | 426 | The client is too old or too new |
+| `unsupported_version` | 426 | The server does not have this version of the API ([protocol.md §12](protocol.md#12-versions)) |
 | `rate_limited` | 429 | See `Retry-After` |
 | `internal` | 500 | Logged as `server.error` with this `request_id` |
 | `folder_missing` | 503 | The folder's disk is not there at the moment |

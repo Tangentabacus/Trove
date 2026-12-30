@@ -181,7 +181,12 @@ From the owner, 2026-12-29: updating takes one click or none, and never a websit
 
 **The server is left alone.** It runs as a Docker image, and a container cannot replace itself without control over Docker, which would give it the whole machine. What people use to run containers can update them. *Simple, secure.*
 
-### D34. Sharing single files and directories
+### D34. The app and the server need not match
+From the owner, 2026-12-29: versions that differ a little must still work together. The app updates itself and the server does not (D33), so they differ most of the time. The rules are in [protocol.md §12](protocol.md#12-versions), and a test holds every change against the released versions.
+
+**A server still refuses parameters it does not know.** Ignoring them looks friendlier, but a deletion that ignores "keep this" is worse than an error. The app asks for the server's version instead. *Simple, durable.*
+
+### D35. Sharing single files and directories
 **Adds**, from the owner, 2026-12-30: share a file or directory with another user, as full control, edit or read only, with or without downloading ([keys.md §2](keys.md#sharing-one-file-or-directory)).
 
 **A share looks like a folder.** Every file operation and the page work with it as they are, and the limits are enforced in one place, where entries are looked up. Checking each path against a list of permissions in every operation would be easier to get wrong.
