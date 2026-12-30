@@ -100,7 +100,7 @@ impl Demand {
             folder: folder.into(),
             state: shared.state_file(folder),
         };
-        let root = cloud::attach(dir, folder, name, Arc::new(counter))?;
+        let root = cloud::attach(dir, folder, name, shared.settings().storage_sense, Arc::new(counter))?;
         let d = Demand {
             root: Some(root),
             fills: Arc::default(),

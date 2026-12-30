@@ -465,7 +465,7 @@ impl Worker {
         real.set_readers(2);
         let _ = real.mkdir(STAGING);
         let mut store = Sql::open(&self.shared.state_file(&self.folder.folder_id))?;
-        let disk = Arc::new(Disk::new(real));
+        let disk = Arc::new(Disk::new(real, self.shared.settings().storage_sense));
         let demand = self.on_demand(dir, &mut store, &disk)?;
         for (p, s, c) in store.reads()? {
             disk.remember(p, s, c);
