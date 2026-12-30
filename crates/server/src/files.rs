@@ -26,7 +26,12 @@ pub fn folder_of(call: &Call, c: &Connection) -> Result<Folder> {
 
 /// The entry that a request names, live or deleted.
 pub fn entry_of(call: &Call, c: &Connection) -> Result<Entry> {
-    index::entry(c, call.need("entry_id"))?
+    entry_in(call, c, call.need("entry_id"))
+}
+
+/// An entry of the folder that a request names.
+fn entry_in(call: &Call, c: &Connection, id: &str) -> Result<Entry> {
+    index::entry(c, id)?
         .filter(|e| e.folder == call.need("folder_id"))
         .ok_or_else(|| ApiError::not_found("file or directory"))
 }
@@ -209,6 +214,17 @@ pub fn version(c: &Connection, entry: &str, id: &str) -> Result<(Hash, i64)> {
     }
 }
 
+const MOST_TOGETHER: usize = 10_000;
+
+/// What several entries are called together: like the place where the first of them is.
+pub fn together(c: &Connection, first: &Entry) -> Result<String> {
+    let parent = first.parent.as_deref().map(|p| index::entry(c, p)).transpose()?.flatten();
+    Ok(match parent {
+        Some(p) => p.name,
+        None => index::folder(c, &first.folder)?.map_or_else(|| "Trove".into(), |f| f.name),
+    })
+}
+
 pub fn create_content_link(call: &Call, c: &Connection) -> Result<Value> {
     let e = entry_of(call, c)?;
     let v = call.text("version_id");
@@ -216,6 +232,18 @@ pub fn create_content_link(call: &Call, c: &Connection) -> Result<Value> {
         version(c, &e.id, v)?;
     } else if e.deleted_at.is_some() {
         return Err(ApiError::invalid("It is deleted. Restore it first, or name a version_id."));
+    }
+    let also = call.texts("also");
+    if also.len() >= MOST_TOGETHER {
+        return Err(ApiError::invalid(format!("At most {MOST_TOGETHER} can be downloaded together")));
+    }
+    if v.is_some() && !also.is_empty() {
+        return Err(ApiError::invalid("Give version_id or also, and not both"));
+    }
+    for id in &also {
+        if entry_in(call, c, id)?.deleted_at.is_some() {
+            return Err(ApiError::not_found("file or directory"));
+        }
     }
     let expires = call.now + 3_600_000;
     let code = secret::new(secret::LINK);
@@ -230,13 +258,20 @@ pub fn create_content_link(call: &Call, c: &Connection) -> Result<Value> {
             actor: call.actor.clone(),
             folder: e.folder.clone(),
             entry: e.id.clone(),
+            also: also.iter().map(|s| s.to_string()).collect(),
             version: v.map(String::from),
             inline: call.flag("inline"),
             expires,
         },
     );
     drop(links);
-    let name = if e.kind == Kind::Dir { format!("{}.zip", e.name) } else { e.name };
+    let name = if !also.is_empty() {
+        format!("{}.zip", together(c, &e)?)
+    } else if e.kind == Kind::Dir {
+        format!("{}.zip", e.name)
+    } else {
+        e.name
+    };
     let path = format!("/c/{code}/{}", percent_encode(&name));
     Ok(json!({"url": format!("{}{path}", call.app.origin()), "path": path, "expires_at": at(Some(expires))}))
 }

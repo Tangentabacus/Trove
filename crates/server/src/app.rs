@@ -48,6 +48,8 @@ pub struct Link {
     pub actor: Actor,
     pub folder: String,
     pub entry: String,
+    /// More entries, to be sent together with the first as one zip.
+    pub also: Vec<String>,
     pub version: Option<String>,
     pub inline: bool,
     pub expires: i64,

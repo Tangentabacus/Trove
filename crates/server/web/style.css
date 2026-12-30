@@ -182,3 +182,8 @@ li { margin-bottom: .3rem; }
 .side .health a { display: inline; padding: 0; margin-left: .4rem; color: var(--accent); background: none; font-weight: 400; }
 .note.said { display: flex; gap: .7rem; align-items: flex-start; }
 .note.row p { margin: 0; }
+
+.item.chosen { background: var(--tint); }
+.choosing { position: sticky; top: 0; z-index: 5; background: var(--back); padding: .5rem 0; margin: -.5rem 0 .5rem; }
+.view .cannot { color: #e7edeb; text-align: center; padding: 1rem; }
+@media (max-width: 760px) { .choosing { top: 3.4rem; } }

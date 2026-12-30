@@ -479,8 +479,9 @@ ops! {
     list_versions GET "/api/v1/folders/{folder_id}/entries/{entry_id}/versions", "viewer", Read, yes, API,
         "Old versions of a file that can be restored.", "items, newest first.", [FOLDER, ENTRY], R(files::list_versions);
     create_content_link POST "/api/v1/folders/{folder_id}/entries/{entry_id}/link", "viewer", Read, yes, API,
-        "Make an address that opens this one file in a browser for 1 hour, without a key. For a directory it gives a zip.", "url and expires_at.",
+        "Make an address that opens this one file in a browser for 1 hour, without a key. For a directory, or several entries together, it gives a zip.", "url and expires_at.",
         [FOLDER, ENTRY, b("version_id", Text, "An old version instead of the current one"),
+         b("also", Texts, "More entry_ids of the same folder, to get all of them as one zip"),
          b("inline", Flag, "Open it in the browser instead of saving it, where that is safe")], R(files::create_content_link);
     open_link GET "/c/{code}/{name}", "public, with a link code", Read, no, "file.downloaded",
         "What a content link opens.", "The bytes.", [p("code", "The link's code"), p("name", "Its name, for the browser")],

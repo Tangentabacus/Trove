@@ -6,7 +6,7 @@ use crate::{
     db::Tx,
     error::{ApiError, Code, Result},
     event::Event,
-    files::{entry_json, entry_of, folder_of, make_dirs, split_path, version},
+    files::{entry_json, entry_of, folder_of, make_dirs, split_path, together, version},
     http::{Body, Out, Response, blocking, full, json_reply, percent_encode},
     index::{self, Commit, Entry, available, live_at},
     library::Msg,
@@ -986,9 +986,9 @@ pub fn open_link(call: Call, body: Body) -> Later<Response> {
             (call.actor.ip.clone(), call.actor.request_id.clone(), call.actor.operation);
         let (app, l) = (call.app.clone(), link.clone());
         let now = call.now;
-        let (f, e, path, content) = blocking(move || {
+        let (f, e, path, content, zip) = blocking(move || {
             let key = l.actor.key_id.clone().unwrap_or_default();
-            let (f, e, path, hash) = app.db.read(|c| {
+            let (f, e, path, hash, zip) = app.db.read(|c| {
                 // The one who made it must still be allowed to read.
                 if !auth::alive(c, &l.device_id, now)? || !auth::roles(c, &key)?.contains_key(&l.folder) {
                     return Err(gone());
@@ -996,26 +996,41 @@ pub fn open_link(call: Call, body: Body) -> Later<Response> {
                 let f = index::folder(c, &l.folder)?.ok_or_else(gone)?;
                 let e = index::entry(c, &l.entry)?.ok_or_else(gone)?;
                 let path = index::path(c, e.parent.as_deref(), &e.name)?;
-                if e.kind == Kind::Dir {
-                    if e.deleted_at.is_some() {
+                if e.kind == Kind::Dir || !l.also.is_empty() {
+                    let name = if l.also.is_empty() { e.name.clone() } else { together(c, &e)? };
+                    let mut tops = Vec::new();
+                    // What was deleted since is left out.
+                    for id in std::iter::once(&l.entry).chain(&l.also) {
+                        if let Some(e) =
+                            index::entry(c, id)?.filter(|e| e.deleted_at.is_none() && e.folder == l.folder)
+                        {
+                            let path = index::path(c, e.parent.as_deref(), &e.name)?;
+                            tops.push((e, path));
+                        }
+                    }
+                    if tops.is_empty() {
                         return Err(gone());
                     }
-                    return Ok((f, e, path, None));
+                    return Ok((f, e, path, None, Some((name, tops))));
                 }
                 let h = chosen(c, &e, l.version.as_deref()).map_err(|_| gone())?;
-                Ok((f, e, path, Some(h)))
+                Ok((f, e, path, Some(h), None))
             })?;
             let content = hash.map(|h| Ok::<_, ApiError>((h, open(&app, &l.folder, &h)?))).transpose()?;
-            Ok((f, e, path, content))
+            Ok((f, e, path, content, zip))
         })
         .await?;
-        let Some((h, ready)) = content else {
-            log_download(&call.app, &who, &f, &path, &e, None);
-            let mut r = Response::new(body_of(crate::zip::stream(&call.app, &f.id, &e)));
+        if let Some((name, tops)) = zip {
+            for (e, path) in &tops {
+                log_download(&call.app, &who, &f, path, e, None);
+            }
+            let tops = tops.into_iter().map(|(e, _)| e).collect();
+            let mut r = Response::new(body_of(crate::zip::stream(&call.app, &f.id, tops)));
             put(&mut r, "content-type", "application/zip");
-            put(&mut r, "content-disposition", &disposition("attachment", &format!("{}.zip", e.name)));
+            put(&mut r, "content-disposition", &disposition("attachment", &format!("{name}.zip")));
             return Ok(r);
-        };
+        }
+        let (h, ready) = content.ok_or_else(gone)?;
         let (mut r, start, _) = send(&call.app, &f.id, &h, ready, &body)?;
         match inline_type(&e.name).filter(|_| link.inline) {
             Some(t) => {

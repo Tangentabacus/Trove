@@ -505,6 +505,25 @@ async fn links_for_browsers() {
         "{out:?}"
     );
 
+    // Several things come as one zip, also when they have the same name.
+    a.raw("PUT", &w.at("/files?path=/evil.html"), &[], "other").await;
+    let top = a.get(&w.at("/entries?q=evil")).await["items"][0]["entry_id"].as_str().unwrap().to_string();
+    let l = a.post(&w.at(&format!("/entries/{top}/link")), json!({"also": [html, d]})).await;
+    let z = anyone.raw("GET", l["path"].as_str().unwrap(), &[], "").await;
+    fs::write(&file, &z.body).unwrap();
+    let out = std::process::Command::new("python3")
+        .args(["-c", "import sys,zipfile\nz=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None\nprint('\\n'.join(sorted(f'{i.filename} {i.file_size}' for i in z.infolist())))"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "d/empty/ 0\nd/evil.html 25\nd/sub/ü.bin 5000\nevil (2).html 25\nevil.html 5",
+        "{out:?}"
+    );
+    let r = a.call("POST", &w.at(&format!("/entries/{top}/link")), json!({"also": ["ent_nothing"]})).await;
+    assert_eq!(r.code(), "not_found");
+
     // A link ends with the device that made it.
     let c = w.computer("laptop").await;
     let l = c.post(&w.at(&format!("/entries/{html}/link")), json!({})).await;

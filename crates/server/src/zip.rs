@@ -1,4 +1,4 @@
-//! A directory as a zip file, made while it is sent. Nothing is compressed and nothing is kept.
+//! Directories and files as one zip file, made while it is sent. Nothing is compressed and nothing is kept.
 
 use crate::{
     app::App,
@@ -7,22 +7,22 @@ use crate::{
 };
 use bytes::Bytes;
 use futures_util::Stream;
-use std::{io, sync::Arc};
+use std::{collections::HashSet, io, sync::Arc};
 use tokio::sync::mpsc;
-use trove_core::proto::Kind;
+use trove_core::{name, proto::Kind};
 
 pub fn stream(
     app: &Arc<App>,
     folder: &str,
-    top: &Entry,
+    tops: Vec<Entry>,
 ) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
     let (tx, rx) = mpsc::channel::<io::Result<Bytes>>(2);
-    let (app, folder, top) = (app.clone(), folder.to_string(), top.clone());
+    let (app, folder) = (app.clone(), folder.to_string());
     tokio::task::spawn_blocking(move || {
         let _busy = app.busy();
         let fail = tx.clone();
         let mut z = Zip { out: tx, at: 0, central: Vec::new(), files: 0 };
-        if let Err(e) = z.write(&app, &folder, &top) {
+        if let Err(e) = z.write(&app, &folder, tops) {
             let _ = fail.blocking_send(Err(e));
         }
     });
@@ -44,20 +44,24 @@ impl Zip {
         self.out.blocking_send(Ok(b.into())).map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
 
-    fn write(&mut self, app: &Arc<App>, folder: &str, top: &Entry) -> io::Result<()> {
+    fn write(&mut self, app: &Arc<App>, folder: &str, tops: Vec<Entry>) -> io::Result<()> {
         let mut missing = String::new();
-        let mut todo = vec![(top.id.clone(), top.name.clone())];
-        while let Some((id, path)) = todo.pop() {
-            let mut inside =
-                app.db.read(|c| index::live_children(c, folder, Some(&id))).map_err(io::Error::other)?;
-            if inside.is_empty() {
-                self.item(&format!("{path}/"), 0, 0, std::iter::empty())?;
-            }
+        // One directory is what everything goes into. Next to others, the note is on its own.
+        let note = match &tops[..] {
+            [one] if one.kind == Kind::Dir => format!("{}/Not included.txt", one.name),
+            _ => "Not included.txt".into(),
+        };
+        let mut todo = Vec::new();
+        let mut inside = tops;
+        let (mut at, mut taken) = (String::new(), HashSet::new());
+        loop {
             // Files first, then directories in order.
             inside.sort_by_key(|e| e.kind == Kind::Dir);
             let mut dirs = Vec::new();
             for e in inside {
-                let path = format!("{path}/{}", e.name);
+                // Things that were found in several places can have the same name.
+                let name = if at.is_empty() { another(&e.name, &mut taken) } else { e.name };
+                let path = format!("{at}{name}");
                 let Some(hash) = e.content else {
                     dirs.push((e.id, path));
                     continue;
@@ -68,18 +72,19 @@ impl Zip {
                 }
             }
             todo.extend(dirs.into_iter().rev());
+            let Some((id, path)) = todo.pop() else { break };
+            at = format!("{path}/");
+            inside = app.db.read(|c| index::live_children(c, folder, Some(&id))).map_err(io::Error::other)?;
+            if inside.is_empty() {
+                self.item(&at, 0, 0, std::iter::empty())?;
+            }
         }
         if !missing.is_empty() {
             let text = format!(
                 "These files were changing or damaged on the server, so they are not in this zip:\r\n\r\n{missing}"
             );
             let n = text.len() as u64;
-            self.item(
-                &format!("{}/Not included.txt", top.name),
-                n,
-                trove_core::time::now_ms(),
-                std::iter::once(Ok(text.into())),
-            )?;
+            self.item(&note, n, trove_core::time::now_ms(), std::iter::once(Ok(text.into())))?;
         }
         self.end()
     }
@@ -194,6 +199,21 @@ impl Zip {
         e.extend([0; 2]);
         self.send(e)
     }
+}
+
+/// A name that is not taken yet: `a.txt`, then `a (2).txt`.
+fn another(wanted: &str, taken: &mut HashSet<String>) -> String {
+    let (stem, ext) = match wanted.rfind('.') {
+        Some(i) if i > 0 => wanted.split_at(i),
+        _ => (wanted, ""),
+    };
+    let mut out = wanted.to_string();
+    let mut n = 2;
+    while !taken.insert(name::key(&out)) {
+        out = format!("{stem} ({n}){ext}");
+        n += 1;
+    }
+    out
 }
 
 /// Date and time as zip files have them: local without a zone, in steps of two seconds, from 1980.
