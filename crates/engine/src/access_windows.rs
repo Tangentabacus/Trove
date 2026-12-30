@@ -26,11 +26,13 @@ use windows_sys::Win32::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
             SDDL_REVISION_1, SE_FILE_OBJECT,
         },
-        DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorDacl, GetTokenInformation, ImpersonateSelf,
-        LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION,
-        PROTECTED_DACL_SECURITY_INFORMATION, RevertToSelf, SE_PRIVILEGE_ENABLED, SecurityImpersonation,
-        SetKernelObjectSecurity, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
-        TokenUser, UNPROTECTED_DACL_SECURITY_INFORMATION,
+        DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
+        GetTokenInformation, ImpersonateSelf, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
+        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, RevertToSelf,
+        SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SE_PRIVILEGE_ENABLED,
+        SecurityImpersonation, SetKernelObjectSecurity, SetSecurityDescriptorControl,
+        TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        UNPROTECTED_DACL_SECURITY_INFORMATION,
     },
     Storage::FileSystem as win,
     System::Threading::{GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken},
@@ -92,6 +94,33 @@ impl Access {
         ok(unsafe {
             SetKernelObjectSecurity(f.as_raw_handle() as HANDLE, OWNER_SECURITY_INFORMATION, self.0)
         })
+    }
+    /// The owner and list that an item has now, and whether the list is cut off from the directory above.
+    pub fn of(f: &File) -> io::Result<(Access, bool)> {
+        unsafe {
+            let mut sd = null_mut();
+            let r = GetSecurityInfo(
+                f.as_raw_handle() as HANDLE,
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut sd,
+            );
+            if r != 0 {
+                return Err(io::Error::from_raw_os_error(r as i32));
+            }
+            let a = Access(sd);
+            let (mut control, mut revision) = (0, 0);
+            ok(GetSecurityDescriptorControl(sd, &mut control, &mut revision))?;
+            // Without being asked to, Windows does not put back that entries came from above.
+            if control & SE_DACL_AUTO_INHERITED != 0 {
+                ok(SetSecurityDescriptorControl(sd, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERIT_REQ))?;
+            }
+            Ok((a, control & SE_DACL_PROTECTED != 0))
+        }
     }
     fn list(&self) -> *const ACL {
         let (mut there, mut acl, mut by_default) = (0, null_mut(), 0);

@@ -415,7 +415,7 @@ impl Engine {
             "pair" => self.pair(&text("link"), v["name"].as_str()),
             "places" => Ok(self.places()),
             "check_place" => {
-                self.check_place(Path::new(&text("path")), None, v["force"] == true)?;
+                self.check_place(Path::new(&text("path")), v["folder_id"].as_str(), v["force"] == true)?;
                 Ok(json!({}))
             }
             "add_folder" => self.add_folder(v),

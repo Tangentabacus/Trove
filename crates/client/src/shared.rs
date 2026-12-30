@@ -375,10 +375,43 @@ mod windows_side {
         put_access(&ordinary(p)?, access)
     }
     /// The same for a directory in a place that others may have had control over. Nothing is changed if a
-    /// link further up leads somewhere else: its permissions would change there.
-    fn close_off_here(p: &Path, access: &str) -> Result<()> {
+    /// link further up leads somewhere else: its permissions would change there. Returns how it was.
+    fn close_off_here(p: &Path, access: &str) -> Result<Before> {
         let _on = Restoring::begin()?;
-        put_access(&right_here(p)?, access)
+        let f = right_here(p)?;
+        let (was, protected) = Access::of(&f)?;
+        let before = Before { f, was, protected };
+        if let Err(e) = put_access(&before.f, access) {
+            // The owner may have changed already.
+            let _ = before.again();
+            return Err(e);
+        }
+        Ok(before)
+    }
+    /// The permissions that a directory had.
+    struct Before {
+        f: fs::File,
+        was: Access,
+        protected: bool,
+    }
+    impl Before {
+        fn again(&self) -> Result<()> {
+            let _on = Restoring::begin()?;
+            self.was.put(&self.f, self.protected)?;
+            self.was.own(&self.f)?;
+            Ok(())
+        }
+    }
+    /// Gives directories back the permissions they had, unless it is told that they stay as they are now.
+    #[derive(Default)]
+    struct Undo(Vec<Before>);
+    impl Drop for Undo {
+        fn drop(&mut self) {
+            for b in self.0.iter().rev() {
+                // There is nobody to tell, and the reason for undoing it matters more.
+                let _ = b.again();
+            }
+        }
     }
     fn put_access(f: &fs::File, access: &str) -> Result<()> {
         let all = Access::parse(&format!("O:BAD:P{access}"))?;
@@ -596,8 +629,9 @@ mod windows_side {
         number(hide, &id, 1)
     }
 
-    /// Makes a directory ready for everybody, and returns which one it is. The service does the rest.
-    fn prepare(path: &Path) -> Result<Value> {
+    /// Makes a directory ready for everybody, and returns which one it is. The service does the rest. If it
+    /// refuses, `undo` gives back the permissions: the directory may be in use, also by Trove itself.
+    fn prepare(path: &Path, undo: &mut Undo) -> Result<Value> {
         if !path.is_absolute() || path.parent().is_none() {
             return Err("Choose a folder on this computer".into());
         }
@@ -615,11 +649,11 @@ mod windows_side {
             fs::create_dir(p)?;
             close_off_here(p, &format!("{KEEPERS}{LOOK}"))?;
         }
-        close_off_here(path, &format!("{KEEPERS}(A;OICI;FA;;;{me}){LOOK}"))?;
+        undo.0.push(close_off_here(path, &format!("{KEEPERS}(A;OICI;FA;;;{me}){LOOK}"))?);
         // Left from an earlier time, or put there by somebody.
         for own in [".trove", ".trove\\staging"].map(|d| path.join(d)) {
             if fs::symlink_metadata(&own).is_ok() {
-                close_off_here(&own, &format!("{KEEPERS}(A;OICI;FA;;;{me})"))?;
+                undo.0.push(close_off_here(&own, &format!("{KEEPERS}(A;OICI;FA;;;{me})"))?);
             }
         }
         Ok(json!(trove_engine::realfs::RealFs::open(path)?.place()?))
@@ -672,6 +706,7 @@ mod windows_side {
                 return Ok(a);
             }
         }
+        let mut undo = Undo::default();
         // These need a directory, and only an administrator can say which one it is.
         if matches!(what.as_str(), "share" | "locate" | "download_again") {
             let path = match v["path"].as_str() {
@@ -683,13 +718,32 @@ mod windows_side {
                     f.and_then(|f| f["path"].as_str()).ok_or("This folder is not shared here")?.into()
                 }
             };
-            v["place"] = prepare(&path)?;
             v["path"] = path.display().to_string().into();
+            if what == "share" {
+                // Most of what is wrong with a place shows before anything is changed there.
+                let mut look = v.clone();
+                look["do"] = "check_place".into();
+                let a = r.ask(&look)?;
+                if a["error"].is_object() {
+                    if fresh {
+                        drop(r);
+                        let _ = uninstall();
+                    }
+                    return Ok(a);
+                }
+            }
+            v["place"] = prepare(&path, &mut undo)?;
         }
         if what == "share" {
             v["do"] = "add_folder".into();
         }
-        let a = r.ask(&v)?;
+        let a = r.ask(&v);
+        // Without an answer, the folder may be in use by now, and then its permissions have to stay.
+        if !a.as_ref().is_ok_and(|a| a["error"].is_object()) {
+            undo.0.clear();
+        }
+        drop(undo);
+        let a = a?;
         let folders = a["ok"]["folders"].as_array().cloned().unwrap_or_default();
         if a["error"].is_null() && matches!(what.as_str(), "share" | "locate") {
             for f in folders.iter().filter(|f| f["folder_id"] == v["folder_id"]) {
