@@ -425,6 +425,38 @@ let failed = 0;
       await shot(q, 'p-comp');
       await c2.close();
     });
+    await step('an admin looks into every folder', async () => {
+      const boss = await call(secret, 'POST', 'keys', { label: 'Boss', scopes: ['admin'] });
+      const c4 = await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1200, height: 800 } });
+      const q = await c4.newPage();
+      q.setDefaultTimeout(8000);
+      q.on('pageerror', e => console.log('ADMIN', e.message));
+      await q.goto('https://localhost:8499/');
+      await q.fill('[name=key]', boss.secret);
+      await q.click('button[type=submit]');
+      await q.waitForSelector('.side h3:has-text("Other people’s folders")');
+      await q.click('.side a:has-text("Family")');
+      await q.waitForSelector('.item:has-text("note.txt")');
+      if (await q.locator('main button:has-text("Upload")').count()) throw Error('may upload');
+      await shot(q, 'admin-looks');
+      await q.click('.item:has-text("note.txt") .name');
+      await q.waitForSelector('.stage iframe');
+      await q.waitForTimeout(500);
+      if ((await q.frames().find(f => f.url().includes('/c/')).textContent('body')).trim() !== 'first') throw Error('text');
+      await q.keyboard.press('Escape');
+      // Changes show up at once here too.
+      fs.writeFileSync(D + '/files/Family/for-the-admin.txt', 'new');
+      await q.waitForSelector('.item:has-text("for-the-admin.txt")', { timeout: 15000 });
+      await q.click('.side a:has(span:text-is("Keys and computers"))');
+      await q.waitForSelector('.card:has-text("Boss"):has-text("Can look into every folder")');
+      await q.waitForSelector('.card:has-text("Alex") .device:has-text("sam-laptop")');
+      await shot(q, 'admin-keys');
+      await q.click('.card:has-text("Vera") a:text-is("Existing")');
+      await q.click('main button:has-text("Let me change files")');
+      await q.waitForSelector('main button:has-text("Upload")');
+      await q.waitForSelector('main button:has-text("Let me change files")', { state: 'detached' });
+      await c4.close();
+    });
     await step('sign out', async () => {
       await p.click('.side a:has(span:text-is("Settings"))');
       await p.click('button:has-text("Sign out")');

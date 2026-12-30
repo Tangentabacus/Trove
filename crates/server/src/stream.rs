@@ -32,7 +32,7 @@ pub fn stream_heads(call: Call, _: Body) -> Later<Response> {
             blocking(move || {
                 app.db.read(|c| {
                     let alive = auth::alive(c, &who.device_id, now_ms())?;
-                    Ok(if alive { Some(auth::roles(c, &who.key_id)?) } else { None })
+                    Ok(if alive { Some(auth::readable(c, &who.device_id)?) } else { None })
                 })
             })
         };

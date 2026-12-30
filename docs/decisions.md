@@ -75,8 +75,12 @@ Fixed 4 MiB blocks give parallel, checked, resumable transfer of any file, and t
 
 ## Identity and security
 
-### D10. Admin does not mean "can read files"
-The `admin` scope manages keys, devices, folders and settings. Reading or changing files needs a role on the folder. An admin can grant itself one, and that is logged. An AI agent holding an admin key therefore does not see file contents by accident. *Secure.*
+### D10. An admin sees everything
+From the owner, 2026-12-29: the admin should be able to see all users, devices and files. This replaces an earlier rule that kept file contents from admins. That rule protected little, because an admin could always grant itself a role.
+
+The `admin` scope lists, opens and downloads files in every folder. Changing them still needs a role, which an admin can grant itself, so nobody edits or deletes another person's files by accident. Downloads and granted roles are logged. A computer connected with an admin key does not get this, so it neither syncs everybody's files nor gives them away when it is stolen.
+
+An AI agent with an admin key can read every file as well. One that should not gets `audit.read`, which shows no file contents. *Simple.*
 
 ### D11. Rolling keeps devices
 Rolling replaces a key's secret. Its devices hold their own tokens and keep syncing, so routine rolling costs nothing. If the key leaked, `revoke_devices: true` cuts all of them off as well, because an attacker may have registered one. The roll response lists the devices so an unfamiliar one stands out. *Simple, secure.*

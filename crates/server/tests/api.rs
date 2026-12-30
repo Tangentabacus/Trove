@@ -154,12 +154,37 @@ async fn keys_and_devices() {
     assert_eq!(stranger.get("/api/v1/folders").await["items"], json!([]));
     assert_eq!(stranger.call("GET", "/api/v1/keys", Value::Null).await.code(), "forbidden");
 
-    // An admin without a role cannot read files.
+    // An admin without a role sees every file, and changes none.
     let boss = w.admin.post("/api/v1/keys", json!({"label": "Boss", "scopes": ["admin"]})).await;
     let boss_id = boss["key_id"].as_str().unwrap();
     let boss = w.admin.with(boss["secret"].as_str().unwrap());
-    assert_eq!(boss.call("GET", &w.at("/entries"), Value::Null).await.code(), "forbidden");
-    assert_eq!(boss.get(&w.at("")).await["name"], "Files");
+    assert_eq!(boss.get(&w.at("")).await["role"], Value::Null);
+    w.admin.raw("PUT", &w.at("/files?path=/note.txt"), &[], "private").await;
+    let seen = boss.get(&w.at("/entries")).await;
+    let note = seen["items"].as_array().unwrap().iter().find(|e| e["name"] == "note.txt").unwrap();
+    let note = w.at(&format!("/entries/{}", note["entry_id"].as_str().unwrap()));
+    assert_eq!(&boss.raw("GET", &format!("{note}/content"), &[], "").await.body[..], b"private");
+    let new = json!({"name": "mine.txt"});
+    assert_eq!(boss.call("PATCH", &note, new.clone()).await.code(), "forbidden");
+    assert_eq!(boss.call("DELETE", &note, Value::Null).await.code(), "forbidden");
+    assert_eq!(boss.call("DELETE", &format!("{note}/trash"), Value::Null).await.code(), "forbidden");
+    let tools = boss.get("/api/v1/tools").await["tools"].to_string();
+    assert!(tools.contains("\"download_file\"") && !tools.contains("\"delete_entry\""));
+    // Its browser sees them too, and its computers do not.
+    let token = async |kind: &str| {
+        let d = boss.post("/api/v1/devices", json!({"kind": kind, "name": kind})).await;
+        w.admin.with(d["token"].as_str().unwrap())
+    };
+    let (page, computer) = (token("browser").await, token("sync").await);
+    let link = page.post(&format!("{note}/link"), json!({})).await["path"].as_str().unwrap().to_string();
+    assert_eq!(&w.admin.with("").raw("GET", &link, &[], "").await.body[..], b"private");
+    assert_eq!(computer.call("GET", &w.at("/entries"), Value::Null).await.code(), "not_found");
+    assert_eq!(computer.get("/api/v1/folders").await["items"], json!([]));
+    // Whoever may only watch the server sees no files, and neither does an admin who is one no longer.
+    w.admin.patch(&format!("/api/v1/keys/{boss_id}"), json!({"scopes": ["audit.read"]})).await;
+    assert_eq!(page.call("GET", &w.at("/entries"), Value::Null).await.code(), "forbidden");
+    assert_eq!(w.admin.with("").call("GET", &link, Value::Null).await.code(), "not_found");
+    w.admin.patch(&format!("/api/v1/keys/{boss_id}"), json!({"scopes": ["admin"]})).await;
 
     // Rolling, with and without grace.
     let vera = viewer.get("/api/v1/self").await["key_id"].as_str().unwrap().to_string();

@@ -987,10 +987,11 @@ pub fn open_link(call: Call, body: Body) -> Later<Response> {
         let (app, l) = (call.app.clone(), link.clone());
         let now = call.now;
         let (f, e, path, content) = blocking(move || {
-            let key = l.actor.key_id.clone().unwrap_or_default();
             let (f, e, path, hash) = app.db.read(|c| {
                 // The one who made it must still be allowed to read.
-                if !auth::alive(c, &l.device_id, now)? || !auth::roles(c, &key)?.contains_key(&l.folder) {
+                if !auth::alive(c, &l.device_id, now)?
+                    || !auth::readable(c, &l.device_id)?.contains_key(&l.folder)
+                {
                     return Err(gone());
                 }
                 let f = index::folder(c, &l.folder)?.ok_or_else(gone)?;

@@ -36,7 +36,9 @@ async function start() {
       return status === 'setup_required' ? setup(root, enter) : signIn(root, enter);
     }
     me = await api('GET', 'self');
-    folders = (await all('folders')).map(f => ({ ...f, admin: me.scopes.includes('admin') }));
+    // Someone who runs the server can look into every folder. Their own come first.
+    folders = (await all('folders')).map(f => ({ ...f, admin: me.scopes.includes('admin'), me: me.key_id }));
+    folders.sort((a, b) => !a.role - !b.role);
     if (sees('audit.read')) days = (await api('GET', 'config').catch(() => null))?.retention_days ?? 30;
     requests = me.scopes.includes('admin') ? (await all('key-requests').catch(() => [])).length : 0;
     folders.forEach(f => { f.retention = days; });
@@ -51,6 +53,7 @@ async function start() {
 onSignedOut(() => { hints?.abort(); clearTimeout(due); known = null; start(); });
 
 const sees = scope => me.scopes.includes('admin') || me.scopes.includes(scope);
+const readable = () => folders.filter(f => f.role || f.admin);
 let main;
 function frame() {
   main = h('main');
@@ -59,10 +62,12 @@ function frame() {
   const open = () => { side.classList.add('open'); side.after(h('div.veil', { onclick: close })); };
   const to = (hash, pic, text, n) => h('a', { href: hash, onclick: close }, icon(pic), h('span.cut', text), n > 0 && h('span.tag.warn', { title: 'Asked for a new key' }, n));
   const brand = () => h('a.brand', { href: '#/' }, h('img', { src: '/icon.svg', alt: '' }), h('span.cut', me.server_name));
+  const list = some => some.map(f => to(`#/files/${f.folder_id}`, 'folder', f.name)), others = readable().filter(f => !f.role);
   side.append(...[
-    brand(), h('h3', 'Folders'), ...folders.filter(f => f.role).map(f => to(`#/files/${f.folder_id}`, 'folder', f.name)),
+    brand(), h('h3', 'Folders'), ...list(folders.filter(f => f.role)),
     sees('folders.create') && button([icon('plus'), 'Add a folder'], () => addFolder(me, start), 'plain'),
-    folders.some(f => f.role) && to('#/trash', 'trash', 'Deleted files'),
+    others.length > 0 && h('h3', 'Other people’s folders'), ...list(others),
+    readable().length > 0 && to('#/trash', 'trash', 'Deleted files'),
     h('h3', 'Trove'), sees('audit.read') && to('#/server', 'heart', 'Overview'), to('#/keys', 'laptop', 'Keys and computers', requests),
     to('#/activity', 'list', 'Activity'), to('#/settings', 'gear', 'Settings'),
   ].filter(Boolean));
@@ -120,7 +125,7 @@ async function show() {
   main = fresh;
   live.head = null;
   scrollTo(0, 0);
-  const usable = folders.filter(f => f.role);
+  const usable = readable();
   try {
     if (view === 'files') {
       const f = usable.find(f => f.folder_id === folder);

@@ -122,7 +122,7 @@ export async function connect(main, me, name) {
 const state = (d, f) => f.state === 'stopped' ? ['bad', f.reason || 'Stopped'] : f.state === 'paused' ? ['warn', 'Paused'] : f.issues?.length ? ['warn', two(f).length < f.issues.length ? count(f.issues.length - two(f).length, 'item') + ' cannot sync' : count(f.issues.length, 'item') + ' with two versions']
   : f.behind || f.pending?.count ? ['', `${count((f.behind || 0) + (f.pending?.count || 0), 'change')} to go`] : ['good', 'Up to date'];
 
-const SCOPES = [['admin', 'Run the server', 'Keys, folders, settings. Not the right to read files.'], ['audit.read', 'See everything that happens', 'All events, computers and folders. No file contents.'],
+const SCOPES = [['admin', 'Run the server', 'Keys, folders, settings, and a look into every folder.'], ['audit.read', 'See everything that happens', 'All events, computers and folders. No file contents.'],
   ['folders.create', 'Create folders', 'For people who sync their own Desktop and Documents.'], ['config.write', 'Change settings', '']];
 const scopeBoxes = now => h('fieldset.plain', h('legend', 'May also'), SCOPES.map(([v, t, more]) => h('label.choice', h('input', { type: 'checkbox', name: 'scopes', value: v, checked: now.includes(v) }), h('span', t, more && h('span.hint', more)))));
 const ticked = () => [...document.querySelectorAll('dialog[open] input[name=scopes]:checked')].map(i => i.value);
@@ -135,7 +135,7 @@ async function handOver(made, about, own) {
 }
 
 const why = open => h('details.card', { open }, h('summary', h('b', 'How keys and computers work')), h('div.cards.spaced',
-  h('div', h('h2', icon('key'), ' A key is a person'), h('p', 'You sign in with it, and it decides which folders you may open. Keep it in a password manager. Programs that work with Trove have one too.')),
+  h('div', h('h2', icon('key'), ' A key is a person'), h('p', 'You sign in with it, and it decides which folders you may open. Keep it in a password manager. Programs that work with Trove have one too. Whoever runs this server can look into every folder.')),
   h('div', h('h2', icon('laptop'), ' A computer has its own pass'), h('p', 'It gets one when you connect it, and keeps it by itself. You never see it or type it. It opens the same folders as your key.'))),
 h('p', h('b', 'Why both? '), 'If a laptop is lost, you cut off that laptop and whatever was connected from it. Your key and your other computers go on as before. Whoever has the laptop never gets your key, and cannot run this server with it. And you can replace your key without connecting every computer again.'));
 
@@ -173,6 +173,12 @@ export async function people(main, me, folders) {
         }, 'bad']]), 'plain', { 'aria-label': `Actions for ${d.name}` })),
     h('div.small.soft', [d.platform, `seen ${ago(d.last_seen_at)}`, d.last_ip].filter(Boolean).join(' · ')),
     d.folders.length > 0 && h('table', d.folders.map(f => { const [c, t] = state(d, f); return h('tr', h('td', f.name), h('td', h(`span.tag${c ? '.' + c : ''}`, t), f.issues?.length > 0 && h('details', h('summary.small', 'Show'), f.issues.map(i => h('p.small', h('span.mono', i.path ?? ''), ' ', i.detail ?? i.issue)))), h('td.small.soft', f.synced_at ? `in step ${ago(f.synced_at)}` : '')); })));
+    // The folders of a person, each a way into it for those who may look.
+    const opens = k => {
+      const all = k.scopes.includes('admin') ? ['Can look into every folder'] : [];
+      const own = k.access.map(a => [admin ? h('a', { href: `#/files/${a.folder_id}` }, a.name) : a.name, ` (${ROLES[a.role]})`]);
+      return [...all, ...own].flatMap((x, i) => i ? [', ', x] : [x]).concat(all.length || own.length ? [] : ['No folders']);
+    };
     const card = k => {
       const mine = k.key_id === me.key_id, own = computers.filter(d => d.key_id === k.key_id), pages = live.filter(d => d.kind === 'browser' && d.key_id === k.key_id);
       return h('div.card', h('div.row.between', h('div.row', icon('key'), h('b', k.label), mine && h('span.tag.good', 'You'), k.scopes.map(s => h('span.tag', SCOPES.find(x => x[0] === s)?.[1] ?? s))),
@@ -183,7 +189,7 @@ export async function people(main, me, folders) {
             if (await confirm(`Revoke the key of ${k.label}?`, [`${k.device_count ? `${count(k.device_count, 'device')} stop${k.device_count === 1 ? 's' : ''} at once. ` : ''}This cannot be undone.`, 'Files that are already on those computers stay there.'], 'Revoke')
               && await attempt(() => api('DELETE', `keys/${k.key_id}`), 'The key is revoked.')) load();
           }, 'bad']]), 'plain', { 'aria-label': `Actions for ${k.label}` })),
-      h('div.small.soft', [k.access.map(a => `${a.name} (${ROLES[a.role]})`).join(', ') || 'No folders', k.last_used_at && `used ${ago(k.last_used_at)}`].filter(Boolean).join(' · ')),
+      h('div.small.soft', opens(k), k.last_used_at && ` · used ${ago(k.last_used_at)}`),
       h('div.devices', own.length ? own.map(row) : h('p.device.small.soft', mine ? ['No computer yet. ', h('a', { href: '#/connect' }, 'Connect one')] : 'No computer yet.'),
         pages.length > 0 && h('details.device', h('summary.small', count(pages.length, 'open browser page')), pages.map(row))));
     };
@@ -202,7 +208,7 @@ export async function people(main, me, folders) {
   };
   const emergency = async () => {
     const v = await attempt(() => api('POST', 'keys', { label: 'Emergency', scopes: ['admin'] }));
-    if (v?.secret) { await handOver(v, 'Print it, or store it apart from your own key. Whoever has it can run this server, so keep it locked away and do not use it day to day.', true); load(); }
+    if (v?.secret) { await handOver(v, 'Print it, or store it apart from your own key. Whoever has it can run this server and open every file, so keep it locked away and do not use it day to day.', true); load(); }
   };
   const roll = async k => {
     const v = await form(`Replace the key of ${k.label}`, [h('p', 'The old key stops working, and there is a new one. Use this if the key may have been seen by someone else.'),

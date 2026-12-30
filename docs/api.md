@@ -35,7 +35,7 @@ The dashboard, the client and official tools must always send it. Scripts may le
 
 ## 2. Reading the tables
 
-**Who**: `public`; `any` (every valid credential); a role (`viewer`, `editor`, `owner`), meaning at least that role on the folder; a scope. `admin` always satisfies the other scopes, and never satisfies a role.
+**Who**: `public`; `any` (every valid credential); a role (`viewer`, `editor`, `owner`), meaning at least that role on the folder; a scope. `admin` always satisfies the other scopes. It also satisfies `viewer`, on every folder, and no higher role.
 
 **Danger**
 

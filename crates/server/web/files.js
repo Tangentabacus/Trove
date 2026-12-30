@@ -259,6 +259,8 @@ export async function filesView(main, folder, id, { trash = false, live }) {
   add(main, h('div.head', crumbs, h('div.search', icon('search'), search)),
     folder.missing && h('div.note.bad', h('p', `The disk of this folder is not there at the moment (${folder.directory}). Nothing is lost: it goes on by itself when the disk is back.`)),
     reading,
+    !folder.role && h('div.note.row.between', h('p', 'You can look here because you run this server. The activity log shows what you open.'),
+      button('Let me change files', () => attempt(() => api('PUT', `${base}/access/${folder.me}`, { role: 'editor' }), 'You can change files here now.').then(ok => ok && live.reload()))),
     h('div.head', bar, h('span.grow'), !trash && button('Folder details', () => details(folder, live.reload), 'plain')), box);
   live.head = f => { if (f === folder.folder_id) { clearTimeout(timer); timer = setTimeout(load, 300); } };
   await load();
