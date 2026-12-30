@@ -581,6 +581,90 @@ async fn a_server_that_is_too_old() {
     assert!(f.code() == "unsupported_version" && f.is_connection());
 }
 
+/// Makes everything so far look older than it is, so that it counts for the guard.
+fn age(w: &World) {
+    w.db().execute("UPDATE change SET at=at-?1", [3 * 3_600_000]).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mass_change_is_held_until_an_answer() {
+    let w = World::new().await;
+    let secret = w.key("Sam's laptop", "owner").await.token;
+    let a = Computer::new(&w, &secret).await;
+    let letter = |i: usize| format!("Dear reader, this is letter {i}.");
+    for d in ["Letters", "Letters/Old"] {
+        fs::create_dir_all(a.at(d)).unwrap();
+        (0..80).for_each(|i| fs::write(a.at(&format!("{d}/{i}.txt")), letter(i)).unwrap());
+    }
+    let there = w.files();
+    let count = |dir: &Path| {
+        let names = |d: &str| {
+            fs::read_dir(dir.join(d)).map_or(0, |l| l.flatten().filter(|e| e.path().is_file()).count())
+        };
+        names("Letters") + names("Letters/Old")
+    };
+    until("everything arrived", || count(&there) == 160).await;
+    let b = Computer::new(&w, &secret).await;
+    until("the other computer has it", || count(&b.at("")) == 160).await;
+    a.settled().await;
+    b.settled().await;
+    age(&w);
+
+    // Ransomware: every file is encrypted in its place, and renamed.
+    for d in ["Letters", "Letters/Old"] {
+        for i in 0..80 {
+            let p = a.at(&format!("{d}/{i}.txt"));
+            fs::write(&p, body(5000, i as u8)).unwrap();
+            fs::rename(&p, a.at(&format!("{d}/{i}.txt.locked"))).unwrap();
+        }
+    }
+    let asked = |c: &Computer| {
+        let h = c.engine.as_ref().unwrap().handle(&json!({"do": "health"})).unwrap();
+        h["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"].as_str().unwrap().starts_with("held|"))
+            .cloned()
+    };
+    until("the user is asked", || asked(&a).is_some_and(|q| q["count"] == 160)).await;
+    let q = asked(&a).unwrap();
+    assert_eq!(q["title"], "160 files in Files became unreadable at once");
+    // New work goes through meanwhile, in both directions.
+    fs::write(a.at("Letters/today.txt"), "today").unwrap();
+    b.has("Letters/today.txt", b"today").await;
+    fs::write(b.at("Letters/reply.txt"), "reply").unwrap();
+    a.has("Letters/reply.txt", b"reply").await;
+    assert!(asked(&b).is_none());
+    // The other computer still has the good contents.
+    let good = |c: &Path, end: &str| {
+        (0..80).all(|i| {
+            fs::read(c.join(format!("Letters/{i}.txt{end}"))).is_ok_and(|d| d == letter(i).as_bytes())
+        })
+    };
+    assert!(good(&b.at(""), ".locked") || good(&b.at(""), ""));
+
+    a.ask(q["actions"][0]["ask"].clone()).await;
+    for dir in [a.at(""), b.at(""), there.clone()] {
+        until("the files are back", || good(&dir, "") && count(&dir) == 162).await;
+    }
+    assert!(asked(&a).is_none());
+    a.settled().await;
+
+    // A deletion that is meant.
+    age(&w);
+    fs::remove_dir_all(a.at("Letters")).unwrap();
+    until("the user is asked", || asked(&a).is_some_and(|q| q["count"] == 162)).await;
+    let q = asked(&a).unwrap();
+    assert_eq!(q["actions"][1]["label"], "Delete them everywhere");
+    assert_eq!(count(&b.at("")), 162);
+    a.ask(q["actions"][1]["ask"].clone()).await;
+    until("it is gone everywhere", || !b.at("Letters").exists() && !there.join("Letters").exists()).await;
+    a.settled().await;
+    b.settled().await;
+    assert!(asked(&a).is_none());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn settings_stay() {
     let w = World::new().await;
@@ -605,6 +689,21 @@ async fn settings_stay() {
     // Another server does not change what the user wants here.
     c.ask(json!({"do": "disconnect"})).await;
     assert_eq!(c.status()["settings"], all(false, false, true));
+}
+
+/// All of them wait for one upload, and none may be forgotten when it is done.
+#[tokio::test(flavor = "multi_thread")]
+async fn copies_in_several_directories_all_arrive() {
+    let w = World::new().await;
+    let secret = w.key("Sam's laptop", "editor").await.token;
+    let a = Computer::new(&w, &secret).await;
+    a.settled().await;
+    for d in ["One", "Two", "Three"] {
+        fs::create_dir_all(a.at(d)).unwrap();
+        (0..20).for_each(|i| fs::write(a.at(&format!("{d}/{i}")), format!("same {i}")).unwrap());
+    }
+    let all = || ["One", "Two", "Three"].iter().all(|d| w.files().join(d).join("19").exists());
+    until("every copy is there", all).await;
 }
 
 const BLOCK: usize = 4 << 20;
@@ -774,6 +873,9 @@ async fn for_everybody() {
         let a = ask(json!({"do": what, "folder_id": w.folder})).await.unwrap();
         assert_eq!(a["error"]["code"], "forbidden", "{what}: {a}");
     }
+
+    let a = ask(json!({"do": "answer", "folder_id": w.folder, "hold_id": "hld_other", "allow": true})).await;
+    assert_eq!(a.unwrap()["error"]["code"], "not_found");
 
     // Another directory in its place is not used, even if it looks the same.
     c.settled().await;

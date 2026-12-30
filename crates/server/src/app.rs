@@ -101,6 +101,7 @@ pub struct App {
     /// Requests that move data right now. Background work steps aside for them.
     pub busy: AtomicU64,
     pub last_scrub: AtomicI64,
+    pub recent: Mutex<crate::guard::Recent>,
     pub alerts: Alerts,
     /// Settings changed, so names may have to be announced or certificates renewed.
     pub reconfigured: tokio::sync::Notify,
@@ -163,6 +164,7 @@ impl App {
             transfer_total,
             busy: AtomicU64::new(0),
             last_scrub: AtomicI64::new(0),
+            recent: Mutex::default(),
             alerts,
             reconfigured: tokio::sync::Notify::new(),
             stopping: AtomicBool::new(false),

@@ -183,6 +183,26 @@ CREATE TABLE change (                             -- append-only
 );
 CREATE INDEX change_entry ON change (entry_id, seq);
 
+-- Also added later: mass changes that wait for an answer; protocol.md §6.5.
+CREATE TABLE IF NOT EXISTS hold (
+  hold_id    TEXT PRIMARY KEY,
+  folder_id  TEXT NOT NULL REFERENCES folder,
+  device_id  TEXT NOT NULL REFERENCES device,
+  kind       TEXT NOT NULL,                       -- 'damaged', 'changed' or 'deleted'
+  since_seq  INTEGER NOT NULL,                    -- the last change before it began
+  created_at INTEGER NOT NULL,
+  allowed    INTEGER,                             -- the answer; NULL until there is one
+  seen_at    INTEGER                              -- when the device sent something again after the answer
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS hold_item (
+  hold_id      TEXT NOT NULL REFERENCES hold,
+  entry_id     TEXT NOT NULL REFERENCES entry,
+  content_hash BLOB,                              -- what the device wants it to have; NULL to delete it
+  passed       INTEGER NOT NULL,                  -- 1 if it was done before the mass change was noticed
+  PRIMARY KEY (hold_id, entry_id)
+) WITHOUT ROWID;
+
 CREATE TABLE device_folder (                      -- sync state of one device in one folder
   device_id      TEXT NOT NULL REFERENCES device,
   folder_id      TEXT NOT NULL REFERENCES folder,

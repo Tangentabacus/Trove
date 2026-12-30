@@ -447,6 +447,88 @@ let failed = 0;
       await p.waitForTimeout(300);
       await p.screenshot({ path: `${W}/keys.png`, fullPage: true });
     });
+    await step('a mass change', async () => {
+      for (const [d, make] of [['Letters', i => `This is letter number ${i}.`], ['Noise', () => require('crypto').randomBytes(3000)]]) {
+        fs.mkdirSync(`${W}/src/${d}`);
+        for (let i = 0; i < 60; i++) fs.writeFileSync(`${W}/src/${d}/${String(i).padStart(2, 0)}.txt`, make(i));
+      }
+      await p.click('.side a:has(span:text-is("Family"))');
+      for (const d of ['Letters', 'Noise']) {
+        await up(`${W}/src/${d}`, 'A whole folder');
+        await p.waitForSelector(`.item:has-text("${d}")`);
+      }
+      const folder = (await call(laptop.token, 'GET', 'folders')).items.find(f => f.name === 'Family').folder_id;
+      const inside = async d => {
+        const top = (await call(laptop.token, 'GET', `folders/${folder}/entries`)).items.find(e => e.name === d);
+        for (;;) {
+          const { items } = await call(laptop.token, 'GET', `folders/${folder}/entries?parent_id=${top.entry_id}&limit=100`);
+          if (items.length === 60) return items.sort((a, b) => a.name.localeCompare(b.name));
+        }
+      };
+      const good = await inside('Letters'), noise = await inside('Noise');
+      await p.waitForTimeout(1100);
+      const before = await p.evaluate(() => { const t = new Date(); return new Date(t - t.getTimezoneOffset() * 6e4).toISOString().slice(0, 19); });
+      await p.waitForTimeout(1100);
+      // What ransomware on the laptop would do.
+      const hashes = await p.evaluate(all => new Promise((done, fail) => {
+        const w = new Worker('/hasher.js'), out = [];
+        w.onmessage = ({ data: { id, hash, error } }) => { if (error) fail(error); out[id] = hash; if (out.filter(Boolean).length === all.length) done(out); };
+        all.forEach((b, id) => w.postMessage({ id, bytes: new Uint8Array(b).buffer }));
+      }), noise.map(e => [...fs.readFileSync(`${W}/src/Noise/${e.name}`)]));
+      const same = c => ({ content_hash: c.content_hash, size: c.size, blocks: [hashes[noise.indexOf(c)]] });
+      const locked = (batch, from, to) => call(laptop.token, 'POST', `folders/${folder}/ops`, { batch, ops: good.slice(from, to).map((e, i) =>
+        ({ op: 'modify', entry_id: e.entry_id, base_content: e.content_hash, mtime: new Date().toISOString(), ...same(noise[from + i]) })) });
+      const some = await call(laptop.token, 'POST', `folders/${folder}/uploads`, { contents: noise.map(same) });
+      if (some.status !== 200) throw Error(JSON.stringify(some));
+      const r1 = await locked(1, 0, 30), r2 = await locked(2, 30, 60);
+      const n = [...r1.results, ...r2.results].filter(r => r.reason === 'held').length;
+      if (!n) throw Error(JSON.stringify(r2).slice(0, 500));
+      await p.click('.side a:has(span:text-is("Overview"))');
+      await p.waitForSelector('main .note.bad:has-text("60 files in Family became unreadable at once on sam-laptop.")');
+      await p.waitForTimeout(300);
+      await shot(p, 'held');
+      await p.click('.side a:has(span:text-is("Family"))');
+      await p.locator('main .note.bad details summary').click();
+      await p.waitForSelector('main .note.bad pre:has-text("Letters/")');
+      await shot(p, 'held-folder');
+      await p.click('main .note.bad button:text-is("Put the files back")');
+      await p.waitForSelector('main .note.bad', { state: 'detached' });
+      const letters = () => fs.readdirSync(D + '/files/Family/Letters').sort().map(f => fs.readFileSync(`${D}/files/Family/Letters/${f}`, 'latin1'));
+      const wait = async (what, f) => {
+        for (let i = 0; i < 50; i++) { if (f()) return; await p.waitForTimeout(100); }
+        throw Error(what);
+      };
+      const whole = () => letters().length === 60 && letters().every((t, i) => t === `This is letter number ${i}.`);
+      await wait('the files are not back', whole);
+      // Another day: some files are gone, one was added, and the directory goes back to before.
+      await act('Letters', 'Open').catch(() => p.dblclick('.item:has-text("Letters")'));
+      await p.waitForSelector('.item:has-text("07.txt")');
+      for (const f of ['07.txt', '08.txt', '09.txt']) await p.check(`.item:has-text("${f}") input[type=checkbox]`);
+      await p.click('main button:text-is("Delete")');
+      await p.click('dialog button:text-is("Delete")');
+      await p.waitForSelector('.item:has-text("08.txt")', { state: 'detached' });
+      fs.writeFileSync(`${W}/src/extra.txt`, 'extra');
+      await up(`${W}/src/extra.txt`);
+      await p.waitForSelector('.item:has-text("extra.txt")');
+      await p.click('main button:text-is("Restore to a date")');
+      await p.waitForSelector('dialog');
+      await p.waitForTimeout(400);
+      await shot(p, 'rewind-early');
+      await p.evaluate(v => { const e = document.querySelector('dialog input[type=datetime-local]'); e.value = v; e.dispatchEvent(new Event('change')); }, before);
+      await p.waitForSelector('dialog li:has-text("3 files deleted since then")');
+      await p.check('dialog label:has-text("Also move 1 file added since then") input');
+      await shot(p, 'rewind');
+      await p.click('dialog button:text-is("Restore")');
+      await p.waitForSelector('.item:has-text("08.txt")');
+      await p.waitForSelector('.item:has-text("extra.txt")', { state: 'detached' });
+      await wait('the directory is not as it was', whole);
+      await shot(p, 'rewound');
+      await p.click('.toast button:text-is("Undo")');
+      await p.waitForSelector('.item:has-text("extra.txt")');
+      await wait('that was not undone', () => letters().length === 58);
+      await p.click('.side a:has(span:text-is("Keys and computers"))');
+      await p.waitForTimeout(300);
+    });
     await step('a computer with a problem', async () => {
       const folder = (await call(laptop.token, 'GET', 'self')).access[0].folder_id;
       await call(laptop.token, 'PUT', `folders/${folder}/status`, { cursor: '0', state: 'ok', pending: { count: 0, bytes: 0 }, issues: [{ issue: 'file_busy', path: '/plan.txt', detail: 'Another program is using it' }, { issue: 'conflict', path: '/a (conflict copy).txt', detail: 'There are two versions of a.txt' }] });

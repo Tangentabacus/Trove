@@ -244,6 +244,17 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 
 **One way to restore.** A dead server and a dead disk are the same procedure, so the one that is needed in the worst hour is the one that is tested. For one file, copying it by hand is easier than any page we could make. *Simple.*
 
+### D41. A mass change waits for an answer
+**Adds**, from the owner, 2026-12-30: notice when unusually many files change or disappear at once, and put a folder back to a date and time.
+
+**The server decides, per computer and folder.** It sees every change before the other computers do, keeps the old contents, and cannot be switched off by what runs on the computer. It works with older apps, because they already try again what is rejected. Only the suspicious kind of change of that one computer waits, so that one odd thing never holds up the rest.
+
+**High limits, and one low one.** A question that comes up in ordinary work is soon answered without reading. So deleting or changing takes a thousand files, and files younger than an hour do not count. Files that stop being readable have no ordinary cause, so 50 are enough there. There is no setting. *Simple.*
+
+**Undo by applying and reverting.** The computer hears "applied" and then gets the old contents as a normal change. Telling it to put files back by itself would need new code in every app, and what it had would be lost.
+
+**Going back uses the change log.** Snapshots of the whole folder would need a schedule and a file system that has them. The log has every moment for free. The cost: how exact it is depends on which versions are kept (D36). *Durable.*
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.

@@ -31,6 +31,8 @@ pub struct Recorded {
     pub issues: Vec<(EntryId, Issue)>,
     /// Contents the server says it does not have.
     pub missing: Vec<Hash>,
+    /// Changes that wait on the server until somebody says that they are meant.
+    pub held: Vec<EntryId>,
     /// Entries whose `base` changed.
     pub touched: Vec<EntryId>,
 }
@@ -43,7 +45,7 @@ pub fn record<S: State>(
     results: &[OpResult],
     alias: &mut HashMap<EntryId, EntryId>,
 ) -> Result<Recorded> {
-    let mut r = Recorded { fixes: vec![], issues: vec![], missing: vec![], touched: vec![] };
+    let mut r = Recorded { fixes: vec![], issues: vec![], missing: vec![], held: vec![], touched: vec![] };
     let gone: HashSet<&EntryId> = diff.gone.iter().collect();
     for (op, res) in ops.iter().zip(results) {
         let al = |id: &str| alias.get(id).cloned().unwrap_or_else(|| id.into());
@@ -53,6 +55,7 @@ pub fn record<S: State>(
             let path = diff.seen.get(op.entry_id()).map_or("", |s| &s.path);
             match (res.reason.as_deref(), op.data()) {
                 (Some("missing_content"), Some(d)) => r.missing.push(d.content_hash),
+                (Some("held"), _) => r.held.push(op.entry_id().clone()),
                 (Some("invalid_name" | "too_deep"), _) => {
                     let i = Issue::new("name_invalid", path, "The server does not accept this name");
                     r.issues.push((op.entry_id().clone(), i));

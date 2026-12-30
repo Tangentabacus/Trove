@@ -149,7 +149,7 @@ The response has one result per operation, plus the folder's cursor after the co
 | `conflict_won` | Your content is current; the other content was kept as `copy_id` |
 | `conflict_lost` | The other content is current; yours was kept as `copy_id` |
 | `superseded` | Not done, because something newer takes precedence; `reason` is `content_changed`, `not_empty`, `deleted`, `would_cycle` or `joined` |
-| `rejected` | Not possible; `reason` is `missing_content`, `invalid_name`, `invalid_content`, `unknown_entry`, `unknown_parent` or `too_deep` |
+| `rejected` | Not possible; `reason` is `missing_content`, `invalid_name`, `invalid_content`, `unknown_entry`, `unknown_parent`, `too_deep` or `held` ([§6.5](#65-mass-changes)) |
 
 ### 6.3 Commit rules
 
@@ -215,6 +215,24 @@ Content is accepted only if it is already in the folder or its upload is complet
 `report.pdf` becomes `report (conflict copy).pdf`, then `report (conflict copy 2).pdf`, using the first free name. The suffix goes before the last dot, unless that dot is the first character. Directories get it at the end. A name that would pass 255 bytes has its stem shortened on a character boundary.
 
 The name carries no device or date. The `file.conflict` event records both sides.
+
+### 6.5 Mass changes
+
+Ransomware, a broken program or a wrong click can change or delete thousands of files at once, and sync would carry that to every computer within minutes. So the server counts what each computer does in each folder, over the last hour, and holds back what goes too far:
+
+| Kind | Held from |
+|---|---|
+| `damaged` | 50 files that could be recognised by their contents (pictures, documents, archives, text and more) and now cannot |
+| `changed` | 1,000 files with new contents |
+| `deleted` | 1,000 files, or 100 if that is more than half of the folder |
+
+Files whose contents came less than an hour ago count only as `damaged`, so unpacking an archive and deleting it again is no mass change. Creating, renaming and moving are never held, and the browser and the API are not counted, because a person decides there.
+
+**Only that change waits.** A held operation is `rejected` with `held`. Operations of that kind on other files of the same computer in the same folder are held too, and everything else goes on: new files, other kinds of change, other folders and other computers. Every version of the app tries a rejected operation again later, at most an hour apart, so older ones need no update. Newer ones show the question.
+
+**The answer.** The computer, the web page and alerts ask ([api.md](api.md), `list_holds`). `allow` lets this kind through. `undo` brings back what got through before it was noticed, and does the same with the rest when the computer sends it: the operation is applied and reverted in the same transaction. The computer then downloads the old contents like any other change, and what it had is kept as an old version. After `undo` of `damaged` or `changed`, new names from up to 10 minutes before are reverted as well, because ransomware renames too. What other computers did to the same files stays. An answer lapses 3 hours after the computer has come back to it. Without an answer the change stays held, also over a restart.
+
+Not seen: files changed directly on the server's disk, for example through a network share. No computer sent them, and the old contents are already gone ([storage.md §5](storage.md#5-old-versions-and-trash)). Ransomware that leaves the first bytes of files as they were is noticed only as `changed`.
 
 ## 7. The client
 

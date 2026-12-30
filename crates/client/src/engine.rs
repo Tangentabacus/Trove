@@ -486,10 +486,12 @@ impl Engine {
                 Ok(s)
             }
             "update" => crate::shared::update_self(self).map(|()| json!({})).map_err(wrong),
-            "rename" | "settle" if !self.may_change(v["folder_id"].as_str().unwrap_or("")) => {
+            "rename" | "settle" | "answer" if !self.may_change(v["folder_id"].as_str().unwrap_or("")) => {
                 Err(("forbidden", "You may only look at this folder".into()))
             }
-            "health" | "sync" | "rename" | "settle" | "ignore" | "ignore_nothing" => self.handle(v),
+            "health" | "sync" | "rename" | "settle" | "answer" | "ignore" | "ignore_nothing" => {
+                self.handle(v)
+            }
             _ => Err(("forbidden", "Only an administrator of this computer can change that".into())),
         }
     }
@@ -528,6 +530,20 @@ impl Engine {
                     return Err(("invalid", "Choose one file".into()));
                 }
                 self.fix(&text("folder_id"), Fix::Settle { copy, keep })
+            }
+            "answer" => {
+                let (folder, id, allow) = (text("folder_id"), text("hold_id"), v["allow"] == true);
+                // Only what was asked about this folder.
+                let known = lock(&self.folders).iter().any(|h| {
+                    h.folder.folder_id == folder && lock(&h.view).questions.iter().any(|q| q.hold_id == id)
+                });
+                if !known {
+                    return Err(("not_found", "That is settled already".into()));
+                }
+                let body = json!({"answer": if allow { "allow" } else { "undo" }});
+                self.net()?.call("POST", &format!("/api/v1/holds/{id}/answer"), &body).map_err(refused)?;
+                self.shared.tell(Some(&folder), || Msg::Pull);
+                Ok(json!({}))
             }
             "ignore" => self.ignore(v),
             "ignore_nothing" => {
@@ -1207,6 +1223,10 @@ fn file_name(n: &str) -> String {
 }
 
 impl Shared {
+    /// This computer's ID on the server.
+    pub fn device(&self) -> Option<String> {
+        lock(&self.config).server.as_ref().map(|s| s.device_id.clone())
+    }
     fn tell(&self, folder: Option<&str>, m: impl Fn() -> Msg) {
         for (id, t) in lock(&self.tells).iter() {
             if folder.is_none_or(|f| f == id) {

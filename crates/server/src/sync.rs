@@ -4,6 +4,7 @@ use crate::{
     db::Tx,
     error::{ApiError, Code, Result},
     event::Event,
+    guard::Guard,
     index::{Commit, Folder, head},
 };
 use rusqlite::{OptionalExtension, params};
@@ -14,8 +15,22 @@ pub const MAX_OPS: usize = 1000;
 
 /// Commits a batch, or returns the stored response if this is a repeat. The response is raw JSON.
 pub fn submit(tx: &mut Tx, folder: Folder, device: &str, body: &[u8]) -> Result<Vec<u8>> {
-    let batch: Batch = serde_json::from_slice(body)
-        .map_err(|e| ApiError::invalid(format!("The batch is malformed: {e}")))?;
+    submit_guarded(tx, folder, device, body, &parse(body)?, &mut None)
+}
+
+pub fn parse(body: &[u8]) -> Result<Batch> {
+    serde_json::from_slice(body).map_err(|e| ApiError::invalid(format!("The batch is malformed: {e}")))
+}
+
+/// The same with a guard, which is still there afterwards with what it learned.
+pub fn submit_guarded(
+    tx: &mut Tx,
+    folder: Folder,
+    device: &str,
+    body: &[u8],
+    batch: &Batch,
+    guard: &mut Option<Guard>,
+) -> Result<Vec<u8>> {
     if batch.ops.len() > MAX_OPS {
         return Err(ApiError::invalid("A batch holds at most 1,000 operations"));
     }
@@ -46,8 +61,13 @@ pub fn submit(tx: &mut Tx, folder: Folder, device: &str, body: &[u8]) -> Result<
             };
         }
     }
+    if let Some(g) = guard.as_mut() {
+        g.open(tx, &folder, &batch.ops)?;
+    }
     let mut commit = Commit::new(tx, folder.clone())?;
+    commit.guard = guard.take();
     let results = commit.submit(&batch.ops)?;
+    *guard = commit.guard.take();
     let counts: serde_json::Map<_, _> = commit
         .counts
         .iter()
