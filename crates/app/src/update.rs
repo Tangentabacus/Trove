@@ -80,7 +80,17 @@ impl Updater {
         r
     }
     fn run(&self, app: &App, quiet: bool) -> Result<()> {
-        let u = lock(&self.found).clone().ok_or("There is no update")?;
+        let found = lock(&self.found).clone();
+        let u = match found {
+            Some(u) => u,
+            // Somebody who asks for it does not want to wait for the next look.
+            None => {
+                let s = Source::new()?;
+                let u = s.look()?.ok_or("There is no newer version yet")?;
+                s.fetch(&u, &app.home)?;
+                u
+            }
+        };
         let installer = update::ready(&u, &app.home).inspect_err(|_| {
             // It is offered again once it was downloaded again.
             *lock(&self.found) = None;

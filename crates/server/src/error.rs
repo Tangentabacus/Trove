@@ -35,7 +35,7 @@ codes! {
     BatchReused "batch_reused" 409 "Same batch number, different contents";
     Gone "gone" 410 "The content is past its retention period";
     TooLarge "too_large" 413 "The request or file is too large";
-    UnsupportedVersion "unsupported_version" 426 "The client is too old or too new";
+    UnsupportedVersion "unsupported_version" 426 "The server does not have this version of the API";
     RateLimited "rate_limited" 429 "Too many failures; see Retry-After";
     Internal "internal" 500 "Logged as server.error with this request_id";
     FolderMissing "folder_missing" 503 "The folder's disk is not there at the moment";

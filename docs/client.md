@@ -134,6 +134,7 @@ The tray app offers Desktop, Documents and Pictures as checkboxes. **By default 
 | A file was changed in two places | Keep this one, for either version; Keep both. The version that goes is in Deleted files on the server. Trove refuses while one of the two is still changing |
 | A name that cannot be used everywhere | Rename to the nearest name that can; Other name |
 | The folder is not where it was | Find it; Download it again; Stop syncing it |
+| The server is so much newer that it no longer understands this app | Update Trove |
 | No access any more | Stop syncing it |
 | A disk is full, here or on the server | Free up space, or Open the server |
 | In use for long, not readable, read only, links | Try again, Show in folder or Ignore, whichever can help |

@@ -34,8 +34,9 @@ CREATE TABLE IF NOT EXISTS pending (entry_id TEXT PRIMARY KEY) STRICT;
 -- Large files that were read but are not on the server yet, so that a restart does not read them again.
 CREATE TABLE IF NOT EXISTS hashed (path TEXT PRIMARY KEY, stat TEXT NOT NULL, size INTEGER NOT NULL, blocks BLOB NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS note (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
-PRAGMA user_version = 1;
 ";
+/// Goes up only when an older Trove could not use the database any more.
+const FORMAT: i64 = 1;
 
 pub struct Sql {
     c: Connection,
@@ -83,7 +84,12 @@ impl Sql {
         c.set_prepared_statement_cache_capacity(64);
         c.pragma_update(None, "journal_mode", "WAL")?;
         c.pragma_update(None, "synchronous", "FULL")?;
+        let format: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if format > FORMAT {
+            return Err("a newer Trove was used on this computer before. Update Trove".into());
+        }
         c.execute_batch(SCHEMA)?;
+        c.pragma_update(None, "user_version", FORMAT)?;
         Ok(Sql { c })
     }
     pub fn begin(&self) -> Result<()> {
@@ -331,6 +337,14 @@ impl Store for Sql {
 mod tests {
     use super::*;
     use trove_engine::client::Saved;
+
+    #[test]
+    fn a_newer_database_is_left_alone() -> Result<()> {
+        let c = Connection::open_in_memory()?;
+        c.pragma_update(None, "user_version", FORMAT + 1)?;
+        assert!(Sql::start(c).is_err());
+        Ok(())
+    }
 
     /// The database gives the same answers as the state in memory that the sync rules are tested with.
     #[test]

@@ -301,6 +301,13 @@ fn connection(f: &Facts, server: &Server, gone: i64) -> Option<Problem> {
             vec![again(), view("Connect again", "connect")],
             true,
         ),
+        "unsupported_version" => p(
+            "unsupported_version",
+            "Trove on this computer needs an update",
+            "Your server runs a newer Trove that no longer understands this one. Your files are safe. Update Trove here, and syncing goes on.".into(),
+            vec![ask("Update Trove", json!({"do": "update"})), again()],
+            true,
+        ),
         "offline" | "connecting" if gone < PATIENCE => None,
         "offline" | "connecting" if !f.network => p(
             "no_network",
@@ -660,6 +667,8 @@ mod tests {
         assert_eq!(at(700_000, "refused", true, true)["problems"][0]["id"], "server");
         let h = at(0, "unauthorized", true, true);
         assert_eq!(h["problems"][0]["actions"][0]["label"], "Connect again");
+        let h = at(0, "unsupported_version", true, true);
+        assert_eq!(h["problems"][0]["actions"][0]["ask"]["do"], "update");
     }
 
     #[test]

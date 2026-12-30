@@ -4,6 +4,10 @@ use crate::hash::{Content, Hash, block_count};
 use crate::id::EntryId;
 use serde::{Deserialize, Serialize};
 
+/// What a server says at an address that it does not have. An app that is newer than its server recognises
+/// this by the words, because 0.3.0 gives no other sign. So they must stay as they are.
+pub const NO_SUCH_ADDRESS: &str = "There is nothing at this address.";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {

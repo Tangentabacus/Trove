@@ -928,6 +928,10 @@ fn refused(f: Fail) -> (&'static str, String) {
         }
         Fail::Refused { code, .. } if code == "forbidden" => ("forbidden", f.to_string()),
         Fail::Refused { code, .. } if code == "name_taken" => ("name_taken", f.to_string()),
+        Fail::Refused { code, .. } if code == "unsupported_version" => (
+            "unsupported_version",
+            "Trove on this computer is too old for your server. Update Trove here".into(),
+        ),
         Fail::Refused { .. } => ("refused", f.to_string()),
     }
 }

@@ -177,6 +177,11 @@ From the owner, 2026-12-29: updating takes one click or none, and never a websit
 
 **The server is left alone.** It runs as a Docker image, and a container cannot replace itself without control over Docker, which would give it the whole machine. What people use to run containers can update them. *Simple, secure.*
 
+### D34. The app and the server need not match
+From the owner, 2026-12-29: versions that differ a little must still work together. The app updates itself and the server does not (D33), so they differ most of the time. The rules are in [protocol.md §12](protocol.md#12-versions), and a test holds every change against the released versions.
+
+**A server still refuses parameters it does not know.** Ignoring them looks friendlier, but a deletion that ignores "keep this" is worse than an error. The app asks for the server's version instead. *Simple, durable.*
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.

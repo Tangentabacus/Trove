@@ -18,7 +18,7 @@ use hyper::{
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Map, Value, json};
 use std::{net::IpAddr, sync::Arc};
-use trove_core::{id, time::now_ms};
+use trove_core::{id, proto::NO_SUCH_ADDRESS, time::now_ms};
 
 pub type Out = UnsyncBoxBody<Bytes, std::io::Error>;
 pub type Response = hyper::Response<Out>;
@@ -135,6 +135,18 @@ fn query_args(q: &str) -> Result<Map<String, Value>> {
     Ok(out)
 }
 
+/// Whether an address belongs to a version of the API that this server does not have.
+fn other_version(path: &str) -> bool {
+    let v = path.strip_prefix("/api/v").and_then(|p| p.split('/').next()).unwrap_or("");
+    v != "1" && !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The version of the Trove app that sent a request.
+fn app_version(h: &HeaderMap) -> Option<&str> {
+    let v = h.get(header::USER_AGENT)?.to_str().ok()?.strip_prefix("Trove/")?;
+    (v.len() <= 20 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')).then_some(v)
+}
+
 /// The address a request comes from. Forwarded headers count only from proxies the owner has named.
 fn client_ip(app: &App, h: &HeaderMap, peer: IpAddr) -> IpAddr {
     let peer = peer.to_canonical();
@@ -207,8 +219,18 @@ async fn handle(app: &Arc<App>, req: Request<Incoming>, ip: IpAddr, request_id: 
                 *r.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
                 return Ok(r);
             }
-            return Err(ApiError::new(Code::NotFound, "There is nothing at this address.")
-                .hint("See /api/v1/openapi.json or /ai-guide."));
+            // An app of another version has to learn that this is the reason.
+            if other_version(&path) {
+                let v = env!("CARGO_PKG_VERSION");
+                return Err(ApiError::new(
+                    Code::UnsupportedVersion,
+                    format!("This server runs Trove {v}, which only knows /api/v1."),
+                )
+                .hint("Update the server."));
+            }
+            return Err(
+                ApiError::new(Code::NotFound, NO_SUCH_ADDRESS).hint("See /api/v1/openapi.json or /ai-guide.")
+            );
         }
     };
     if app.open_setup()
@@ -242,7 +264,7 @@ async fn handle(app: &Arc<App>, req: Request<Incoming>, ip: IpAddr, request_id: 
             .and_then(|v| v.split_once(' '))
             .filter(|(kind, _)| kind.eq_ignore_ascii_case("bearer"))
             .map(|(_, t)| t.trim().to_string());
-        Some(sign_in(app, token, ip, request_id, op, now).await?)
+        Some(sign_in(app, token, app_version(&head.headers), ip, request_id, op, now).await?)
     };
     let actor = match &who {
         Some(w) => w.actor(ip, request_id, op.name),
@@ -276,6 +298,7 @@ pub fn note_failure(app: &App, op: &'static Operation, actor: &Actor, ip: IpAddr
 async fn sign_in(
     app: &Arc<App>,
     token: Option<String>,
+    version: Option<&str>,
     ip: IpAddr,
     request_id: &str,
     op: &'static Operation,
@@ -298,7 +321,7 @@ async fn sign_in(
             Err(ApiError::of(Code::Unauthorized))
         }
         Ok(w) => {
-            w.seen(app, &w.actor(ip, request_id, op.name), now);
+            w.seen(app, &w.actor(ip, request_id, op.name), version, now);
             Ok(w)
         }
         Err(reason) => {
