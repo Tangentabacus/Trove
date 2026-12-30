@@ -14,8 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-11-arm]
-        how: ["view go side side view sub", "view go view view", "sort go view side side", "side go side", "keep go pic refresh pic", "all go view view side side", "all go nav nav", "ini go view view side side", "view go bags start view side", "all view go view side side", "sub go sub sub", "sort go start side view view"]
+        os: [windows-latest, windows-11-arm]
+        how: ["go side sub side", "keep go wait pic", "all go view sub side", "ini go view", "go nav"]
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -82,3 +82,5 @@ jobs:
               bags { Bags }
             }
           }
+          Get-Content "$env:TEMP\explorer.log" -ErrorAction SilentlyContinue | Group-Object | ForEach-Object { Write-Host "log $($_.Count) $($_.Name)" }
+          Get-Content "$dir\.trove\columns" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "done $_" }
