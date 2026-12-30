@@ -513,7 +513,9 @@ fn tells_nothing(dir: &Path) {
     let mut n = 0;
     for (name, data) in tree(dir) {
         let has = |t: &str| data.windows(t.len()).any(|d| d == t.as_bytes());
-        for t in ["taxes", "Taxes", "2026.pdf", "odd name", "film", "SQLite format", "PRIVATE KEY", "nas.test"] {
+        for t in
+            ["taxes", "Taxes", "2026.pdf", "odd name", "film", "SQLite format", "PRIVATE KEY", "nas.test"]
+        {
             assert!(!name.contains(t) && !has(t), "{t} is in {name}");
         }
         n += 1;
