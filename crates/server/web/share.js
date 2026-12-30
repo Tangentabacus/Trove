@@ -6,7 +6,7 @@ const pick = (now, props) => h('select', { 'aria-label': 'What they may do', ...
 const tick = (now, props) => h('label.row.small', h('input', { type: 'checkbox', checked: now, ...props }), 'Can download');
 
 // The list of people with their rights, and a line to add one. `at` says where the list is and how one of its addresses looks.
-function rights({ list, one, own, whole, download }) {
+function rights({ list, one, own, whole, download, file }) {
   const box = h('div.people');
   const draw = async () => {
     const [{ items }, people] = await Promise.all([api('GET', list), all('people')]);
@@ -26,7 +26,7 @@ function rights({ list, one, own, whole, download }) {
     const tell = () => {
       go.disabled = !who.value;
       about.textContent = [
-        { viewer: 'They can look, and change nothing.', editor: 'They can also change, add and delete files.', owner: 'They can also share it with others and delete things for good.' }[role.value],
+        { viewer: 'They can look, and change nothing.', editor: file ? 'They can also rename it and replace it with a newer version.' : 'They can also change, add and delete files.', owner: `They can also change it, share it with others and delete ${file ? 'it' : 'things for good'}.` }[role.value],
         box2.checked ? whole && 'Their computers can sync the folder.' : `They can open pictures, films, sound, text and PDFs in the browser, and no other files.${whole ? ' Their computers cannot sync the folder.' : ''} Whoever can see something can still save a copy of it.`,
       ].filter(Boolean).join(' ');
     };
@@ -50,8 +50,8 @@ export const folderRights = folder => rights({
 export function share(folder, e, done) {
   const base = `folders/${folder.folder_id}`;
   return dialog(close => [h('h2', `Share ${e.name}`),
-    rights({ list: `${base}/shares${query({ entry_id: e.entry_id })}`, one: id => `${base}/entries/${e.entry_id}/shares/${id}`, own: i => i.entry_id === e.entry_id, download: folder.download !== false }),
-    h('p.small.soft', `They find it under “Shared with me” on this page. ${folder.share ? '' : `Everyone who can use ${folder.name} can open it too. `}To have files on their computer as well, share a whole folder.`),
+    rights({ list: `${base}/shares${query({ entry_id: e.entry_id })}`, one: id => `${base}/entries/${e.entry_id}/shares/${id}`, own: i => i.entry_id === e.entry_id, download: folder.download !== false, file: e.type === 'file' }),
+    h('p.small.soft', `They find it under “Shared with me” on this page. ${folder.share ? '' : `Everyone who can use ${folder.name} can open it too. `}${folder.share ? '' : `To have files on their computer as well, share all of ${folder.name}.`}`),
     h('div.actions', button('Done', () => close(), 'main'))]).then(done);
 }
 
@@ -61,5 +61,5 @@ export function sharedView(main, shares) {
     shares.length ? h('div.list', shares.map(s => h('div.item', icon(s.type === 'dir' ? 'folder' : 'file', s.type === 'dir' ? 'folder' : 'file'),
       h('span.grow', h('a.name.cut', { href: `#/files/${s.folder_id}` }, s.name), h('div.small.soft', `${s.shared_by} shared it ${ago(s.shared_at)}`)),
       h('span.size', s.type === 'file' ? size(s.size) : ''), h('span.when', [ROLES.find(r => r[0] === s.role)[1], s.download ? '' : ', no download'].join('')), h('span'))))
-      : h('div.empty', icon('people'), h('div', 'Nobody has shared a single file or directory with you.')));
+      : h('div.empty', icon('people'), h('div', 'Nobody has shared a single file or folder with you.')));
 }

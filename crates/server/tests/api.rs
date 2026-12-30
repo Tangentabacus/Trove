@@ -530,6 +530,25 @@ async fn links_for_browsers() {
         "{out:?}"
     );
 
+    // Several things come as one zip, also when they have the same name.
+    a.raw("PUT", &w.at("/files?path=/evil.html"), &[], "other").await;
+    let top = a.get(&w.at("/entries?q=evil")).await["items"][0]["entry_id"].as_str().unwrap().to_string();
+    let l = a.post(&w.at(&format!("/entries/{top}/link")), json!({"also": [html, d]})).await;
+    let z = anyone.raw("GET", l["path"].as_str().unwrap(), &[], "").await;
+    fs::write(&file, &z.body).unwrap();
+    let out = std::process::Command::new("python3")
+        .args(["-c", "import sys,zipfile\nz=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None\nprint('\\n'.join(sorted(f'{i.filename} {i.file_size}' for i in z.infolist())))"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "d/empty/ 0\nd/evil.html 25\nd/sub/ü.bin 5000\nevil (2).html 25\nevil.html 5",
+        "{out:?}"
+    );
+    let r = a.call("POST", &w.at(&format!("/entries/{top}/link")), json!({"also": ["ent_nothing"]})).await;
+    assert_eq!(r.code(), "not_found");
+
     // A link ends with the device that made it.
     let c = w.computer("laptop").await;
     let l = c.post(&w.at(&format!("/entries/{html}/link")), json!({})).await;
@@ -1070,7 +1089,11 @@ async fn sharing_one_directory() {
     }
     assert_eq!(bo.call("GET", &format!("{s}/entries"), Value::Null).await.code(), "not_found");
     for op in ["changes", "access", "wanted"] {
-        assert_eq!(vera.call("GET", &format!("{s}/{op}"), Value::Null).await.code(), "invalid_request", "{op}");
+        assert_eq!(
+            vera.call("GET", &format!("{s}/{op}"), Value::Null).await.code(),
+            "invalid_request",
+            "{op}"
+        );
     }
     for (m, tail, body) in [
         ("POST", "/entries".to_string(), json!({"path": "/New"})),
@@ -1134,6 +1157,20 @@ async fn sharing_one_directory() {
     let link =
         vera.post(&format!("{s}/entries/{trip}/link"), json!({})).await["path"].as_str().unwrap().to_string();
     assert_eq!(a.with("").raw("GET", &link, &[], "").await.header("content-type"), "application/zip");
+    // Several together stay inside as well, also when one of them has left since.
+    let ask = |also: &str| {
+        let (v, u) = (vera.clone(), format!("{s}/entries/{plan}/link"));
+        let b = json!({"also": [also]});
+        async move { v.call("POST", &u, b).await }
+    };
+    assert_eq!(ask(&out).await.code(), "not_found");
+    let two = ask(day).await.json()["path"].as_str().unwrap().to_string();
+    let zip = a.with("").raw("GET", &two, &[], "").await.body;
+    let has = |z: &[u8], n: &str| z.windows(n.len()).any(|w| w == n.as_bytes());
+    assert!(has(&zip, "photo.png") && has(&zip, "plan.txt"));
+    a.patch(&w.at(&format!("/entries/{day}")), json!({"parent_id": out})).await;
+    let zip = a.with("").raw("GET", &two, &[], "").await.body;
+    assert!(!has(&zip, "photo.png") && has(&zip, "plan.txt"));
     a.delete(&share(&trip, &vid)).await;
     assert_eq!(vera.call("GET", &format!("{s}/entries"), Value::Null).await.code(), "not_found");
     assert_eq!(a.with("").raw("GET", &link, &[], "").await.status, 404);
@@ -1167,6 +1204,9 @@ async fn sharing_without_downloads() {
         let r = vera.call("POST", &format!("{s}/entries/{e}/link"), json!({"inline": inline})).await;
         assert_eq!(r.code(), "forbidden");
     }
+    let r =
+        vera.call("POST", &format!("{s}/entries/{txt}/link"), json!({"inline": true, "also": [bin]})).await;
+    assert_eq!(r.code(), "forbidden");
     let l = vera.post(&format!("{s}/entries/{txt}/link"), json!({"inline": true})).await;
     let r = a.with("").raw("GET", l["path"].as_str().unwrap(), &[], "").await;
     assert_eq!((r.header("content-type"), &r.body[..]), ("text/plain; charset=utf-8", &b"D/a.txt"[..]));
@@ -1245,7 +1285,10 @@ async fn sharing_one_file() {
             "{tail}"
         );
     }
-    assert_eq!(vera.call("POST", &format!("{s}/entries"), json!({"path": "/x"})).await.code(), "invalid_request");
+    assert_eq!(
+        vera.call("POST", &format!("{s}/entries"), json!({"path": "/x"})).await.code(),
+        "invalid_request"
+    );
     assert_eq!(vera.call("DELETE", &format!("{s}/entries/{id}"), Value::Null).await.code(), "forbidden");
     let r = vera.call("PATCH", &format!("{s}/entries/{id}"), json!({"parent_id": null, "name": "x"})).await;
     assert_eq!(r.code(), "invalid_request");

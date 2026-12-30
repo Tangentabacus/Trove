@@ -250,10 +250,21 @@ pub fn viewable(s: &Scope, e: &Entry, inline: bool) -> bool {
     s.download || (inline && e.kind == Kind::File && crate::transfer::inline_type(&e.name).is_some())
 }
 
+const MOST_TOGETHER: usize = 10_000;
+
+/// What several entries are called together: like the place where the first of them is.
+pub fn together(c: &Connection, first: &Entry) -> Result<String> {
+    let parent = first.parent.as_deref().map(|p| index::entry(c, p)).transpose()?.flatten();
+    Ok(match parent {
+        Some(p) => p.name,
+        None => index::folder(c, &first.folder)?.map_or_else(|| "Trove".into(), |f| f.name),
+    })
+}
+
 pub fn create_content_link(call: &Call, c: &Connection) -> Result<Value> {
     let e = entry_or_top(call, c)?;
     if let Some(s) = &call.scope
-        && !viewable(s, &e, call.flag("inline"))
+        && !viewable(s, &e, call.flag("inline") && !call.has("also"))
     {
         return Err(Scope::no_download());
     }
@@ -262,6 +273,18 @@ pub fn create_content_link(call: &Call, c: &Connection) -> Result<Value> {
         version(c, &e.id, v)?;
     } else if e.deleted_at.is_some() {
         return Err(ApiError::invalid("It is deleted. Restore it first, or name a version_id."));
+    }
+    let also = call.texts("also");
+    if also.len() >= MOST_TOGETHER {
+        return Err(ApiError::invalid(format!("At most {MOST_TOGETHER} can be downloaded together")));
+    }
+    if v.is_some() && !also.is_empty() {
+        return Err(ApiError::invalid("Give version_id or also, and not both"));
+    }
+    for id in &also {
+        if within(call, c, id)?.is_none_or(|e| e.deleted_at.is_some()) {
+            return Err(ApiError::not_found("file or directory"));
+        }
     }
     let expires = call.now + 3_600_000;
     let code = secret::new(secret::LINK);
@@ -277,13 +300,20 @@ pub fn create_content_link(call: &Call, c: &Connection) -> Result<Value> {
             folder: e.folder.clone(),
             share: call.scope.as_ref().map(|s| s.id.clone()),
             entry: e.id.clone(),
+            also: also.iter().map(|s| s.to_string()).collect(),
             version: v.map(String::from),
             inline: call.flag("inline"),
             expires,
         },
     );
     drop(links);
-    let name = if e.kind == Kind::Dir { format!("{}.zip", e.name) } else { e.name };
+    let name = if !also.is_empty() {
+        format!("{}.zip", together(c, &e)?)
+    } else if e.kind == Kind::Dir {
+        format!("{}.zip", e.name)
+    } else {
+        e.name
+    };
     let path = format!("/c/{code}/{}", percent_encode(&name));
     Ok(json!({"url": format!("{}{path}", call.app.origin()), "path": path, "expires_at": at(Some(expires))}))
 }
