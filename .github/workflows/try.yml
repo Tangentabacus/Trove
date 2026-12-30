@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, windows-11-arm]
-        how: ["go side sub side", "keep go wait pic", "all go view sub side", "ini go view", "go nav"]
+        how: ["go side sub side", "keep go wait pic", "all go view sub side", "ini go view"]
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -33,6 +33,7 @@ jobs:
           $sh = New-Object -ComObject Shell.Application
           function Clsid($name) { (Get-ChildItem 'HKCU:\Software\Classes\CLSID' | Where-Object { $_.GetValue('') -eq $name }).PSChildName }
           function Pic($n) {
+            Stop-Process -Name wsl -Force -ErrorAction SilentlyContinue
             Start-Sleep 1
             $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
             Write-Host "screen $b"
@@ -55,7 +56,6 @@ jobs:
           Stop-Process -Name WWAHost, UserOOBEBroker, WebExperienceHostApp, CloudExperienceHost* -Force -ErrorAction SilentlyContinue
           Start-Sleep 3
           Get-Process | Where-Object { $_.Name -match 'OOBE|WWA|Experience|explorer' } | ForEach-Object { Write-Host "still: $($_.Name) $($_.MainWindowTitle)" }
-          Stop-Process -Name wsl, WindowsTerminal -Force -ErrorAction SilentlyContinue
           if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe; Start-Sleep 8; Shut }
           $n = 0
           foreach ($step in '${{ matrix.how }}'.Split(' ')) {

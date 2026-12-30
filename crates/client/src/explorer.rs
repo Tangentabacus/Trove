@@ -94,13 +94,7 @@ fn look(front: HWND, before: &HashSet<String>) -> Result<HashSet<String>> {
     let all: IShellWindows = unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_ALL) }?;
     for i in 0..unsafe { all.Count() }? {
         // Tabs come and go while this looks.
-        let t = tab(&all, i, front, before);
-        if let Ok(mut f) =
-            fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("explorer.log"))
-        {
-            let _ = writeln!(f, "{i} {t:?}");
-        }
-        if let Ok(Some(view)) = t {
+        if let Ok(Some(view)) = tab(&all, i, front, before) {
             missing.insert(view);
         }
     }

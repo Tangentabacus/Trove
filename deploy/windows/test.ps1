@@ -286,6 +286,8 @@ Until 'Always keep on this device brings it back' 90 { -not (Online "$files\film
 if ((Get-FileHash "$files\film.mov").Hash -ne $hash) { throw 'It is not the same file any more' }
 foreach ($f in 'film.mov', 'online only.bin', 'Report.txt') { Write-Host "Explorer says about ${f}: $(Shown "$files\$f")" }
 Explorer $files 'on-demand'
+# Windows Server never adds the Status column when a folder is shown for the first time.
+if ((Get-Content "$files\.trove\columns" -ErrorAction SilentlyContinue) -notcontains "$files|$(Split-Path $files -Leaf)") { throw 'Trove did not add the Status column' }
 if ((wsl -u root -- sh -c 'sha256sum /root/trove/files/Files/film.mov').Split(' ')[0] -ne $hash) { throw 'The server has something else now' }
 
 Say 'An on-demand folder that was renamed'
