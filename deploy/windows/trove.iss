@@ -57,6 +57,9 @@ Source: "..\icon.png"; DestDir: "{app}"; DestName: "trove.png"; Flags: ignorever
 Name: "{autoprograms}\Trove"; Filename: "{app}\Trove.exe"
 Name: "{autodesktop}\Trove"; Filename: "{app}\Trove.exe"; Tasks: desktop
 
+[UninstallDelete]
+Type: files; Name: "{app}\*.old"
+
 [Registry]
 ; Links that start with trove: open the window with the link filled in.
 Root: HKCU; Subkey: "Software\Classes\trove"; ValueType: string; ValueData: "Trove link"; Flags: uninsdeletekey
@@ -78,7 +81,7 @@ const
 
 var
   Download: TDownloadWizardPage;
-  Stopped, Installed: Boolean;
+  Stopped, Installed, AppAside, EngineAside: Boolean;
 
 function HasWebView: Boolean;
 var
@@ -117,6 +120,18 @@ begin
   Sleep(300);
 end;
 
+function InApp(Name: String): String;
+begin
+  Result := ExpandConstant('{localappdata}\Programs\Trove\') + Name;
+end;
+
+{ Windows does not replace a program that somebody has open, such as a virus scanner, but it renames it. }
+function Aside(Name: String): Boolean;
+begin
+  DeleteFile(InApp(Name + '.old'));
+  Result := FileExists(InApp(Name)) and RenameFile(InApp(Name), InApp(Name + '.old'));
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
@@ -142,12 +157,25 @@ begin
   end;
   Stopped := True;
   StopTrove;
+  AppAside := Aside('Trove.exe');
+  EngineAside := Aside('trove-engine.exe');
 end;
 
 procedure CurStepChanged(Step: TSetupStep);
 begin
-  if Step = ssPostInstall then
+  if Step = ssPostInstall then begin
     Installed := True;
+    { What is still open somewhere stays until the next time. }
+    DeleteFile(InApp('Trove.exe.old'));
+    DeleteFile(InApp('trove-engine.exe.old'));
+  end;
+end;
+
+{ Both programs or none: a new one next to an old one would think that everything is up to date. }
+procedure PutBack(Name: String);
+begin
+  if DeleteFile(InApp(Name)) or not FileExists(InApp(Name)) then
+    RenameFile(InApp(Name + '.old'), InApp(Name));
 end;
 
 { An update that did not work leaves the old programs, which have to go on. }
@@ -157,6 +185,12 @@ var
   Code: Integer;
 begin
   Dir := ExpandConstant('{localappdata}\Programs\Trove');
+  if not Installed then begin
+    if AppAside then
+      PutBack('Trove.exe');
+    if EngineAside then
+      PutBack('trove-engine.exe');
+  end;
   if Stopped and not Installed and FileExists(Dir + '\trove-engine.exe') then begin
     Hidden(Dir + '\trove-engine.exe', 'autostart on');
     Exec(Dir + '\Trove.exe', '--background', '', SW_SHOWNORMAL, ewNoWait, Code);

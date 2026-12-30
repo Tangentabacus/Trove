@@ -57,7 +57,8 @@ impl Settings {
     }
     /// Damaged settings are as good as none: then Trove asks.
     pub fn load(home: &Path) -> Settings {
-        fs::read(Settings::path(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let all = config::patiently(|| fs::read(Settings::path(home)));
+        all.ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
     pub fn save(&self, home: &Path) -> Result<()> {
         Ok(config::write_whole(&Settings::path(home), &serde_json::to_vec_pretty(self)?)?)
@@ -217,7 +218,7 @@ impl Source {
             let _ = fs::remove_file(&part);
             return Err("the update arrived damaged".into());
         }
-        fs::rename(&part, &to)?;
+        config::patiently(|| fs::rename(&part, &to))?;
         // Only now, because an earlier one stays on offer until this one is here.
         for f in fs::read_dir(home.join("update"))?.flatten().filter(|f| f.path() != to) {
             let _ = fs::remove_file(f.path());

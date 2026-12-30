@@ -73,14 +73,33 @@ pub fn private_dir(p: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Does something with a file, and again for up to 2 seconds if another program is in the way. Virus
+/// scanners and backups open every new file for a moment, and Windows then refuses to replace it.
+pub fn patiently<T>(mut act: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    const SHARING_VIOLATION: i32 = 32;
+    for _ in 0..20 {
+        match act() {
+            Err(e)
+                if cfg!(windows)
+                    && (e.kind() == std::io::ErrorKind::PermissionDenied
+                        || e.raw_os_error() == Some(SHARING_VIOLATION)) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            done => return done,
+        }
+    }
+    act()
+}
+
 /// Replaces a file as a whole, so that a power cut leaves the old one or the new one.
 pub fn write_whole(p: &Path, data: &[u8]) -> std::io::Result<()> {
     let tmp = p.with_extension("new");
-    let mut f = fs::File::create(&tmp)?;
+    let mut f = patiently(|| fs::File::create(&tmp))?;
     f.write_all(data)?;
     f.sync_all()?;
     drop(f);
-    fs::rename(tmp, p)
+    patiently(|| fs::rename(&tmp, p))
 }
 
 impl Config {
@@ -88,7 +107,7 @@ impl Config {
         home.join("config.json")
     }
     pub fn load(home: &Path) -> Result<Config> {
-        match fs::read(Config::path(home)) {
+        match patiently(|| fs::read(Config::path(home))) {
             Ok(b) => Ok(serde_json::from_slice(&b)
                 .map_err(|e| format!("{} is damaged: {e}", Config::path(home).display()))?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
