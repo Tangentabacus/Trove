@@ -21,6 +21,7 @@ function Picture($name) {
     [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
     $i.Save("$Pictures\$name.png")
 }
+# A file has no name for a moment while Trove replaces it, so a condition that reads one must bear that it is missing.
 function Until($what, $seconds, [scriptblock] $true_) {
     $end = (Get-Date).AddSeconds($seconds)
     while (-not (& $true_)) {
@@ -219,7 +220,7 @@ Until 'other files still arrive' 60 { Test-Path "$files\other.txt" }
 Set-Content "$files\mine.txt" 'from here' -NoNewline
 Until 'and still leave' 60 { (There 'Files/mine.txt') -match 'from here' }
 $open.Close()
-Until 'the newer version followed once the file was closed' 150 { (Get-Content "$files\open.txt" -Raw) -match 'newer' }
+Until 'the newer version followed once the file was closed' 150 { (Get-Content "$files\open.txt" -Raw -ErrorAction SilentlyContinue) -match 'newer' }
 $lock.Close()
 Until 'the locked file followed once it was free' 120 { (There 'Files/locked.txt') -match 'locked' }
 
@@ -228,7 +229,7 @@ Say 'Changes on the server'
 Get-Process Trove | ForEach-Object CloseMainWindow | Out-Null
 Until 'the window is closed' 20 { -not (Get-Process Trove | Where-Object MainWindowTitle) }
 wsl -u root -- sh -c "cd /root/trove/files/Files && echo changed there > Report.txt && rm -r many && echo x > 'aux.txt'"
-Until 'a change arrived' 90 { (Get-Content "$files\Report.txt" -Raw) -match 'changed there' }
+Until 'a change arrived' 90 { (Get-Content "$files\Report.txt" -Raw -ErrorAction SilentlyContinue) -match 'changed there' }
 Until 'a deletion arrived' 90 { -not (Test-Path "$files\many") }
 Until 'everything is up to date' 120 { $s = Status; $s -and -not ($s.folders | Where-Object state -ne 'ok') }
 $odd = (Status).folders.issues
