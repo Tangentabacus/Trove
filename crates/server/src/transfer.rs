@@ -1144,7 +1144,10 @@ pub fn report_status(call: &Call, tx: &mut Tx) -> Result<Value> {
         .flatten()
         .map(|i| (format!("{} {}", i["issue"], i["path"]), ()))
         .collect();
-    for i in issues.iter().filter(|i| !had.contains_key(&format!("{} {}", i["issue"], i["path"]))) {
+    // Every computer reports the same conflict, and the copy has an event of its own.
+    let new =
+        |i: &&Value| i["issue"] != "conflict" && !had.contains_key(&format!("{} {}", i["issue"], i["path"]));
+    for i in issues.iter().filter(new) {
         let who = tx.who.device_name.clone().unwrap_or_default();
         let path = i["path"].as_str().map(String::from);
         let msg = format!(

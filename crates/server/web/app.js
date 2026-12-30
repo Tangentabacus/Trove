@@ -1,7 +1,8 @@
 // Starts the page: setup, signing in, and moving between views.
-import { api, h, icon, button, session, onSignedOut, toast, words, all } from '/lib.js';
+import { api, h, icon, sign, button, session, onSignedOut, toast, words, all } from '/lib.js';
 import { filesView, addFolder } from '/files.js';
-import { overview, connect, people, activity, settings } from '/admin.js';
+import { health, overview, connect, people, activity, settings } from '/admin.js';
+import { uploading } from '/upload.js';
 import { setup, signIn } from '/setup.js';
 
 const root = document.getElementById('app');
@@ -47,7 +48,7 @@ async function start() {
   frame();
   listen();
 }
-onSignedOut(() => { hints?.abort(); start(); });
+onSignedOut(() => { hints?.abort(); clearTimeout(due); known = null; start(); });
 
 const sees = scope => me.scopes.includes('admin') || me.scopes.includes(scope);
 let main;
@@ -65,9 +66,44 @@ function frame() {
     h('h3', 'Trove'), sees('audit.read') && to('#/server', 'heart', 'Overview'), to('#/keys', 'laptop', 'Keys and computers', requests),
     to('#/activity', 'list', 'Activity'), to('#/settings', 'gear', 'Settings'),
   ].filter(Boolean));
-  root.replaceChildren(h('div.shell', h('header.topbar', button(icon('menu'), open, 'plain', { 'aria-label': 'Menu' }), brand()), side, main));
+  const foot = h('div.health', { role: 'status' }), small = h('span.health');
+  side.append(foot);
+  root.replaceChildren(h('div.shell', h('header.topbar', button(icon('menu'), open, 'plain', { 'aria-label': 'Menu' }), brand(), h('span.grow'), small), side, main));
+  chip = (state, text, more) => {
+    foot.replaceChildren(sign(state), h('div.grow', text, more));
+    small.replaceChildren(sign(state));
+    small.title = text;
+  };
+  tell();
   show();
 }
+
+// The line at the bottom of the menu that says how it goes, with the same signs as the Windows app.
+let chip = () => {}, lost = false, known = null, due;
+function tell() {
+  if (lost) return chip('attention', 'No connection to the server', button('Try again', () => { check(); listen(); }));
+  if (uploading()) return chip('syncing', 'Uploading');
+  if (!known) return chip('syncing', 'Checking');
+  const n = known.notes.length;
+  if (n) return chip('attention', n === 1 ? 'Something needs your attention' : `${n} things need your attention`, h('a.small', { href: sees('audit.read') ? '#/server' : '#/keys' }, 'Show'));
+  if (known.syncing) return chip('syncing', `${known.syncing === 1 ? 'A computer is' : `${known.syncing} computers are`} syncing`);
+  chip('ok', 'Everything is up to date');
+}
+async function check() {
+  clearTimeout(due);
+  if (!session.token) return;
+  try {
+    known = await health(me);
+    lost = false;
+  } catch (e) {
+    if (!e.status) lost = true;
+  }
+  tell();
+  clearTimeout(due);
+  due = setTimeout(check, lost ? 5000 : document.hidden ? 120000 : 15000);
+}
+addEventListener('uploads', tell);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && session.token && me) check(); });
 
 let turn = 0;
 async function show() {
@@ -120,6 +156,8 @@ async function listen() {
       const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
       let text = '';
       wait = 1000;
+      lost = false;
+      check();
       for (; ;) {
         const { value, done } = await reader.read();
         if (done) break;
@@ -134,6 +172,8 @@ async function listen() {
       }
     } catch {
       if (mine.signal.aborted) return;
+      // One lost stream is not a lost server. Only a second one in a row counts.
+      if (wait > 1000) { lost = true; tell(); }
     }
     await new Promise(r => setTimeout(r, wait));
     wait = Math.min(wait * 2, 30000);

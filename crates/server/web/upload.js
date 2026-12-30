@@ -93,6 +93,8 @@ function submit(folder, ops) {
 }
 
 const jobs = new Set();
+const changed = () => dispatchEvent(new Event('uploads'));
+export const uploading = () => jobs.size;
 addEventListener('beforeunload', e => { if (jobs.size) e.preventDefault(); });
 
 // Uploads `items` into the directory `parent` ({entry_id, path}, or null for the top level).
@@ -136,6 +138,7 @@ export async function upload(folder, parent, items, done) {
   document.getElementById('toasts').append(box);
   const job = {};
   jobs.add(job);
+  changed();
   const move = n => {
     moved += n;
     bar.value = Math.min(1, moved / total);
@@ -261,5 +264,6 @@ export async function upload(folder, parent, items, done) {
   }
   box.remove();
   jobs.delete(job);
+  changed();
   done?.();
 }

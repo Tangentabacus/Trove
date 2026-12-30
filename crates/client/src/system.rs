@@ -17,6 +17,19 @@ pub fn platform() -> String {
     format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
+/// Whether there is any network that leads to an address, or to anywhere. Sends nothing.
+pub fn has_network(address: &str) -> bool {
+    use std::net::{IpAddr, UdpSocket};
+    let host = address.rsplit_once(':').map_or(address, |a| a.0).trim_matches(['[', ']']);
+    let leads = |to: &str| {
+        let Ok(ip) = to.parse::<IpAddr>() else { return false };
+        let from = if ip.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+        // For UDP, this only looks for a way there.
+        UdpSocket::bind(from).and_then(|s| s.connect((ip, 9))).is_ok()
+    };
+    leads(host) || leads("1.1.1.1") || leads("2606:4700:4700::1111")
+}
+
 /// The user's own directory.
 pub fn user_dir() -> PathBuf {
     let n = if cfg!(windows) { "USERPROFILE" } else { "HOME" };

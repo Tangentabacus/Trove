@@ -94,6 +94,12 @@ export function icon(name, cls = '') {
   s.append(u);
   return s;
 }
+// The round signs that the Windows app has too: ok, syncing or attention.
+export function sign(state) {
+  const s = icon(`sign-${state}`);
+  s.setAttribute('class', `sign${state === 'syncing' ? ' turn' : ''}`);
+  return s;
+}
 export const button = (text, onclick, cls = '', props = {}) => h(`button.button${cls ? '.' + cls : ''}`, { type: 'button', onclick, ...props }, text);
 
 export function toast(text, bad = false) {

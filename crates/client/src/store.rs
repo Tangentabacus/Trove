@@ -126,6 +126,13 @@ impl Sql {
         })?)
     }
 
+    /// Files and directories that got a name for conflicts, as far as this computer has them.
+    pub fn conflicts(&self) -> Result<Vec<Base>> {
+        let sql = format!("SELECT {BASE} FROM base WHERE name LIKE '% (conflict copy%' ORDER BY entry_id");
+        let mut q = self.c.prepare_cached(&sql)?;
+        Ok(q.query_map([], base_row)?.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn remember_read(&self, path: &str, stat: &Stat, c: &Content) -> Result<()> {
         self.c.execute(
             "INSERT OR REPLACE INTO hashed VALUES (?1,?2,?3,?4)",

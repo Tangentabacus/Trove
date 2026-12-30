@@ -3,7 +3,8 @@
 use crate::{
     Result, VERSION,
     config::{self, Config, Folder, Server},
-    folder::{self, Handle, Msg},
+    folder::{self, Fix, Handle, Keep, Msg, View},
+    health::{self, Since},
     lock,
     net::{self, Broken, Fail, Net},
     pairing, system,
@@ -19,8 +20,8 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc::Sender,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, Sender},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -43,6 +44,9 @@ impl Newsreel {
         let one = |(at, folder, what, path): &(i64, String, &str, String)| json!({"at": at, "folder": folder, "what": what, "path": path});
         lock(&self.0).iter().take(most).map(one).collect()
     }
+    fn latest(&self) -> i64 {
+        lock(&self.0).front().map_or(0, |n| n.0)
+    }
 }
 
 /// What the folders need from the rest.
@@ -54,6 +58,8 @@ pub struct Shared {
     /// Whether the server tells us at once when there is news.
     pub streaming: AtomicBool,
     pub news: Newsreel,
+    /// Bytes per second, over the last few seconds.
+    speed: AtomicU64,
     /// What `get_self` said.
     me: Mutex<Value>,
     /// Why there is no connection, as a code and in words.
@@ -124,6 +130,7 @@ pub struct Engine {
     key: Mutex<Option<String>>,
     /// One change of what is synced at a time.
     changing: Mutex<()>,
+    since: Mutex<Since>,
     done: (Mutex<bool>, Condvar),
     /// Locked for as long as this runs, so that there is only one.
     alone: fs::File,
@@ -154,6 +161,7 @@ impl Engine {
             online: AtomicBool::new(false),
             streaming: AtomicBool::new(false),
             news: Newsreel::default(),
+            speed: AtomicU64::new(0),
             me: Mutex::new(Value::Null),
             problem: Mutex::default(),
             refresh: AtomicBool::new(false),
@@ -169,6 +177,7 @@ impl Engine {
             folders: Mutex::new(vec![]),
             key: Mutex::new(None),
             changing: Mutex::new(()),
+            since: Mutex::default(),
             done: (Mutex::new(false), Condvar::new()),
             alone,
         });
@@ -265,6 +274,19 @@ impl Engine {
                 shared.tell(None, || Msg::Pull);
             }
         }
+        let carried = shared.pool.carried.load(Ordering::Relaxed);
+        m.carried.push_back((now, carried));
+        // From when it began to move, and a few seconds back at most.
+        while m.carried.len() > 1
+            && (now - m.carried[0].0 > Duration::from_secs(8) || m.carried[1].1 == m.carried[0].1)
+        {
+            m.carried.pop_front();
+        }
+        let (took, before) = ((now - m.carried[0].0).as_secs_f64(), m.carried[0].1);
+        // The first moments say little about the rest.
+        let speed = if took < 2.5 { 0.0 } else { (carried - before) as f64 / took };
+        shared.speed.store(speed as u64, Ordering::Relaxed);
+
         let hold = shared.paused() || !shared.online.load(Ordering::Relaxed);
         if m.hold != Some(hold) {
             m.hold = Some(hold);
@@ -305,6 +327,30 @@ impl Engine {
         let text = |n: &str| v[n].as_str().unwrap_or("").to_string();
         match v["do"].as_str().unwrap_or("") {
             "status" => Ok(self.status()),
+            // Only what the icon needs, because it asks every second.
+            "health" => Ok(self.health()),
+            "rename" => self.fix(&text("folder_id"), Fix::Rename { path: text("path"), name: text("name") }),
+            "settle" => {
+                let keep = match v["keep"].as_str() {
+                    Some("current") => Keep::Current,
+                    Some("copy") => Keep::Copy,
+                    Some("both") => Keep::Both,
+                    _ => return Err(("invalid", "Choose which one to keep".into())),
+                };
+                let copy = v["copy"].as_str().map(String::from);
+                if copy.is_none() && keep != Keep::Both {
+                    return Err(("invalid", "Choose one file".into()));
+                }
+                self.fix(&text("folder_id"), Fix::Settle { copy, keep })
+            }
+            "ignore" => self.ignore(v),
+            "ignore_nothing" => {
+                self.shared.save(|c| c.ignored.clear()).map_err(wrong)?;
+                Ok(json!({}))
+            }
+            "locate" => self.locate(&text("folder_id"), Path::new(&text("path"))),
+            "download_again" => self.download_again(&text("folder_id")),
+            "address" => self.move_server(&text("address")),
             "pair" => self.pair(&text("link"), v["name"].as_str()),
             "places" => Ok(self.places()),
             "check_place" => {
@@ -346,13 +392,61 @@ impl Engine {
         }
     }
 
+    /// How it goes, in one answer (docs/client.md §6).
+    fn health(&self) -> Value {
+        let views: Vec<(Folder, View)> =
+            lock(&self.folders).iter().map(|h| (h.folder.clone(), lock(&h.view).clone())).collect();
+        self.health_of(&views)
+    }
+    fn health_of(&self, views: &[(Folder, View)]) -> Value {
+        let c = lock(&self.shared.config).clone();
+        let online = self.shared.online.load(Ordering::Relaxed);
+        let problem = lock(&self.shared.problem).clone();
+        let paused = self.shared.paused();
+        let address = c.server.as_ref().and_then(|s| s.addresses.first()).map_or("", String::as_str);
+        let folders = views.iter().map(|(f, view)| health::Folder {
+            id: &f.folder_id,
+            name: &f.name,
+            path: f.path.display().to_string(),
+            disk: view.cause != "missing" || f.path.ancestors().last().is_some_and(Path::exists),
+            view,
+        });
+        let facts = health::Facts {
+            now: now_ms(),
+            server: c.server.as_ref().map(|s| health::Server {
+                name: &s.name,
+                address,
+                pinned: s.trust != Trust::Public,
+            }),
+            paused,
+            paused_until: Some(c.paused_until).filter(|t| paused && *t < i64::MAX),
+            online,
+            problem: (&problem.0, &problem.1),
+            network: online || system::has_network(address),
+            folders: folders.collect(),
+            ignored: &c.ignored,
+            speed: self.shared.speed.load(Ordering::Relaxed),
+            moved_at: self.shared.news.latest(),
+        };
+        health::look(&facts, &mut lock(&self.since))
+    }
+
     fn status(&self) -> Value {
         let c = lock(&self.shared.config).clone();
         let me = lock(&self.shared.me).clone();
         let paused = self.shared.paused();
-        let mut folders = Vec::new();
-        for h in lock(&self.folders).iter() {
-            let v = lock(&h.view).clone();
+        let (mut folders, mut moving) = (Vec::new(), Vec::new());
+        let views: Vec<(Folder, View)> =
+            lock(&self.folders).iter().map(|h| (h.folder.clone(), lock(&h.view).clone())).collect();
+        let health = self.health_of(&views);
+        for (f, v) in views {
+            moving.extend(v.moving.iter().map(|m| {
+                let way = if m.up { "up" } else { "down" };
+                json!({"folder": f.name, "path": m.path, "way": way, "size": m.size, "moved": m.moved})
+            }));
+            if !v.reading_now.is_empty() {
+                moving.push(json!({"folder": f.name, "path": v.reading_now, "way": "read"}));
+            }
             let issues: Vec<Value> = v
                 .issues
                 .iter()
@@ -360,8 +454,8 @@ impl Engine {
                 .map(|i| json!({"issue": i.issue, "path": i.path, "detail": i.detail}))
                 .collect();
             folders.push(json!({
-                "folder_id": h.folder.folder_id, "name": h.folder.name, "path": h.folder.path,
-                "role": self.shared.role(&h.folder.folder_id), "state": v.state, "reason": v.reason,
+                "folder_id": f.folder_id, "name": f.name, "path": f.path,
+                "role": self.shared.role(&f.folder_id), "state": v.state, "reason": v.reason, "cause": v.cause,
                 "issues": issues, "issue_count": v.issues.len(), "reading": v.reading, "synced_at": v.synced_at,
                 "files": v.files, "bytes": v.bytes, "up": v.progress.up, "up_bytes": v.progress.up_bytes,
                 "down": v.progress.down, "down_bytes": v.progress.down_bytes,
@@ -380,7 +474,8 @@ impl Engine {
             "connection": {"state": if online { "online" } else { code.as_str() }, "detail": words},
             "paused": paused, "paused_until": (paused && c.paused_until < i64::MAX).then_some(c.paused_until),
             "folders": folders, "available": available, "news": self.shared.news.json(50),
-            "computer": system::computer_name(),
+            "computer": system::computer_name(), "health": health, "moving": moving,
+            "speed": self.shared.speed.load(Ordering::Relaxed),
         })
     }
 
@@ -627,6 +722,135 @@ impl Engine {
         Ok(())
     }
 
+    /// Has the folder's own thread settle a problem, and waits for how that went.
+    fn fix(&self, id: &str, f: Fix) -> Reply {
+        let (tell, hear) = mpsc::channel();
+        let to = lock(&self.shared.tells).get(id).cloned();
+        let to = to.ok_or(("not_found", "This folder is not synced here".to_string()))?;
+        to.send(Msg::Fix(f, tell)).map_err(wrong)?;
+        // It may be in the middle of something else.
+        match hear.recv_timeout(Duration::from_secs(120)) {
+            Ok(done) => done.map(|()| json!({})).map_err(|e| ("failed", e)),
+            Err(_) => Err(("busy", "Trove is busy with this folder. Try again in a moment".into())),
+        }
+    }
+
+    /// Says nothing more about a problem that the user knows of.
+    fn ignore(&self, v: &Value) -> Reply {
+        let id = v["folder_id"].as_str().unwrap_or("");
+        let mut keys = Vec::new();
+        for h in lock(&self.folders).iter().filter(|h| h.folder.folder_id == id) {
+            let same = |i: &&trove_engine::Issue| {
+                v["issue"] == i.issue
+                    && (v["path"].is_null() || v["path"] == i.path.as_str())
+                    && (v["detail"].is_null() || v["detail"] == i.detail.as_str())
+            };
+            keys.extend(lock(&h.view).issues.iter().filter(same).map(|i| health::ignored(id, i)));
+        }
+        self.shared.save(|c| c.ignored.extend(keys)).map_err(wrong)?;
+        Ok(json!({}))
+    }
+
+    /// Stops a folder, changes something about it, and starts it again.
+    fn reopen(
+        &self,
+        id: &str,
+        change: impl FnOnce(&Folder) -> std::result::Result<PathBuf, (&'static str, String)>,
+    ) -> Reply {
+        let net = self.net()?;
+        let folder = lock(&self.shared.config).folders.iter().find(|f| f.folder_id == id).cloned();
+        let mut folder = folder.ok_or(("not_found", "This folder is not synced here".to_string()))?;
+        let old = {
+            let mut all = lock(&self.folders);
+            all.iter().position(|h| h.folder.folder_id == id).map(|i| all.remove(i))
+        };
+        // Waits for its thread.
+        drop(old);
+        let done = change(&folder).and_then(|path| {
+            self.shared
+                .save(|c| {
+                    c.folders.iter_mut().filter(|f| f.folder_id == id).for_each(|f| f.path = path.clone())
+                })
+                .map_err(wrong)?;
+            folder.path = path;
+            Ok(())
+        });
+        self.open_folder(folder, net).map_err(wrong)?;
+        let order: Vec<String> =
+            lock(&self.shared.config).folders.iter().map(|f| f.folder_id.clone()).collect();
+        lock(&self.folders).sort_by_key(|h| order.iter().position(|o| *o == h.folder.folder_id));
+        done?;
+        Ok(self.status())
+    }
+
+    /// The user moved a folder, and says where it is now.
+    fn locate(&self, id: &str, path: &Path) -> Reply {
+        let _one = lock(&self.changing);
+        match folder::owner(path) {
+            Some((f, Some(_))) if f == id => {}
+            _ => {
+                return Err((
+                    "place",
+                    "That is not the folder Trove was syncing. Choose the folder itself, not one inside or around it. If it is gone, use “Download it again”".into(),
+                ));
+            }
+        }
+        let device = lock(&self.shared.config).server.as_ref().map(|s| s.device_id.clone());
+        self.reopen(id, |_| {
+            folder::claim(path, id, &device.unwrap_or_default())
+                .map_err(|e| ("place", format!("Trove cannot write there: {e}")))?;
+            Ok(path.into())
+        })
+    }
+
+    /// Starts over with a folder whose directory is gone. Nothing is deleted on the server.
+    fn download_again(&self, id: &str) -> Reply {
+        let _one = lock(&self.changing);
+        let device =
+            lock(&self.shared.config).server.as_ref().map(|s| s.device_id.clone()).unwrap_or_default();
+        self.reopen(id, |f| {
+            match folder::owner(&f.path) {
+                // It came back meanwhile.
+                Some((o, Some(_))) if o == id => return Ok(f.path.clone()),
+                Some(_) => return Err(("in_use", "Another folder is in its place now".into())),
+                None => {}
+            }
+            // What was here before is forgotten first, so that nothing looks like a deletion.
+            self.forget_state(id);
+            fs::create_dir_all(&f.path)
+                .and_then(|()| folder::claim(&f.path, id, &device))
+                .map_err(|e| ("place", format!("The folder cannot be made there: {e}")))?;
+            Ok(f.path.clone())
+        })
+    }
+
+    /// The same server is somewhere else now. Its key proves that it is the same one.
+    fn move_server(&self, typed: &str) -> Reply {
+        let _one = lock(&self.changing);
+        let (address, _) = pairing::page(typed, "").map_err(|e| ("address", e))?;
+        let server = lock(&self.shared.config).server.clone();
+        let server = server.ok_or(("not_paired", "Connect to a server first".to_string()))?;
+        if server.trust == Trust::Public {
+            return Err(("address", "Use “Connect again” with the new address".into()));
+        }
+        let probe = Server { addresses: vec![address.clone()], ..server };
+        Net::of(self.rt.clone(), &probe).call("GET", "/api/v1/self", &Value::Null).map_err(|f| match f {
+            Fail::Stranger => ("stranger", "Another server answers at that address, and not yours".into()),
+            Fail::Offline(_) => ("offline", format!("Nothing answers at {address}. Check the address")),
+            f => refused(f),
+        })?;
+        self.shared
+            .save(|c| {
+                if let Some(s) = &mut c.server {
+                    s.addresses.retain(|a| *a != address);
+                    s.addresses.insert(0, address.clone());
+                }
+            })
+            .map_err(wrong)?;
+        self.connect().map_err(wrong)?;
+        Ok(self.status())
+    }
+
     fn forget_state(&self, id: &str) {
         let p = self.shared.state_file(id);
         for tail in ["", "-wal", "-shm"] {
@@ -720,6 +944,8 @@ struct Minder {
     hold: Option<bool>,
     awake: bool,
     asked: Option<Instant>,
+    /// How much had gone over the line, and when.
+    carried: VecDeque<(Instant, u64)>,
 }
 
 /// Asks the server who we are and what we may use.

@@ -354,6 +354,7 @@ A device that lost its own state simply registers again and starts at cursor `"0
 | `read_only` | A change by a viewer (§7.5) |
 | `no_permission` | The operating system refused access |
 | `disk_full` | No room on this device |
+| `conflict` | Both versions of a file are there, and nobody has chosen yet. `path` is the copy. Both sync, every device that may write reports it, and it makes no event |
 
 **Ignored**, without an issue: `.trove`, `.DS_Store`, `Thumbs.db`, `desktop.ini`, Nextcloud's own `.sync_*.db*` and `.nextcloudsync.log`, and the hidden compatibility links Windows puts in user folders, such as `My Music`. The list is fixed.
 

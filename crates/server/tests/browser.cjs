@@ -273,6 +273,17 @@ let failed = 0;
         await p.waitForTimeout(500);
         await shot(p, t);
       });
+    const health = t => p.waitForSelector(`.side .health:has-text("${t}")`, { timeout: 25000 });
+    await step('status', async () => {
+      await health('Everything is up to date');
+      // The connection goes, and comes back.
+      await c.setOffline(true);
+      await health('No connection');
+      await shot(p, 'no-connection');
+      await c.setOffline(false);
+      await p.click('.side .health button');
+      await health('Everything is up to date');
+    });
     await step('settings save', async () => {
       await p.fill('[name=retention_days]', '60');
       await p.click('main button:text-is("Save")');
@@ -335,6 +346,18 @@ let failed = 0;
       await p.waitForSelector('.card:has-text("You") .device:has-text("sam-laptop")');
       await p.waitForTimeout(300);
       await p.screenshot({ path: `${W}/keys.png`, fullPage: true });
+    });
+    await step('a computer with a problem', async () => {
+      const folder = (await call(laptop.token, 'GET', 'self')).access[0].folder_id;
+      await call(laptop.token, 'PUT', `folders/${folder}/status`, { cursor: '0', state: 'ok', pending: { count: 0, bytes: 0 }, issues: [{ issue: 'file_busy', path: '/plan.txt', detail: 'Another program is using it' }, { issue: 'conflict', path: '/a (conflict copy).txt', detail: 'There are two versions of a.txt' }] });
+      await p.reload();
+      await health('2 things need your attention');
+      await p.click('.side .health a');
+      await p.waitForSelector('main .note.warn:has-text("1 item in"):has-text("cannot sync on sam-laptop")');
+      await p.waitForSelector('main .note.warn:has-text("1 item in"):has-text("has two versions")');
+      await p.waitForTimeout(300);
+      await shot(p, 'problem');
+      await p.click('.side a:has(span:text-is("Keys and computers"))');
     });
     await step('lost key', async () => {
       const c3 = await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 800 } });

@@ -293,3 +293,221 @@ async fn a_download_that_only_lacked_its_name() {
     a.start();
     a.has("again.mov", &film).await;
 }
+
+impl Computer {
+    fn health(&self) -> Value {
+        self.engine.as_ref().unwrap().handle(&json!({"do": "health"})).unwrap()
+    }
+    async fn feels(&self, state: &str) -> Value {
+        for _ in 0..600 {
+            let h = self.health();
+            if h["state"] == state {
+                return h;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("it is not {state}: {:#}", self.status());
+    }
+    /// Presses a button of a problem.
+    async fn press(&self, action: &Value) {
+        self.ask(action["ask"].clone()).await;
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> =
+        fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    v.retain(|n| n != ".trove");
+    v.sort();
+    v
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflicts_are_shown_and_settled() {
+    let w = World::new().await;
+    let token = w.admin.token.clone();
+    let mut a = Computer::new(&w, &token).await;
+    let long = format!("{}.txt", "long ".repeat(50));
+    let all = ["both.txt", "copy.txt", "current.txt", &long];
+    for n in all {
+        fs::write(a.at(n), "first").unwrap();
+        has(&w.files().join(n), b"first", || a.status()).await;
+    }
+    a.settled().await;
+    let h = a.feels("ok").await;
+    assert_eq!((&h["problem_count"], &h["title"]), (&json!(0), &json!("Everything is up to date")));
+    a.stop().await;
+    for n in all {
+        fs::write(w.files().join(n), "from the server").unwrap();
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    for n in all {
+        fs::write(a.at(n), "from the laptop").unwrap();
+    }
+    a.start();
+    let mut h = a.feels("attention").await;
+    for _ in 0..200 {
+        if h["problem_count"] == 4 && a.status()["folders"][0]["state"] == "ok" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        h = a.health();
+    }
+    assert_eq!(h["problem_count"], 4, "{h:#}");
+    assert_eq!(h["title"], "4 things need your attention");
+    assert_eq!(names(&a.at("")).len(), 8);
+    let find = |n: &str| {
+        let p = h["problems"].as_array().unwrap().iter().find(|p| p["paths"][0] == n);
+        p.unwrap_or_else(|| panic!("{n}: {h:#}")).clone()
+    };
+    let read = |dir: &Path, n: &str| fs::read_to_string(dir.join(n)).unwrap();
+    let copy_of = |n: &str| read(&a.at(""), &n.replace(".txt", " (conflict copy).txt"));
+    let (want_copy, want_current) = (copy_of("copy.txt"), read(&a.at(""), "current.txt"));
+    assert_ne!(want_copy, read(&a.at(""), "copy.txt"));
+
+    // The server knows them too, so that its web page can show them.
+    let mut told = json!(null);
+    for _ in 0..300 {
+        told = w.admin.get("/api/v1/devices").await;
+        if told.to_string().matches("\"conflict\"").count() == 4 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(told.to_string().matches("\"conflict\"").count(), 4, "{told:#}");
+    a.ask(find(&long)["versions"][0]["keep"].clone()).await;
+
+    let both = find("both.txt");
+    assert_eq!(both["actions"][0]["label"], "Keep both");
+    a.press(&both["actions"][0]).await;
+    a.ask(find("copy.txt")["versions"][1]["keep"].clone()).await;
+    a.ask(find("current.txt")["versions"][0]["keep"].clone()).await;
+    // They are gone from the list at once, and the server follows.
+    assert_eq!(a.health()["problem_count"], 0);
+    let end = ["both (2).txt", "both.txt", "copy.txt", "current.txt", &long];
+    until("the server has the same", || names(&w.files()) == end).await;
+    a.settled().await;
+    assert_eq!(names(&a.at("")), end);
+    for dir in [a.at(""), w.files()] {
+        assert_eq!(
+            (read(&dir, "copy.txt"), read(&dir, "current.txt")),
+            (want_copy.clone(), want_current.clone())
+        );
+    }
+    a.feels("ok").await;
+    assert_eq!(
+        a.try_ask(find("copy.txt")["versions"][1]["keep"].clone()).await.unwrap_err().1,
+        "This was settled already"
+    );
+    // What was not wanted can be got back on the server.
+    let gone = w.admin.get(&w.at("/entries?deleted=true")).await;
+    assert_eq!(gone["items"].as_array().unwrap().len(), 3, "{gone:#}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_that_is_still_changing_is_not_thrown_away() {
+    let mut w = World::new().await;
+    let a = Computer::new(&w, &w.admin.token.clone()).await;
+    fs::write(a.at("x (conflict copy).txt"), "copy").unwrap();
+    fs::write(a.at("x.txt"), "current").unwrap();
+    let h = a.feels("attention").await;
+    a.settled().await;
+    // The edit never reaches the server, so it must not be deleted here.
+    w.server.take().unwrap().stop().await;
+    until("it is offline", || a.status()["connection"]["state"] == "offline").await;
+    fs::write(a.at("x (conflict copy).txt"), "a new edit").unwrap();
+    let e = a.try_ask(h["problems"][0]["versions"][0]["keep"].clone()).await.unwrap_err();
+    assert!(e.1.contains("still changing"), "{e:?}");
+    assert_eq!(fs::read_to_string(a.at("x (conflict copy).txt")).unwrap(), "a new edit");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_moved_or_is_gone() {
+    let w = World::new().await;
+    let a = Computer::new(&w, &w.admin.token.clone()).await;
+    for i in 0..20 {
+        fs::write(a.at(&format!("{i}.txt")), body(1000, i)).unwrap();
+    }
+    for i in 0..20 {
+        has(&w.files().join(format!("{i}.txt")), &body(1000, i), || a.status()).await;
+    }
+    a.settled().await;
+    let new = a.dir.0.join("Elsewhere");
+    fs::rename(a.at(""), &new).unwrap();
+    a.ask(json!({"do": "sync"})).await;
+    let h = a.feels("attention").await;
+    let p = &h["problems"][0];
+    assert_eq!(p["title"], "The folder Files is not where it was");
+    assert_eq!((&p["actions"][0]["view"], &p["alert"]), (&json!("locate"), &json!(true)));
+    let locate = |to: &Path| json!({"do": "locate", "folder_id": a.folder, "path": to});
+    assert_eq!(a.try_ask(locate(&a.dir.0)).await.unwrap_err().0, "place");
+    a.ask(locate(&new)).await;
+    fs::write(new.join("moved.txt"), "it goes on").unwrap();
+    has(&w.files().join("moved.txt"), b"it goes on", || a.status()).await;
+    a.settled().await;
+    assert_eq!(names(&w.files()).len(), 21);
+
+    // Gone altogether: it comes back from the server, where nothing was deleted.
+    fs::remove_dir_all(&new).unwrap();
+    a.ask(json!({"do": "sync"})).await;
+    let h = a.feels("attention").await;
+    a.press(&h["problems"][0]["actions"][1]).await;
+    has(&new.join("7.txt"), &body(1000, 7), || a.status()).await;
+    a.settled().await;
+    assert_eq!((names(&new).len(), names(&w.files()).len()), (21, 21));
+    a.feels("ok").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_moves() {
+    let mut w = World::new().await;
+    let a = Computer::new(&w, &w.admin.token.clone()).await;
+    fs::write(a.at("one.txt"), "1").unwrap();
+    has(&w.files().join("one.txt"), b"1", || a.status()).await;
+    a.settled().await;
+    // It comes back at another port.
+    let old = w.addr.port();
+    w.restart().await;
+    assert_ne!(w.addr.port(), old);
+    until("it notices", || a.status()["connection"]["state"] == "offline").await;
+    assert!(["connecting", "attention"].contains(&a.health()["state"].as_str().unwrap()));
+    // Another server is not taken for this one.
+    let other = World::new().await;
+    let to = |p: u16| json!({"do": "address", "address": format!("127.0.0.1:{p}")});
+    assert_eq!(a.try_ask(to(other.addr.port())).await.unwrap_err().0, "stranger");
+    assert_eq!(a.try_ask(to(1)).await.unwrap_err().0, "offline");
+    a.ask(to(w.addr.port())).await;
+    fs::write(a.at("two.txt"), "2").unwrap();
+    has(&w.files().join("two.txt"), b"2", || a.status()).await;
+    a.feels("ok").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_and_files_that_cannot_sync() {
+    let w = World::new().await;
+    let a = Computer::new(&w, &w.admin.token.clone()).await;
+    a.settled().await;
+    fs::write(a.at("a\tb.txt"), "tab").unwrap();
+    std::os::unix::fs::symlink("nowhere", a.at("link")).unwrap();
+    let mut h = a.feels("attention").await;
+    for _ in 0..200 {
+        if h["problem_count"] == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        h = a.health();
+    }
+    assert_eq!(h["problem_count"], 2, "{h:#}");
+    let name = &h["problems"][0]["actions"][0];
+    assert_eq!(name["label"], "Rename to a-b.txt");
+    a.press(name).await;
+    has(&w.files().join("a-b.txt"), b"tab", || a.status()).await;
+    let h = a.health();
+    let ignore = &h["problems"][0]["actions"][0];
+    assert_eq!((&h["problem_count"], &ignore["label"]), (&json!(1), &json!("Ignore")));
+    a.press(ignore).await;
+    let h = a.feels("ok").await;
+    assert_eq!(h["ignored"], 1);
+    a.ask(json!({"do": "ignore_nothing"})).await;
+    a.feels("attention").await;
+}

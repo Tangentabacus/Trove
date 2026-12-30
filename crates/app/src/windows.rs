@@ -1,14 +1,12 @@
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     fs,
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
     ptr::{null, null_mut},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Condvar, Mutex},
     time::Duration,
 };
 use tao::{
@@ -32,10 +30,17 @@ use windows_sys::Win32::{
     },
     UI::{
         Shell::ShellExecuteW,
-        WindowsAndMessaging::{MB_ICONERROR, MessageBoxW, SW_SHOWNORMAL},
+        WindowsAndMessaging::{GetForegroundWindow, MB_ICONERROR, MessageBoxW, SW_SHOWNORMAL},
     },
 };
 use wry::{WebContext, WebView, WebViewBuilder};
+
+/// The states that have a sign on the icon. Icon 2 of the program is the first one with Trove's own icon
+/// under it, and icon 6 the first one alone.
+const SIGNS: [&str; 4] = ["ok", "syncing", "attention", "paused"];
+
+/// The name that Windows knows Trove's notifications by. The installer registers it.
+const NOTIFIER: &str = "Trove.App";
 
 enum Do {
     /// Show the window. With a link, offer to connect with it.
@@ -43,7 +48,8 @@ enum Do {
     /// The page asked for something: a number for the answer, and the question.
     Ask(u64, Value),
     Answer(u64, Value),
-    Status(Box<Value>),
+    /// How it goes, as the engine sees it.
+    Health(Box<Value>),
     Menu(String),
 }
 
@@ -85,6 +91,45 @@ fn copy(text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Opens File Explorer with a file selected in it.
+fn reveal(path: &Path) -> Result<()> {
+    // A name with a quotation mark cannot be there, and nothing else ends the argument.
+    let what = path.display().to_string().replace('/', "\\");
+    if what.contains('"') || fs::symlink_metadata(path).is_err() {
+        return Err("It is not there any more".into());
+    }
+    Command::new("explorer.exe").raw_arg(format!("/select,\"{what}\"")).spawn()?;
+    Ok(())
+}
+
+/// Shows a notification with a button that opens the window, where the problem is on top.
+fn notify(title: &str, text: &str) -> windows::core::Result<()> {
+    use windows::{
+        Data::Xml::Dom::XmlDocument,
+        UI::Notifications::{ToastNotification, ToastNotificationManager},
+        core::HSTRING,
+    };
+    let esc = |s: &str| {
+        let s: String = s.chars().filter(|c| !c.is_control()).collect();
+        s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    };
+    let x = XmlDocument::new()?;
+    x.LoadXml(&HSTRING::from(format!(
+        r#"<toast activationType="protocol" launch="trove:show"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual><actions><action content="Fix it" activationType="protocol" arguments="trove:show"/><action content="Not now" activationType="system" arguments="dismiss"/></actions></toast>"#,
+        esc(title),
+        esc(text)
+    )))?;
+    let toast = ToastNotification::CreateToastNotification(&x)?;
+    // A newer one takes the place of the last.
+    toast.SetTag(&HSTRING::from("problem"))?;
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(NOTIFIER))?.Show(&toast)
+}
+/// Takes notifications away that are not true any more.
+fn unnotify() {
+    use windows::{UI::Notifications::ToastNotificationManager, core::HSTRING};
+    let _ = ToastNotificationManager::History().and_then(|h| h.ClearWithId(&HSTRING::from(NOTIFIER)));
+}
+
 /// Starts the background program if it is not running.
 fn engine(home: &Path) -> Result<Remote> {
     if let Ok(r) = Remote::open(home) {
@@ -110,12 +155,18 @@ struct App {
     proxy: Mutex<EventLoopProxy<Do>>,
     /// Only one thread at a time starts the engine.
     starting: Mutex<()>,
-    visible: AtomicBool,
+    /// Set to look at once how it goes.
+    hurry: (Mutex<bool>, Condvar),
 }
 
 impl App {
     fn post(&self, d: Do) {
         let _ = lock(&self.proxy).send_event(d);
+    }
+
+    fn hurry(&self) {
+        *lock(&self.hurry.0) = true;
+        self.hurry.1.notify_all();
     }
 
     fn engine(&self, ask: &Value) -> Value {
@@ -144,6 +195,19 @@ impl App {
                 let path = f.and_then(|f| f["path"].as_str()).filter(|p| Path::new(p).is_dir());
                 done(path.ok_or("The folder is not there".into()).and_then(open))
             }
+            "reveal" => {
+                let s = status();
+                let f =
+                    s["folders"].as_array().into_iter().flatten().find(|f| f["folder_id"] == v["folder_id"]);
+                let inside = v["path"].as_str().filter(|p| !p.split(['/', '\\']).any(|p| p == ".."));
+                let path = f.and_then(|f| Some(Path::new(f["path"].as_str()?).join(inside?)));
+                done(path.ok_or("The folder is not there".into()).and_then(|p| reveal(&p)))
+            }
+            "settings" => done(match v["page"].as_str() {
+                Some("network") => open("ms-settings:network-status"),
+                Some("storage") => open("ms-settings:storagesense"),
+                _ => Err("There is no such page".into()),
+            }),
             "open_web" => {
                 let a = self.engine(&json!({"do": "invite", "kind": "browser"}));
                 let Some(link) = a["ok"]["link"].as_str() else { return a };
@@ -162,7 +226,13 @@ impl App {
                 }
             }
             "copy" => done(copy(v["text"].as_str().unwrap_or(""))),
-            _ => self.engine(v),
+            what => {
+                let a = self.engine(v);
+                if what != "status" {
+                    self.hurry();
+                }
+                a
+            }
         }
     }
 }
@@ -219,7 +289,8 @@ pub fn main() {
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let quiet = args.iter().any(|a| a == "--background");
-    let link = args.iter().find(|a| a.starts_with("trove:")).cloned();
+    // Anything else that starts with trove: only opens the window, as notifications do.
+    let link = args.iter().find(|a| a.starts_with("trove://")).cloned();
     let home = config::home();
     config::private_dir(&home)?;
     let alone =
@@ -237,7 +308,7 @@ fn run() -> Result<()> {
         home: home.clone(),
         proxy: Mutex::new(events.create_proxy()),
         starting: Mutex::new(()),
-        visible: AtomicBool::new(false),
+        hurry: Default::default(),
     });
 
     let a = app.clone();
@@ -254,10 +325,25 @@ fn run() -> Result<()> {
     // Keeps the icon right, and the engine running.
     let a = app.clone();
     std::thread::spawn(move || {
+        let ask = json!({"do": "health"});
+        let mut line: Option<Remote> = None;
         loop {
-            let s = a.engine(&json!({"do": "status"}));
-            a.post(Do::Status(Box::new(s)));
-            std::thread::sleep(Duration::from_secs(if a.visible.load(Ordering::Relaxed) { 3 } else { 10 }));
+            // One connection serves for all the questions, until it breaks.
+            let answer = match line.as_mut().map(|l| l.ask(&ask)) {
+                Some(Ok(v)) => v,
+                _ => {
+                    line = None;
+                    let v = a.engine(&ask);
+                    if v["error"].is_null() {
+                        line = Remote::open(&a.home).ok();
+                    }
+                    v
+                }
+            };
+            a.post(Do::Health(Box::new(answer)));
+            let (now, news) = &a.hurry;
+            let wait = news.wait_timeout_while(lock(now), Duration::from_secs(1), |h| !*h);
+            *wait.unwrap_or_else(|e| e.into_inner()).0 = false;
         }
     });
 
@@ -272,7 +358,9 @@ fn run() -> Result<()> {
         &pause,
     ])?;
     let icon = |n: u16| tray_icon::Icon::from_resource(n, None);
-    let (normal, paused, trouble) = (icon(1)?, icon(2)?, icon(3)?);
+    let normal = icon(1)?;
+    let signed = [icon(2)?, icon(3)?, icon(4)?, icon(5)?];
+    let signs: Vec<Option<Icon>> = (6..10).map(|n| Icon::from_resource(n, None).ok()).collect();
     let a = app.clone();
     MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| a.post(Do::Menu(e.id.0)))));
     let a = app.clone();
@@ -288,6 +376,7 @@ fn run() -> Result<()> {
 
     let mut web = WebContext::new(Some(home.join("window")));
     let (mut tray, mut shown, mut is_paused, mut greeted) = (None, None::<Shown>, false, quiet);
+    let (mut now, mut told) = (String::new(), HashSet::<String>::new());
     let mut show = (!quiet).then_some(link);
     events.run(move |event, target, flow| {
         *flow = ControlFlow::Wait;
@@ -304,7 +393,7 @@ fn run() -> Result<()> {
         match event {
             Event::UserEvent(Do::Show(link)) => show = Some(link),
             Event::UserEvent(Do::Menu(id)) => match id.as_str() {
-                "open" => show = Some(None),
+                "open" | "line" => show = Some(None),
                 id => {
                     let ask = match id {
                         "sync" => json!({"do": "sync"}),
@@ -314,7 +403,7 @@ fn run() -> Result<()> {
                     let a = app.clone();
                     std::thread::spawn(move || {
                         a.engine(&ask);
-                        a.post(Do::Status(Box::new(a.engine(&json!({"do": "status"})))));
+                        a.hurry();
                     });
                 }
             },
@@ -341,32 +430,35 @@ fn run() -> Result<()> {
                     let _ = s.page.evaluate_script(&format!("answer({id}, {v})"));
                 }
             }
-            Event::UserEvent(Do::Status(v)) => {
-                let (words, bad) = summary(&v);
-                let s = &v["ok"];
-                is_paused = s["paused"] == true;
-                line.set_text(&words);
+            Event::UserEvent(Do::Health(v)) => {
+                let h = &v["ok"];
+                let state = h["state"].as_str().unwrap_or("attention");
+                let words = h["line"].as_str().unwrap_or("the background program does not run");
+                is_paused = state == "paused";
+                line.set_text(capital(words));
+                // It leads to where the problem can be solved.
+                line.set_enabled(state == "attention");
                 pause.set_text(if is_paused { "Resume" } else { "Pause for 1 hour" });
                 if let Some(t) = &tray {
-                    let _ = t.set_tooltip(Some(format!("Trove: {words}")));
-                    let i = if is_paused {
-                        &paused
-                    } else if bad {
-                        &trouble
-                    } else {
-                        &normal
-                    };
-                    let _ = t.set_icon(Some(i.clone()));
+                    let tip: String = format!("Trove: {words}").chars().take(120).collect();
+                    let _ = t.set_tooltip(Some(tip));
+                    if now != state {
+                        let _ = t.set_icon(Some(sign(state).map_or(&normal, |i| &signed[i]).clone()));
+                        if let Some(s) = &shown {
+                            s.window.set_overlay_icon(sign(state).and_then(|i| signs[i].as_ref()));
+                        }
+                        now = state.into();
+                    }
                 }
+                tell(h, &mut told, shown.as_ref());
                 // A computer that was never connected gets asked once per sign-in at most.
-                if !std::mem::replace(&mut greeted, true) && s["server"].is_null() && shown.is_none() {
+                if !std::mem::replace(&mut greeted, true) && state == "setup" && shown.is_none() {
                     show = Some(None);
                 }
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 // Gives back the memory too. The icon stays.
                 shown = None;
-                app.visible.store(false, Ordering::Relaxed);
             }
             _ => {}
         }
@@ -383,7 +475,7 @@ fn run() -> Result<()> {
                 }
             }
             if let Some(s) = &shown {
-                app.visible.store(true, Ordering::Relaxed);
+                s.window.set_overlay_icon(sign(&now).and_then(|i| signs[i].as_ref()));
                 s.window.set_minimized(false);
                 s.window.set_visible(true);
                 s.window.set_focus();
@@ -403,25 +495,33 @@ fn run() -> Result<()> {
     });
 }
 
-/// One line for the icon, and whether something needs the user.
-fn summary(v: &Value) -> (String, bool) {
-    let s = &v["ok"];
-    if s.is_null() {
-        return ("not running".into(), true);
+/// The place of a state in [`SIGNS`].
+fn sign(state: &str) -> Option<usize> {
+    SIGNS.iter().position(|s| *s == state)
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// Notifies about problems that are new and need somebody. Each is told once for as long as it lasts.
+fn tell(h: &Value, told: &mut HashSet<String>, shown: Option<&Shown>) {
+    // Without an answer nothing is known, and while paused nothing is asked for.
+    let Some(all) = h["problems"].as_array().filter(|_| h["state"] != "paused") else { return };
+    let here: Vec<&Value> = all.iter().filter(|p| p["alert"] == true).collect();
+    let id = |p: &Value| p["id"].as_str().unwrap_or("").to_string();
+    let new: Vec<&&Value> = here.iter().filter(|p| !told.contains(&id(p))).collect();
+    let looking = shown.is_some_and(|s| unsafe { GetForegroundWindow() } as isize == s.window.hwnd());
+    if let (Some(p), false) = (new.first(), looking) {
+        let title = match new.len() {
+            1 => p["title"].as_str().unwrap_or("").to_string(),
+            n => format!("{n} things need your attention"),
+        };
+        let text = p[if new.len() == 1 { "text" } else { "title" }].as_str().unwrap_or("").to_string();
+        std::thread::spawn(move || notify(&title, &text));
+    } else if here.is_empty() && !told.is_empty() {
+        std::thread::spawn(unnotify);
     }
-    let folders = || s["folders"].as_array().into_iter().flatten();
-    let sum = |k: &str| folders().filter_map(|f| f[k].as_u64()).sum::<u64>();
-    let is = |state: &str| folders().any(|f| f["state"] == state);
-    let (left, issues) = (sum("up") + sum("down"), sum("issue_count"));
-    match s["connection"]["state"].as_str().unwrap_or("") {
-        _ if s["server"].is_null() => ("not connected yet".into(), false),
-        _ if s["paused"] == true => ("paused".into(), false),
-        "unauthorized" | "stranger" => ("has to be connected again".into(), true),
-        "offline" => ("the server cannot be reached".into(), false),
-        _ if is("stopped") => ("a folder cannot sync".into(), true),
-        _ if left > 0 => (format!("syncing, {left} files left"), false),
-        _ if is("syncing") => ("syncing".into(), false),
-        _ if issues > 0 => (format!("up to date, except for {issues} files"), true),
-        _ => ("everything is up to date".into(), false),
-    }
+    *told = here.into_iter().map(id).collect();
 }

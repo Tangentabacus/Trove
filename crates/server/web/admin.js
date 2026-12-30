@@ -1,24 +1,56 @@
 // Everything about the server itself: health, computers, people, activity and settings.
-import { api, all, h, add, icon, button, toast, attempt, dialog, confirm, form, field, menu, query, size, count, moment, ago, newKey, copy, session, save } from '/lib.js';
+import { api, all, h, add, icon, sign, button, toast, attempt, dialog, confirm, form, field, menu, query, size, count, moment, ago, newKey, copy, session, save } from '/lib.js';
 
 const title = (main, text, ...more) => { document.title = `${text} – Trove`; add(main, h('div.head', h('h1.grow', text), ...more)); };
 const card = (label, value, more, cls) => h('div.card', h('div.small.soft', label), h(`div.big${cls ? '.' + cls : ''}`, value), more && h('div.small.soft', more));
 
-export async function overview(main, me) {
-  const s = await api('GET', 'status');
-  title(main, s.server_name);
+// What is wrong, in words, and how many computers are syncing now. `status` is there for people who may see it.
+export async function health(me) {
+  const wide = me.scopes.includes('admin') || me.scopes.includes('audit.read');
+  const [s, devices] = await Promise.all([wide ? api('GET', 'status') : null, all('devices')]);
+  const notes = s ? problems(s) : [];
+  let syncing = 0;
+  const conflicts = new Map(), online = d => Date.now() - new Date(d.last_seen_at) < 120000;
+  const computers = devices.filter(d => d.kind === 'sync' && !d.revoked_at).sort((a, b) => new Date(b.last_seen_at) - new Date(a.last_seen_at));
+  for (const d of computers) {
+    const here = online(d);
+    if (here && d.folders.some(f => f.state === 'syncing' && f.pending?.count)) syncing++;
+    for (const f of d.folders) {
+      const issues = (f.issues ?? []).filter(i => i.issue !== 'conflict'), n = issues.length;
+      // All computers have the same conflicts. One that is away may not know that they were settled.
+      const c = conflicts.get(f.name);
+      if (!c) conflicts.set(f.name, new Map(two(f)));
+      else if (here) for (const [path, i] of two(f)) c.set(path, i);
+      if (f.state === 'stopped') notes.push(['warn', [`${d.name} has stopped syncing ${f.name}. ${f.reason || ''} Open Trove on that computer to settle it.`]]);
+      else if (n) notes.push(['warn', [`${count(n, 'item')} in ${f.name} cannot sync on ${d.name}. Open Trove on that computer to settle ${n === 1 ? 'it' : 'them'}. `, h('details', h('summary.small', 'Show'), issues.map(i => h('p.small', h('span.mono', i.path ?? ''), ' ', i.detail ?? i.issue)))]]);
+    }
+  }
+  for (const [name, c] of conflicts) {
+    if (c.size) notes.push(['warn', [`${count(c.size, 'item')} in ${name} ${c.size === 1 ? 'has' : 'have'} two versions, because of changes in two places. Open Trove on a computer that syncs it to choose. `, h('details', h('summary.small', 'Show'), [...c.keys()].map(path => h('p.small', h('span.mono', path))))]]);
+  }
+  return { status: s, notes, syncing };
+}
+const two = f => (f.issues ?? []).filter(i => i.issue === 'conflict').map(i => [i.path, i]);
+
+function problems(s) {
   const notes = [];
   for (const d of s.silent_devices) notes.push(['warn', `${d.name} (${d.key_label}) has not connected since ${moment(d.last_seen_at)}. Its files are not being protected.`]);
   for (const f of s.missing_folders) notes.push(['bad', `The disk of ${f.name} is not there (${f.directory}). Syncing of that folder goes on by itself when it is back.`]);
   for (const d of s.disks.filter(d => d.low)) notes.push(['bad', `${d.path} is nearly full: ${size(d.free_bytes)} left. New files are refused until there is more than ${size(d.min_free_bytes)}.`]);
   if (s.damaged_files) notes.push(['bad', `${count(s.damaged_files, 'file')} on the server’s disk ${s.damaged_files === 1 ? 'is' : 'are'} damaged. They are repaired as soon as a computer with a good copy connects. Check the disk.`]);
+  return notes;
+}
+
+export async function overview(main, me) {
+  const { status: s, notes } = await health(me);
+  title(main, s.server_name);
   for (const f of s.indexing_folders) notes.push(['', `Trove is still reading ${f}.`]);
   if (me.scopes.includes('admin')) {
     const [requests, keys] = await Promise.all([all('key-requests'), all('keys')]);
     if (requests.length) notes.push(['warn', [`${requests.map(r => r.name).join(', ')} asked for a new key. `, h('a', { href: '#/keys' }, 'Answer')]]);
     if (onlyOne(keys)) notes.push(['warn', ['Only one key can run this server. If it is lost, nobody can help from here. ', h('a', { href: '#/keys' }, 'Make an emergency key')]]);
   }
-  add(main, notes.length ? h('div', notes.map(([c, t]) => h(`div.note${c ? '.' + c : ''}`, h('p', t)))) : h('div.note', h('p', 'Everything is in order.')));
+  add(main, notes.length ? h('div', notes.map(([c, t]) => h(`div.note.said${c ? '.' + c : ''}`, c && sign('attention'), h('div.grow', t)))) : h('div.note.row', sign('ok'), h('p', 'Everything is up to date.')));
   add(main, h('div.cards',
     card('Files', s.counts.files.toLocaleString(), size(s.files_bytes)), card('Computers', s.counts.devices, `${count(s.counts.keys, 'key')}`),
     card('Older versions', size(s.old_versions_bytes), 'removed by themselves in time'),
@@ -87,7 +119,7 @@ export async function connect(main, me, name) {
   add(main, h('p', h('a', { href: '#/' }, name ? 'Not now' : 'Back to my files')));
 }
 
-const state = (d, f) => f.state === 'stopped' ? ['bad', f.reason || 'Stopped'] : f.state === 'paused' ? ['warn', 'Paused'] : f.issues?.length ? ['warn', count(f.issues.length, 'item') + ' cannot sync']
+const state = (d, f) => f.state === 'stopped' ? ['bad', f.reason || 'Stopped'] : f.state === 'paused' ? ['warn', 'Paused'] : f.issues?.length ? ['warn', two(f).length < f.issues.length ? count(f.issues.length - two(f).length, 'item') + ' cannot sync' : count(f.issues.length, 'item') + ' with two versions']
   : f.behind || f.pending?.count ? ['', `${count((f.behind || 0) + (f.pending?.count || 0), 'change')} to go`] : ['good', 'Up to date'];
 
 const SCOPES = [['admin', 'Run the server', 'Keys, folders, settings. Not the right to read files.'], ['audit.read', 'See everything that happens', 'All events, computers and folders. No file contents.'],

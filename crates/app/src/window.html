@@ -53,6 +53,23 @@ input[type=checkbox] { width: 1.15rem; height: 1.15rem; accent-color: var(--acce
 .dot.busy::before { content: ""; width: 1.2rem; height: 1.2rem; border: 3px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: turn 1s linear infinite; }
 @keyframes turn { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) { .dot.busy::before { animation-duration: 4s; } }
+.sign { width: 1.25em; height: 1.25em; flex: none; display: block; }
+.sign.big { width: 2.6rem; height: 2.6rem; }
+.sign.turn g { transform-origin: 50% 50%; animation: turn 1.6s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .sign.turn g { animation-duration: 8s; } }
+.problem { border-left: 4px solid #ffc21a; }
+.problem > .row { align-items: flex-start; flex-wrap: nowrap; }
+.problem p { margin: .15rem 0 .7rem; overflow-wrap: anywhere; }
+.problem .sign { width: 1.4rem; height: 1.4rem; margin-top: .05rem; }
+.version { display: flex; gap: .6rem; align-items: center; padding: .5rem 0; border-top: 1px solid var(--line); }
+.version:last-of-type { margin-bottom: .7rem; border-bottom: 1px solid var(--line); }
+.moving { padding: .45rem 0; border-top: 1px solid var(--line); }
+.moving:first-child { border: 0; }
+.moving .row { flex-wrap: nowrap; }
+progress { width: 100%; height: .4rem; appearance: none; border: 0; border-radius: 9px; overflow: hidden; background: var(--line); display: block; margin-top: .3rem; }
+progress::-webkit-progress-bar { background: var(--line); } progress::-webkit-progress-value { background: #1a73e8; border-radius: 9px; }
+.cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag { border-radius: 99px; padding: .05rem .5rem; background: var(--hover); font-size: .82rem; color: var(--soft); }
 .state b { font-size: 1.12rem; display: block; line-height: 1.3; }
 ol.card { padding-left: 2.2rem; } li { margin: .3rem 0; }
 .row > .dot { width: 1.6rem; height: 1.6rem; background: none; }
@@ -99,12 +116,17 @@ const h = (tag, ...kids) => {
 const count = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`;
 const size = n => { let i = 0; while (n >= 1000 && i < 5) { n /= 1000; i++; } return `${n < 10 && i ? n.toFixed(1) : Math.round(n)} ${['bytes', 'KB', 'MB', 'GB', 'TB', 'PB'][i]}`; };
 const clock = t => { const d = new Date(t), today = d.toDateString() === new Date().toDateString(); return d.toLocaleString([], today ? { timeStyle: 'short' } : { dateStyle: 'medium', timeStyle: 'short' }); };
+// The page is not drawn again under somebody's finger, or while a button does its work.
+let acting = 0, pressing = false;
+addEventListener('pointerdown', () => { pressing = true; }, true);
+for (const e of ['pointerup', 'pointercancel', 'blur']) addEventListener(e, () => setTimeout(() => { pressing = false; }), true);
 // A button that shows that it works, and says what went wrong.
 const button = (text, act, cls = '') => {
   const b = h('button.button' + (cls && '.' + cls), { type: 'button' }, text);
   b.onclick = async () => {
     b.disabled = true;
-    try { await act(b); } catch (e) { await tell('That did not work', e.message); }
+    acting++;
+    try { await act(b); } catch (e) { await tell('That did not work', e.message); } finally { acting--; }
     b.disabled = false;
   };
   return b;
@@ -255,59 +277,105 @@ const choose = async first => {
     h('div.row', { style: 'margin-top:1.1rem' }, start, button(first ? 'Later' : 'Cancel', async () => { await ask('setup_done'); view = 'main'; shown = ''; await tick(); })));
 };
 
-const ISSUES = {
-  name_invalid: 'Its name cannot be used on every kind of computer. Rename it, and it syncs.',
-  name_unsupported: 'Windows cannot store a file with this name. Rename it on the server, and it arrives.',
-  file_busy: 'Another program is using it. Trove tries again by itself.',
-  read_only: 'You may read this folder, but not change it. Your own version was put aside.',
-  disk_full: 'There is not enough room on the disk.',
-  cloud_only: 'The file is only in another cloud service, and not on this computer.',
-};
 const WHAT = { arrived: 'Arrived', updated: 'Updated', moved: 'Moved', removed: 'Removed', sent: 'Sent', deleted: 'Deleted' };
 const work = f => [f.reading && `reading ${count(f.reading, 'large file')}`, f.up && `${count(f.up, 'file')} to send (${size(f.up_bytes)})`, f.down && `${count(f.down, 'file')} to fetch (${size(f.down_bytes)})`].filter(Boolean).join(', ');
 
-const overall = s => {
-  const c = s.connection.state, sum = k => s.folders.reduce((n, f) => n + f[k], 0), all = { reading: sum('reading'), up: sum('up'), up_bytes: sum('up_bytes'), down: sum('down'), down_bytes: sum('down_bytes') };
-  const stopped = s.folders.filter(f => f.state === 'stopped').length, issues = sum('issue_count');
-  if (s.paused) return ['warn', 'II', 'Paused', s.paused_until ? `Until ${clock(s.paused_until)}` : 'Until you resume'];
-  if (c === 'unauthorized') return ['bad', '!', 'This computer has to be connected again', 'The server does not accept it any more. Your files are still here.'];
-  if (c === 'stranger') return ['bad', '!', 'This may not be your server', s.connection.detail];
-  if (c === 'offline') return ['warn', '…', 'The server cannot be reached', 'You can go on working. Trove catches up as soon as it is back.'];
-  if (c !== 'online') return ['busy', '', 'Connecting…', ''];
-  if (!s.folders.length) return ['', '+', 'Connected', 'No folder is synced yet.'];
-  if (s.folders.some(f => f.state === 'syncing' || f.state === 'starting')) return ['busy', '', 'Syncing', work(all) || 'Comparing files'];
-  if (stopped) return ['bad', '!', `${count(stopped, 'folder')} cannot sync`, 'See below.'];
-  if (issues) return ['warn', '!', 'Up to date, except for ' + count(issues, 'file'), 'Everything else is synced.'];
-  return ['', '✓', 'Everything is up to date', ''];
+// The same signs as on the icon next to the clock.
+const SIGNS = {
+  ok: ['#1f9d4d', '<path d="M6.500 12.700l3.800 3.800 7.300-8" fill="none" stroke="#fff" stroke-width="2.600" stroke-linecap="round" stroke-linejoin="round"/>'],
+  syncing: ['#1a73e8', '<g><path d="M6.200 10.200a6.100 6.100 0 0 1 10.600-1.700M17.800 13.800a6.100 6.100 0 0 1-10.600 1.700" fill="none" stroke="#fff" stroke-width="2.200" stroke-linecap="round"/><path d="M18.800 5.600v5h-5zM5.200 18.400v-5h5z" fill="#fff"/></g>'],
+  attention: ['#ffc21a', '<path d="M12 6v7.200" stroke="#2b2100" stroke-width="2.700" stroke-linecap="round"/><circle cx="12" cy="17.600" r="1.600" fill="#2b2100"/>'],
+  paused: ['#6b7280', '<path d="M9.300 7.500v9M14.700 7.500v9" stroke="#fff" stroke-width="2.600" stroke-linecap="round"/>'],
+  setup: ['#0f766e', '<path d="M12 7v10M7 12h10" stroke="#fff" stroke-width="2.400" stroke-linecap="round"/>'],
+};
+SIGNS.connecting = SIGNS.syncing; SIGNS.empty = SIGNS.setup;
+const NAMES = { ok: 'Up to date', syncing: 'Syncing', connecting: 'Connecting', attention: 'Needs attention', paused: 'Paused' };
+const sign = (state, big) => {
+  const [colour, inside] = SIGNS[state] ?? SIGNS.setup, t = document.createElement('template');
+  // Only what is written above goes in here.
+  t.innerHTML = `<svg viewBox="0 0 24 24" class="sign${big ? ' big' : ''}${state === 'syncing' || state === 'connecting' ? ' turn' : ''}" role="img"><circle cx="12" cy="12" r="12" fill="${colour}"/>${inside}</svg>`;
+  t.content.firstChild.setAttribute('aria-label', NAMES[state] ?? '');
+  return t.content.firstChild;
+};
+const base = p => p.split('/').pop();
+const line = (title, value, yes, go) => box(close => {
+  const i = h('input', { type: 'text', value, spellcheck: false }), note = h('div');
+  const ok = button(yes, async () => { note.replaceChildren(); try { await go(i.value); close(true); } catch (e) { note.replaceChildren(h('div.note.bad', e.message)); } }, 'main');
+  i.onkeydown = enter(ok);
+  setTimeout(() => { i.focus(); const dot = value.lastIndexOf('.'); i.setSelectionRange(0, dot > 0 && !/:\d+$/.test(value) ? dot : value.length); });
+  return [h('h2', title), note, i, h('div.actions', button('Cancel', () => close()), ok)];
+});
+
+const stop = async f => { if (await sure(`Stop syncing ${f.name}?`, 'The files stay on this computer and on the server. They are no longer kept the same.', 'Stop syncing', 'danger')) await ask('remove_folder', { folder_id: f.folder_id }); };
+// What a button of a problem does when it is more than one request.
+const VIEWS = {
+  connect: () => connect(status),
+  address: () => line('Where is your server now?', status.server.address, 'Use this address', address => ask('address', { address })),
+  stop, rename: a => line(`A new name for ${base(a.ask.path)}`, a.ask.name, 'Rename', name => ask(a.ask.do, { ...a.ask, name })),
+  locate: async a => { const path = await ask('choose_folder', { from: status.folders.find(f => f.folder_id === a.folder_id)?.path ?? '', name: a.name }); if (path) await ask('locate', { folder_id: a.folder_id, path }); },
+};
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const problem = p => {
+  const note = h('span.soft.small', { role: 'status' });
+  const run = async (b, a) => {
+    if (a.view) await VIEWS[a.view](a);
+    else {
+      const { do: what, ...more } = a.ask;
+      await ask(what, more);
+      if (what === 'sync') {
+        // Shows that it was tried, also when that did not help.
+        note.textContent = 'Trying…';
+        for (let n = 0; n < 12; n++) {
+          await wait(500);
+          if (!(await ask('status')).health.problems.some(q => q.id === p.id)) break;
+          if (n === 11) { note.textContent = 'It did not work yet. Trove goes on trying by itself.'; await wait(3000); }
+        }
+      }
+    }
+    if (view === 'main') await tick();
+  };
+  const files = p.count > 1 && h('details', { open: open.has(p.id), ontoggle: e => open[e.target.open ? 'add' : 'delete'](p.id) }, h('summary.small', 'Which ones?'), p.paths.map(f => h('div.soft.small.path', f)), p.count > p.paths.length && h('div.soft.small', `and ${(p.count - p.paths.length).toLocaleString()} more`));
+  return h('div.card.problem', { id: `p-${p.id}` }, h('div.row', sign('attention'), h('div.grow', h('b', p.title), h('p.soft', p.text),
+    p.versions.map(v => h('div.version', h('div.grow', h('div', `Changed ${clock(v.at)}`, v.newer && h('span.tag', { style: 'margin-left:.5rem' }, 'Newer')), h('div.soft.small.path', `${size(v.size)} · ${base(v.path)}`)),
+      button('Show', b => run(b, { ask: v.show }), 'plain'), button('Keep this one', b => run(b, { ask: v.keep })))),
+    files, h('div.row', { style: files ? 'margin-top:.7rem' : '' }, p.actions.map((a, i) => button(a.label, b => run(b, a), i ? (a.label === 'Ignore' || a.ask?.do === 'reveal' ? 'plain' : '') : p.versions.length ? '' : 'main')), note))));
+};
+
+const moving = m => {
+  const about = m.way === 'read' ? 'Reading' : m.moved ? `${size(m.moved)} of ${size(m.size)}` : size(m.size);
+  return h('div.moving.small', h('div.row', h('span.soft', { read: 'Reading', up: 'Sending', down: 'Fetching' }[m.way]), h('span.grow.cut', { title: `${m.folder}/${m.path}` }, base(m.path)), m.way !== 'read' && h('span.soft', about)),
+    m.way !== 'read' && h('progress', { max: m.size || 1, value: m.moved, 'aria-label': base(m.path) }));
 };
 
 const open = new Set();
 const folder = f => {
-  const [cls, text] = f.state === 'stopped' ? ['bad', f.reason] : f.state === 'syncing' ? ['soft', work(f) || 'Comparing files'] : f.state === 'ok' ? ['soft', `${count(f.files, 'file')}, ${size(f.bytes)}`] : ['soft', { paused: 'Paused', offline: 'Waiting for the server', starting: 'Starting' }[f.state] ?? ''];
-  const issues = f.issue_count > 0 && h('details', { open: open.has(f.folder_id), ontoggle: e => open[e.target.open ? 'add' : 'delete'](f.folder_id) }, h('summary.warn.small', `${count(f.issue_count, 'file')} need${f.issue_count === 1 ? 's' : ''} attention. The rest goes on.`),
-    f.issues.map(i => h('div.issue.small', h('div.path', i.path), h('div.soft', ISSUES[i.issue] ?? i.detail))));
-  return h('div.card', h('div.row', h('div.grow', h('b', f.name), f.role === 'viewer' && h('span.soft.small', ' · read only'), h('div.soft.small.path', f.path), h(`div.small.${cls}`, text)),
+  const mine = status.health.problems.some(p => p.id.split('|')[1] === f.folder_id || p.id.split('|')[0] === f.folder_id);
+  const busy = f.up || f.down || f.reading;
+  const [state, text] = f.state === 'paused' ? ['paused', 'Paused'] : mine ? ['attention', f.state === 'stopped' ? 'Not syncing. See above' : 'Needs attention. See above'] : f.state === 'offline' ? ['paused', 'Waiting for the server']
+    : busy ? ['syncing', work(f)] : f.state === 'starting' || (f.state !== 'ok' && status.health.state === 'syncing') ? ['syncing', 'Comparing files'] : ['ok', `${count(f.files, 'file')}, ${size(f.bytes)}`];
+  return h('div.card', h('div.row', sign(state), h('div.grow', h('b', f.name), f.role === 'viewer' && h('span.soft.small', ' · read only'), h('div.soft.small.path', f.path), h('div.small.soft', text)),
     button('Open', () => ask('open_folder', { folder_id: f.folder_id }), 'plain'),
-    button('Stop syncing', async () => {
-      if (await sure(`Stop syncing ${f.name}?`, 'The files stay on this computer and on the server. They are no longer kept the same.', 'Stop syncing', 'danger')) await ask('remove_folder', { folder_id: f.folder_id });
-      await tick();
-    }, 'plain')), issues);
+    button('Stop syncing', async () => { await stop(f); await tick(); }, 'plain')));
 };
 
 const overview = s => {
   const key = JSON.stringify(s);
   if (view === 'main' && key === shown) return;
-  const [cls, sign, title, more] = overall(s), at = scrollY, busy = document.activeElement?.closest?.('button')?.textContent;
-  main.replaceChildren(
-    h('div.card.state', h('div.dot' + (cls && '.' + cls), sign), h('div.grow', h('b', title), h('div.soft.small', more)),
-      s.connection.state === 'unauthorized' ? button('Connect again', () => connect(s), 'main')
-        : s.paused ? button('Resume', async () => { await ask('resume'); await tick(); }, 'main')
-          : button('Pause', async () => {
-            const m = await box(close => [h('h2', 'Pause syncing'), h('p', 'Trove goes on by itself afterwards.'), h('div.actions', button('Cancel', () => close()), button('For 1 hour', () => close(60)), button('Until tomorrow', () => close(1440)), button('Until I resume', () => close(-1)))]);
-            if (m) { await ask('pause', { minutes: m }); await tick(); }
-          })),
+  const g = s.health, at = scrollY, now = document.activeElement?.closest?.('button');
+  const alike = b => [...main.querySelectorAll('button')].filter(o => o.textContent === b.textContent), nth = now ? alike(now).indexOf(now) : 0;
+  main.replaceChildren(...[
+    h('div.card.state', { role: 'status' }, sign(g.state, true), h('div.grow', h('b', g.title), h('div.soft.small', g.until ? `Trove goes on by itself at ${clock(g.until)}` : g.detail)),
+      s.paused ? button('Resume', async () => { await ask('resume'); await tick(); }, 'main')
+        : button('Pause', async () => {
+          const m = await box(close => [h('h2', 'Pause syncing'), h('p', 'Trove goes on by itself afterwards.'), h('div.actions', button('Cancel', () => close()), button('For 1 hour', () => close(60)), button('Until tomorrow', () => close(1440)), button('Until I resume', () => close(-1)))]);
+          if (m) { await ask('pause', { minutes: m }); await tick(); }
+        })),
+    ...g.problems.map(problem),
+    g.more > 0 && h('p.soft.small', `and ${count(g.more, 'more problem')}, which show up here when these are settled.`),
+    !s.paused && s.moving.length > 0 && h('div.card.events', s.moving.map(moving)),
     ...s.folders.map(folder),
-    h('div.row', button('Add a folder', () => choose(false)), button('Check everything now', async () => { await ask('sync'); await tick(); })),
+    h('div.row', button('Add a folder', () => choose(false)), button('Check everything now', async () => { await ask('sync'); await tick(); }),
+      g.ignored > 0 && button(`Show ${count(g.ignored, 'ignored file')}`, async () => { await ask('ignore_nothing'); await tick(); }, 'plain')),
     ...(s.news.length ? [h('h2', 'Recently'), h('div.card.events', s.news.slice(0, 15).map(n => h('div.event.small', h('span.soft', WHAT[n.what] ?? n.what), h('span.grow', { title: `${n.folder}/${n.path}` }, n.path), h('span.soft', clock(n.at)))))] : []),
     h('h2', 'Server'),
     h('div.card', h('p', h('b', s.server.name), h('span.soft.small', ` · ${s.server.address}`), s.server.label && h('span.soft.small', ` · connected as ${s.server.label}`)),
@@ -316,8 +384,8 @@ const overview = s => {
           if (!await sure('Disconnect this computer?', 'Trove stops syncing here and forgets the server. All files stay, here and on the server.', 'Disconnect', 'danger')) return;
           await ask('disconnect'); view = null; await tick();
         }, 'danger'))),
-    h('p.soft.small', `Trove ${s.version}`));
-  if (view === 'main') { scrollTo(0, at); if (busy) [...main.querySelectorAll('button')].find(b => b.textContent === busy)?.focus(); } else scrollTo(0, 0);
+    h('p.soft.small', `Trove ${s.version}`)].filter(Boolean));
+  if (view === 'main') { scrollTo(0, at); if (now) (alike(now)[nth] ?? alike(now)[0])?.focus(); } else scrollTo(0, 0);
   view = 'main'; shown = key;
 };
 
@@ -328,24 +396,31 @@ const invite = async () => {
 };
 
 // ---- Keeping up
-let ticking = false;
-const tick = async () => {
-  if (ticking) return;
+let ticking = false, once_more = false, silent = 0;
+// `mild` is the regular look, which does not get in anybody's way.
+const tick = async mild => {
+  if (ticking) { once_more ||= !mild; return; }
   ticking = true;
   try {
     const s = status = await ask('status');
+    silent = 0;
     // Somebody may have connected it in another way meanwhile.
     if (view === 'connect' && first && s.server && !pairing) view = null;
     if (offered && s.server && s.folders.length) {
       const link = offered;
       offered = null;
       if (awaited(link) || await sure('Connect again?', `This computer is connected to ${s.server.name} already. Use the new link instead?`, 'Use the link')) { try { await pair(link); } catch (e) { await tell('That did not work', e.message); } }
-    } else if (!s.server || offered) { if (view !== 'connect' || offered) await connect(s); } else if (view === null || view === 'main') { if (!document.querySelector('dialog')) overview(s); }
+    } else if (!s.server || offered) { if (view !== 'connect' || offered) await connect(s); } else if (view === null || view === 'main') { if (!document.querySelector('dialog') && !(mild && (acting || pressing))) overview(s); }
   } catch (e) {
-    if (view === null || view === 'main') show(null, h('h1', 'Starting Trove…'), h('p.soft', e.message));
-  } finally { ticking = false; }
+    if (view !== null && view !== 'main') return;
+    if (++silent < 3) show(null, h('h1', 'Starting Trove…'));
+    else show(null, h('div.card.problem', h('div.row', sign('attention'), h('div.grow', h('b', 'Trove’s background program does not run'), h('p.soft', 'Nothing is synced until it does. Your files are safe.'), h('p.soft.small', e.message), button('Start it again', () => tick(), 'main')))));
+  } finally {
+    ticking = false;
+    if (once_more) { once_more = false; await tick(); }
+  }
 };
-setInterval(tick, 1000);
+setInterval(() => tick(true), 1000);
 tick();
 </script>
 </html>
