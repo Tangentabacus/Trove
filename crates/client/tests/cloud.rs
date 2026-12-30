@@ -286,7 +286,8 @@ fn probe() {
     let d = b"some text from the server".to_vec();
     let c = Content::of(&d);
     let (h, n) = (c.hash, d.len() as u64);
-    let shelf = Arc::new(Shelf { all: vec![(c, d.clone())], given: AtomicU64::new(0) });
+    let shelf =
+        Arc::new(Shelf { all: vec![(c, d.clone())], given: AtomicU64::new(0), most: AtomicU64::new(0) });
     for p in ["sub", "sub/deep", "other"] {
         fs::create_dir(at.dir.join(p)).unwrap();
     }
