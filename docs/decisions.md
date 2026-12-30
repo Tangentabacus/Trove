@@ -9,7 +9,7 @@ Each has a working default, already written into the spec. Silence means the def
 | # | Question | Default |
 |---|---|---|
 | Q1 | Should rolling a key also cut off its devices? See [D11](#d11-rolling-keeps-devices). | No, but one flag does it |
-| Q2 | How long are deleted files and old versions kept? | 30 days, less if space runs low |
+| Q2 | How long are deleted files and old versions kept? | 30 days, less if space runs low. Versions saved close together thin out earlier ([D36](#d36-versions-thin-out-with-age)) |
 | Q3 | Which licence should Trove have once it is public? See [D29](#d29-open-source-when-it-is-ready). | Apache 2.0 |
 | Q4 | When to buy an Apple Developer account and a Windows certificate? See [platforms.md §2](platforms.md#2-computers). | Apple: probably for Phase 3, which needs it for on-demand files. Windows: before anyone but the owner installs it |
 
@@ -194,6 +194,13 @@ From the owner, 2026-12-29: versions that differ a little must still work togeth
 **Not on computers yet.** Syncing a part of a folder needs a change feed that turns moves across its edge into creations and deletions. The IDs leave room for it.
 
 **People see each other's names.** To choose whom to share with, everybody with a key can list the names of the others. A server is for people who know each other. *Simple.*
+
+### D36. Versions thin out with age
+From the owner, 2026-12-30: see the versions of a file with date, time and number, restore any of them, and choose the frequency well.
+
+**Every save counts, and age decides what stays.** A version every so many minutes would miss the save that mattered. Keeping each one for 30 days costs a full copy per save (D1), which a large file that is saved often turns into a full disk. So everything stays for a day, when mistakes are usually noticed, and less and less after that ([storage.md §5](storage.md#5-old-versions-and-trash)).
+
+**No settings for it.** Only the number of days can be changed, as before. The cost: of several saves within an hour, only the last can be had after the first day. *Simple, durable.*
 
 ## What v1 does not sync
 

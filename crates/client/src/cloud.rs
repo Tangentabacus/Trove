@@ -254,6 +254,7 @@ mod windows_side {
     pub struct Root {
         key: cf::CF_CONNECTION_KEY,
         desk: &'static Desk,
+        _watch: crate::explorer::Watch,
     }
 
     impl Drop for Root {
@@ -297,11 +298,11 @@ mod windows_side {
         let flags = cf::CF_CONNECT_FLAG_BLOCK_SELF_IMPLICIT_HYDRATION;
         let ctx = std::ptr::from_ref(desk).cast();
         hr(unsafe { cf::CfConnectSyncRoot(p.as_ptr(), calls.as_ptr(), ctx, flags, &mut key) })?;
-        Ok(Root { key, desk })
+        Ok(Root { key, desk, _watch: crate::explorer::Watch::new(dir) })
     }
 
     /// Explorer remembers which folders have a Status column. Without this, a new one can lack
-    /// it until Explorer is started again. With it, only the very first view of the folder can lack it.
+    /// it until Explorer is started again. The rest is up to `explorer`.
     fn tell_explorer(dir: &Path) {
         let p = wide(dir);
         for what in [SHCNE_UPDATEDIR, SHCNE_UPDATEITEM] {
