@@ -20,6 +20,8 @@ const LARGE: u64 = 64 << 20;
 
 pub struct Disk {
     pub real: Arc<RealFs>,
+    /// Whether files may be freed that nobody asked to free.
+    frees: bool,
     known: Mutex<HashMap<String, (Stat, Content)>>,
     queue: Mutex<Queue>,
     news: Condvar,
@@ -37,9 +39,10 @@ struct Queue {
 }
 
 impl Disk {
-    pub fn new(real: Arc<RealFs>) -> Disk {
+    pub fn new(real: Arc<RealFs>, frees: bool) -> Disk {
         Disk {
             real,
+            frees,
             known: Mutex::default(),
             queue: Mutex::default(),
             news: Condvar::new(),
@@ -64,13 +67,17 @@ impl Disk {
     }
 
     /// Frees files that the server has, the ones that were not used for the longest time first, until this many
-    /// bytes are free. Does nothing in ordinary folders.
+    /// bytes are free. Does nothing in ordinary folders, or if the user does not want it.
     pub fn make_room(&self, want: u64) {
         /// Folders on one disk must not free space for the same reason twice.
         static ONE: Mutex<()> = Mutex::new(());
         let free = || self.real.free_bytes().map_or(u64::MAX, |f| f.0);
         let now = trove_core::time::now_ms();
-        if !self.real.on_demand() || free() >= want || now < self.full_until.load(Ordering::Relaxed) {
+        if !self.frees
+            || !self.real.on_demand()
+            || free() >= want
+            || now < self.full_until.load(Ordering::Relaxed)
+        {
             return;
         }
         let _one = lock(&ONE);

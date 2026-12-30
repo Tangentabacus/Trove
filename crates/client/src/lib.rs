@@ -9,6 +9,8 @@ pub mod control;
 pub mod demand;
 pub mod disk;
 pub mod engine;
+#[cfg(windows)]
+mod explorer;
 pub mod folder;
 pub mod health;
 pub mod net;

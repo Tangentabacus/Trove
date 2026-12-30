@@ -110,7 +110,7 @@ These cover directories too; `data.entry_type` says which. All carry `entry_type
 | `file.restored` | From trash, from an old version, or by a newer edit | `cause` (`request`, `version`, `edit`, `child`) |
 | `file.conflict` | Two contents competed. Written in addition to the events for the files themselves | `winner`, `loser` (each `key_id`, `device_id`, `mtime`, `content_hash`), `copy_id`, `copy_path` |
 | `file.downloaded` | Through `download_file` or `open_link`, not by sync | `version_id` |
-| `file.purged` | Content permanently removed | `cause` (`retention`, `request`, `space`), `versions`, `bytes` |
+| `file.purged` | Content permanently removed | `cause` (`retention`, `thinned`, `request`, `space`), `versions`, `bytes` |
 
 A `delete` or `move` that is superseded is logged under `file.deleted`, `file.moved` or `file.renamed` with result `superseded` and `data.reason`. A rejected operation is logged under the type it would have had, with result `failed`.
 
@@ -175,7 +175,7 @@ Results are newest first. `next_before` in the response is the value for the nex
 | `file.deleted` | Who and which device, and how long it can be restored. For "Server disk", check devices for a kept copy |
 | `file.moved` or `file.renamed` | Where it is now |
 | `file.conflict` | It exists as a conflict copy; see `copy_path` |
-| `file.purged` | It passed the retention period, or space ran out |
+| `file.purged` | With cause `thinned`, only versions in between are gone and the file is not affected. Otherwise it passed the retention period, or space ran out |
 | Nothing | It never reached the server. Check the device's issues with `list_devices` |
 
 ## 7. The client's own log

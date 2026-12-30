@@ -70,11 +70,25 @@ Contents are requested by hash. The server looks, within that folder, for a file
 
 ## 5. Old versions and trash
 
-When a device replaces or deletes a file, the server moves the old one into `versions/`. It stays for `retention_days` (default 30), and can be restored through the browser or the API.
+When a device replaces or deletes a file, the server moves the old one into `versions/`. It stays for `retention_days` (default 30), and can be restored through the browser or the API. Restoring makes a new version, so it can be undone the same way.
+
+**When versions are made.** Every time new content arrives from a device, the browser or the API. There is no schedule to miss: whatever was current is kept.
+
+**Thinning.** A file that is saved all day would fill the disk with full copies. Once an hour the server removes versions that have a newer one from the same period:
+
+| Replaced | Kept |
+|---|---|
+| Within the last day | Every version |
+| Within the last 7 days | The last of every hour |
+| Longer ago, up to `retention_days` | The last of every day (UTC) |
+
+Periods go by when a version was saved. The newest old version of a file always stays for the full `retention_days`, and with it the content of a deleted file. This logs `file.purged` with cause `thinned`.
+
+**Numbers.** Versions are numbered from 1 by counting the contents in the `change` table, so nothing is stored for it, and files that were there before have numbers too. Renaming, moving and deleting do not count. A number is missing if its version was thinned out, was replaced directly on the disk, or became a conflict copy.
 
 When something else on the server overwrites or deletes a file directly, the old content is gone from the server before Trove sees it. The index records the change as `lost_at`, and any device holding a copy from before it moves that copy to its own `.trove/kept/` for the same period, instead of discarding it ([protocol.md §7.4](protocol.md#74-apply)). A snapshot feature of the server's file system is the full answer for people who edit heavily there.
 
-**Space comes first.** If free space falls below `min_free_bytes` (default 10 GB, or 5% of a disk under 200 GB), the oldest versions are purged early, which logs `file.purged` with cause `space`. If that is not enough, the server logs `server.disk_low` and refuses new uploads to that disk with `disk_full`. Everything else keeps working.
+**Space comes first.** If free space falls below `min_free_bytes` (default 10 GB, or 5% of a disk under 200 GB), versions replaced more than an hour ago are first thinned to one an hour, so that one file that is saved often does not push out the old versions of all the others. Then the oldest are purged early, which logs `file.purged` with cause `space`. If that is not enough, the server logs `server.disk_low` and refuses new uploads to that disk with `disk_full`. Everything else keeps working.
 
 The `entry` row of a deleted file stays forever as a tombstone, so a device returning after a year deletes its copy instead of bringing the file back.
 
