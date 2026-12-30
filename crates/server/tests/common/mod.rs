@@ -58,6 +58,7 @@ pub fn settings(dir: &Path) -> Settings {
         listen: "127.0.0.1:0".parse().unwrap(),
         setup_code: Some("test-code".into()),
         plain_http: false,
+        backup: Some(dir.join("second")),
     }
 }
 

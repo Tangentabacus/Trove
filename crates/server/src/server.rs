@@ -28,6 +28,7 @@ pub struct Settings {
     pub listen: SocketAddr,
     pub setup_code: Option<String>,
     pub plain_http: bool,
+    pub backup: Option<PathBuf>,
 }
 
 impl Settings {
@@ -47,7 +48,13 @@ impl Settings {
             .map_err(|_| ApiError::invalid(format!("TROVE_LISTEN={listen} must look like 0.0.0.0:8443")))?;
         let plain_http = var("TROVE_PLAIN_HTTP")
             .is_some_and(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes"));
-        Ok(Settings { data, listen, setup_code: var("TROVE_SETUP_CODE"), plain_http })
+        Ok(Settings {
+            data,
+            listen,
+            setup_code: var("TROVE_SETUP_CODE"),
+            plain_http,
+            backup: var("TROVE_BACKUP").map(PathBuf::from),
+        })
     }
 }
 
@@ -93,6 +100,7 @@ pub fn start(s: &Settings, machine: Machine) -> Result<Server> {
         .map_err(|e| ApiError::invalid(format!("Cannot listen on {}: {e}", s.listen)))?;
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
+    crate::backup::restore::adopt(&data)?;
     let db = Db::open(&data.join("trove.db"), machine.db_readers())?;
     db.tune(machine.db_cache())?;
     let config = db.read(Config::load)?;
@@ -101,6 +109,7 @@ pub fn start(s: &Settings, machine: Machine) -> Result<Server> {
     let (tx, rx) = mpsc::channel();
     let code = s.setup_code.clone().unwrap_or_else(secret::short_code);
     let app = App::new(db, data.clone(), machine, tls, addr.port(), code, tx)?;
+    *lock(&app.backup.extra) = s.backup.as_ref().and_then(|b| fs::canonicalize(b).ok());
     if let Some(t) = &app.tls {
         t.renew(&app.db, &app.cert_names())?;
     }
@@ -121,7 +130,7 @@ pub fn start(s: &Settings, machine: Machine) -> Result<Server> {
         let app = app.clone();
         std::thread::spawn(move || logger::run(&app, &rx))
     };
-    for job in [library::verify as fn(&Arc<App>), library::maintain, crate::alerts::run] {
+    for job in [library::verify as fn(&Arc<App>), library::maintain, crate::alerts::run, crate::backup::run] {
         let app = app.clone();
         std::thread::spawn(move || job(&app));
     }
@@ -159,6 +168,12 @@ impl Server {
 /// The ordinary way to run: until the system says stop.
 pub fn run(s: &Settings) -> Result<()> {
     let machine = Machine::look();
+    while run_once(s, machine.clone())? {}
+    Ok(())
+}
+
+/// Runs until the end, or until the server has to start again, which is `true`.
+fn run_once(s: &Settings, machine: Machine) -> Result<bool> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(machine.cores.clamp(1, 32))
         .max_blocking_threads(machine.blocking_threads())
@@ -179,10 +194,14 @@ pub fn run(s: &Settings) -> Result<()> {
         } else {
             println!("Open {} in a browser.", app.origin());
         }
-        wait_for_signal().await;
-        println!("Stopping.");
+        let again = app.clone();
+        let again = tokio::select! {
+            () = wait_for_signal() => false,
+            () = again.restart.notified() => true,
+        };
+        println!("{}", if again { "Starting again with the database from the backup." } else { "Stopping." });
         server.stop().await;
-        Ok(())
+        Ok(again)
     })
 }
 
@@ -239,15 +258,7 @@ pub fn restore(s: &Settings, libraries: &[PathBuf]) -> Result<Vec<String>> {
         }
     }
     fs::File::open(&new)?.sync_all()?;
-    if to.exists() {
-        // Kept, in case this was a mistake.
-        let _ = fs::rename(&to, s.data.join("trove.db.before-restore"));
-    }
-    for tail in ["-wal", "-shm"] {
-        let _ = fs::remove_file(s.data.join(format!("trove.db{tail}")));
-        let _ = fs::remove_file(s.data.join(format!("trove.db.new{tail}")));
-    }
-    fs::rename(&new, &to)?;
+    crate::backup::restore::swap(&s.data, &new)?;
 
     let db = Db::open(&to, 1)?;
     // Folders are known by the ID in their .trove/root, wherever they are now.

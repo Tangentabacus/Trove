@@ -2,6 +2,7 @@
 import { api, h, icon, sign, button, session, onSignedOut, toast, words, all } from '/lib.js';
 import { filesView, addFolder } from '/files.js';
 import { health, overview, connect, people, activity, settings } from '/admin.js';
+import { backup } from '/backup.js';
 import { sharedView } from '/share.js';
 import { uploading } from '/upload.js';
 import { setup, signIn } from '/setup.js';
@@ -74,7 +75,7 @@ function frame() {
     others.length > 0 && h('h3', 'Other people’s folders'), ...list(others),
     shares.length > 0 && to('#/shared', 'people', 'Shared with me'),
     binned().length > 0 && to('#/trash', 'trash', 'Deleted files'),
-    h('h3', 'Trove'), sees('audit.read') && to('#/server', 'heart', 'Overview'), to('#/keys', 'laptop', 'Keys and computers', requests),
+    h('h3', 'Trove'), sees('audit.read') && to('#/server', 'heart', 'Overview'), sees('audit.read') && to('#/backup', 'copies', 'Backup'), to('#/keys', 'laptop', 'Keys and computers', requests),
     to('#/activity', 'list', 'Activity'), to('#/settings', 'gear', 'Settings'),
   ].filter(Boolean));
   const foot = h('div.health', { role: 'status' }), small = h('span.health');
@@ -144,6 +145,7 @@ async function show() {
       else await filesView(main, open.find(f => f.folder_id === folder), undefined, { trash: true, live });
     } else if (view === 'shared') { sharedView(main, shares);
     } else if (view === 'server') await overview(main, me);
+    else if (view === 'backup') await backup(main, me);
     else if (view === 'connect') await connect(main, me, folder && decodeURIComponent(folder).slice(0, 60));
     else if (view === 'keys' || view === 'computers') await people(main, me, folders);
     else if (view === 'activity') await activity(main, me, folders, params);

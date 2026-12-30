@@ -69,6 +69,13 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `get_alerts` | `GET /api/v1/alerts` | admin | read | yes | `api.called` |
 | `update_alerts` | `PATCH /api/v1/alerts` | admin | high | no | `config.updated` |
 | `test_alerts` | `POST /api/v1/alerts/test` | admin | low | yes | `server.alert` |
+| `get_backup` | `GET /api/v1/backup` | audit.read | read | yes | `api.called` |
+| `set_backup` | `PUT /api/v1/backup` | admin | high | no | `config.updated` |
+| `remove_backup` | `DELETE /api/v1/backup` | admin | high | yes | `config.updated` |
+| `run_backup` | `POST /api/v1/backup/run` | admin | low | yes | `server.backup` |
+| `restore_backup` | `POST /api/v1/backup/restore` | admin | high | no | `server.restored` |
+| `check_restore` | `POST /api/v1/setup/backup` | public, with setup code | read | no | none |
+| `run_restore` | `POST /api/v1/setup/restore` | public, with setup code | high | no | `server.restored` |
 
 - `get_health` returns `{"status": "ok" | "setup_required", "version", "api": ["v1"]}`.
 - `check_setup` takes `code`. It returns the checks with their results, the places files could live with their free space, and a suggested value for every answer `run_setup` takes.
@@ -78,6 +85,9 @@ The dashboard, the client and official tools must always send it. Scripts may le
 - `update_away` takes `on`, and `sign_in` to ask for a new `sign_in_url`. It returns the same as `get_away`. Neither is offered to agents, because whoever opens the sign-in link takes the server into their own network.
 - `update_config` is `high` because shortening a retention period destroys data.
 - `get_alerts`, `update_alerts` and `test_alerts` are described in [alerts.md](alerts.md).
+- `get_backup` returns `target` and `where` it is in words, `keep_days`, when the last backup was tried and finished, its `error`, how many files it holds, the last `check`, the `progress` of what is running, and `choices`: the disks and shares that could be used. It never returns the secret key. `get_status` has the same under `backup`, without the choices.
+- `set_backup` takes `kind`. With `directory` it needs `path`, one of the choices. With `s3` it needs `endpoint`, `bucket`, `access_key` and `secret_key`, and may take `region` and `prefix`. It writes and reads a test file there before it changes anything, and then starts a backup.
+- `restore_backup`, `check_restore` and `run_restore` are described in [storage.md §8](storage.md#8-backup-and-restore). `check_restore` with only `code` lists the backups found on the server's disks. With a place as in `set_backup`, it says what is in that backup.
 
 ## 4. Self, keys and devices
 
@@ -219,7 +229,7 @@ Filters, paging and visibility are in [events.md](events.md#4-who-sees-what).
 | `trusted_proxies` | `[]` | Addresses whose forwarded headers are believed |
 | `mdns` | true | Announce the server on the local network |
 
-Changes apply at once. A few things are needed before the API is up, so they are environment variables: `TROVE_DATA` (`/data`), `TROVE_LISTEN` (`0.0.0.0:8443`), `TROVE_SETUP_CODE`, `TROVE_PLAIN_HTTP` ([keys.md §7](keys.md#7-tls-and-trust)) and those in [away.md §6](away.md#6-settings-and-limits).
+Changes apply at once. A few things are needed before the API is up, so they are environment variables: `TROVE_DATA` (`/data`), `TROVE_LISTEN` (`0.0.0.0:8443`), `TROVE_SETUP_CODE`, `TROVE_PLAIN_HTTP` ([keys.md §7](keys.md#7-tls-and-trust)), `TROVE_BACKUP`, a directory to offer for backups that is not a disk of its own ([storage.md §8](storage.md#8-backup-and-restore)), and those in [away.md §6](away.md#6-settings-and-limits).
 
 ## 8. Error codes
 

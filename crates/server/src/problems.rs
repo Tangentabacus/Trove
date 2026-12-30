@@ -49,6 +49,7 @@ pub const SOURCES: &[Source] = &[
     stopped_folders,
     silent_computers,
     old_snapshot,
+    crate::backup::problems,
     lost_alerts,
     away,
 ];

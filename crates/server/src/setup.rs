@@ -117,16 +117,9 @@ fn writable(dir: &Path) -> std::io::Result<()> {
 fn places(app: &App) -> Vec<Value> {
     let own = app.data.join("files");
     let mut dirs: Vec<PathBuf> = vec![own.clone()];
-    dirs.extend(mounts().into_iter().filter(|m| {
-        let system = [
-            "/", "/boot", "/etc", "/proc", "/sys", "/dev", "/run", "/tmp", "/var/lib", "/usr", "/snap",
-            "/nix",
-        ];
-        // In a container, files such as /etc/hosts are mounted too. Below /data only files/ can hold folders.
-        m.is_dir()
-            && !system.iter().any(|s| m == Path::new(s) || (*s != "/" && m.starts_with(s)))
-            && !m.starts_with(&app.data)
-            && !app.data.starts_with(m)
+    dirs.extend(mounts_for_files().into_iter().filter(|m| {
+        // Below /data only files/ can hold folders. The disk for the backup is no place for the files.
+        !m.starts_with(&app.data) && !app.data.starts_with(m) && m != Path::new("/backup")
     }));
     let mut out: Vec<(bool, u64, Value)> = Vec::new();
     for d in dirs {
@@ -154,6 +147,18 @@ fn places(app: &App) -> Vec<Value> {
         }
     }
     seen
+}
+
+/// Disks and shares that were mounted for keeping files.
+pub fn mounts_for_files() -> Vec<PathBuf> {
+    let system =
+        ["/", "/boot", "/etc", "/proc", "/sys", "/dev", "/run", "/tmp", "/var/lib", "/usr", "/snap", "/nix"];
+    // In a container, files such as /etc/hosts are mounted too. Systems mount what is plugged in below /run/media.
+    let fits = |m: &Path| {
+        m.starts_with("/run/media")
+            || !system.iter().any(|s| m == Path::new(s) || (*s != "/" && m.starts_with(s)))
+    };
+    mounts().into_iter().filter(|m| m.is_dir() && fits(m)).collect()
 }
 
 fn mounts() -> Vec<PathBuf> {
@@ -213,15 +218,15 @@ fn suggested(app: &App, places: &[Value]) -> Value {
     })
 }
 
-fn open(call: &Call) -> Result<()> {
-    if !call.app.open_setup() {
+pub fn open(app: &App, code: &str) -> Result<()> {
+    if !app.open_setup() {
         return Err(ApiError::of(Code::SetupDone));
     }
-    call.app.check_code(call.need("code"))
+    app.check_code(code)
 }
 
 pub fn check_setup(call: &Call, c: &Connection) -> Result<Value> {
-    open(call)?;
+    open(&call.app, call.need("code"))?;
     let app = &call.app;
     let places = places(app);
     let suggested = suggested(app, &places);
@@ -235,7 +240,7 @@ pub fn check_setup(call: &Call, c: &Connection) -> Result<Value> {
 }
 
 pub fn run_setup(call: &Call, tx: &mut Tx) -> Result<Value> {
-    open(call)?;
+    open(&call.app, call.need("code"))?;
     let app = &call.app;
     if checks(app).iter().any(|c| c["result"] == "problem") {
         return Err(ApiError::invalid("A check found a problem that would lose data. See check_setup."));

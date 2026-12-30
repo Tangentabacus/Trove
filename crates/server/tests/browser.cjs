@@ -15,12 +15,13 @@ let failed = 0;
   fs.mkdirSync(D + '/files/Existing/Sub', { recursive: true });
   fs.writeFileSync(D + '/files/Existing/a.txt', 'hello');
   fs.writeFileSync(D + '/files/Existing/Sub/b.md', '# b');
+  fs.mkdirSync(W + '/second');
   const srv = spawn(process.argv[2] ?? 'target/debug/trove-server', [], {
-    env: { ...process.env, TROVE_DATA: D, TROVE_LISTEN: '127.0.0.1:8499', TROVE_SETUP_CODE: 'test-code-1234', TROVE_AWAY_CONTROL: TAILSCALE },
+    env: { ...process.env, TROVE_DATA: D, TROVE_LISTEN: '127.0.0.1:8499', TROVE_SETUP_CODE: 'test-code-1234', TROVE_AWAY_CONTROL: TAILSCALE, TROVE_BACKUP: W + '/second' },
     stdio: ['ignore', fs.openSync(`${W}/log`, 'w'), fs.openSync(`${W}/log2`, 'w')],
   });
   const testnet = process.env.TROVE_AWAY_TESTNET && spawn(process.env.TROVE_AWAY_TESTNET, ['127.0.0.1:8498'], { stdio: 'ignore' });
-  let b;
+  let b, next2;
   try {
     await new Promise(r => setTimeout(r, 2500));
     b = await chromium.launch({ args: ['--no-proxy-server'] });
@@ -719,6 +720,38 @@ let failed = 0;
       }
       ntfy.close();
     });
+    await step('backup', async () => {
+      await p.click('.side a:has(span:text-is("Overview"))');
+      await p.click('main a:has-text("Set up a backup")');
+      await p.click('main button:has-text("Use a disk or share")');
+      await p.check(`dialog input[value="${W}/second"]`);
+      await p.waitForSelector('dialog :text("This is the disk that your files are on")');
+      await shot(p, 'backup-disk');
+      await p.click('dialog button[type=submit]');
+      await p.waitForSelector('h2:text-is("Backed up")', { timeout: 40000 });
+      await p.waitForSelector('td:has-text("read back unchanged")', { timeout: 20000 });
+      if (/null|undefined/.test(await p.locator('main').innerText())) throw Error('something is missing');
+      await p.screenshot({ path: `${W}/backup.png`, fullPage: true });
+      if (fs.readFileSync(W + '/second/trove-backup/Files/Existing/a.txt', 'utf8') !== fs.readFileSync(D + '/files/Existing/a.txt', 'utf8')) throw Error('not the same');
+      await p.click('main button:text-is("Change")');
+      await p.fill('dialog [name=keep_days]', '30');
+      await p.click('dialog button[type=submit]');
+      await p.waitForSelector('td:text-is("30 days")');
+      await p.waitForFunction(() => !document.querySelector('main progress') && !document.querySelector('main button.main').disabled, null, { timeout: 40000 });
+    });
+    await step('backup to the cloud', async () => {
+      await p.click('main button:text-is("Turn off")');
+      await p.click('dialog button:text-is("Turn off")');
+      await p.click('main button:has-text("Use cloud storage")');
+      await p.fill('dialog [name=endpoint]', 'http://127.0.0.1:9');
+      await p.fill('dialog [name=bucket]', 'files');
+      await p.fill('dialog [name=access_key]', 'key');
+      await p.fill('dialog [name=secret_key]', 'secret');
+      await shot(p, 'backup-cloud');
+      await p.click('dialog button[type=submit]');
+      await p.waitForSelector('dialog .bad:has-text("cannot be reached")', { timeout: 30000 });
+      await p.keyboard.press('Escape');
+    });
     await step('away from home', async () => {
       if (!testnet) return console.log('   left out: TROVE_AWAY_TESTNET is not set');
       await p.click('.side a:has(span:text-is("Settings"))');
@@ -742,12 +775,51 @@ let failed = 0;
       const r = await call(laptop.token, 'GET', 'self');
       if (r.status !== 200) throw Error('signing out cut off a computer');
     });
+    await step('bring a server back', async () => {
+      // The old server is gone, with its disk.
+      srv.kill('SIGTERM');
+      await new Promise(r => srv.on('exit', r));
+      fs.renameSync(D, W + '/gone');
+      const D2 = W + '/data2', c6 = await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1000, height: 800 } });
+      fs.mkdirSync(D2);
+      next2 = spawn(process.argv[2] ?? 'target/debug/trove-server', [], {
+        env: { ...process.env, TROVE_DATA: D2, TROVE_LISTEN: '127.0.0.1:8497', TROVE_SETUP_CODE: 'test-code-1234', TROVE_BACKUP: W + '/second' }, stdio: ['ignore', fs.openSync(`${W}/log3`, 'w'), fs.openSync(`${W}/log4`, 'w')],
+      });
+      await new Promise(r => setTimeout(r, 2500));
+      const q = await c6.newPage();
+      q.setDefaultTimeout(8000);
+      q.on('pageerror', e => console.log('BACK', e.message));
+      await q.goto('https://localhost:8497/');
+      await shot(q, 'back-first');
+      await q.fill('[name=code]', 'nope');
+      await q.click('button:has-text("Bring a server back")');
+      await q.waitForSelector('.bad:not([hidden])');
+      await q.fill('[name=code]', 'test-code-1234');
+      await q.click('button:has-text("Bring a server back")');
+      await q.waitForSelector('h1:text-is("Where is the backup?")');
+      await shot(q, 'back-where');
+      await q.click('button[type=submit]');
+      await q.waitForSelector('h1:has-text("Bring back")');
+      await q.waitForSelector('td:text-is("Family")');
+      await shot(q, 'back-what');
+      await q.click('button[type=submit]');
+      await q.waitForSelector('[name=key]', { timeout: 30000 });
+      await q.fill('[name=key]', secret);
+      await q.click('button[type=submit]');
+      await q.waitForSelector('h2:text-is("Backed up")', { timeout: 40000 });
+      await shot(q, 'back-done');
+      await q.click('.side a:has(span:text-is("Existing"))');
+      await q.waitForSelector('.item:has-text("a.txt")');
+      if (fs.readFileSync(D2 + '/files/Existing/a.txt', 'utf8') !== fs.readFileSync(W + '/gone/files/Existing/a.txt', 'utf8')) throw Error('not the same');
+      await c6.close();
+    });
   } catch (e) {
     failed++;
     console.log('STOP', e.message);
   } finally {
     await b?.close();
     srv.kill('SIGTERM');
+    next2?.kill('SIGTERM');
     testnet?.kill?.();
     process.exitCode = failed ? 1 : 0;
   }

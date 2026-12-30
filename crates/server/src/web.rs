@@ -39,6 +39,11 @@ const FILES: &[File] = &[
         data: include_bytes!("../web/admin.js"),
     },
     File {
+        path: "/backup.js",
+        kind: "text/javascript; charset=utf-8",
+        data: include_bytes!("../web/backup.js"),
+    },
+    File {
         path: "/setup.js",
         kind: "text/javascript; charset=utf-8",
         data: include_bytes!("../web/setup.js"),

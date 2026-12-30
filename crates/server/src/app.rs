@@ -105,6 +105,9 @@ pub struct App {
     /// Settings changed, so names may have to be announced or certificates renewed.
     pub reconfigured: tokio::sync::Notify,
     pub stopping: AtomicBool,
+    pub backup: crate::backup::Desk,
+    /// The server has to start again, with the database that a restore has fetched.
+    pub restart: tokio::sync::Notify,
     pub away: Away,
 }
 
@@ -163,6 +166,8 @@ impl App {
             alerts,
             reconfigured: tokio::sync::Notify::new(),
             stopping: AtomicBool::new(false),
+            backup: Default::default(),
+            restart: tokio::sync::Notify::new(),
             away: Away::default(),
         }))
     }
