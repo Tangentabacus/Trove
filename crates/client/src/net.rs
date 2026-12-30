@@ -154,6 +154,10 @@ impl Net {
         all.extend(s.away.iter().filter(|a| !s.addresses.contains(a)).cloned());
         Net::new(rt, Judge::new(s.trust.clone()), all, &s.token, tunnel)
     }
+    /// Asks at this address and no other. The server's name stays the one that its certificate is for.
+    pub fn only(self, address: String) -> Net {
+        Net { addresses: Mutex::new(vec![address]), ..self }
+    }
     pub fn runtime(&self) -> &Arc<tokio::runtime::Runtime> {
         &self.rt
     }

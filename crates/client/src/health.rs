@@ -56,6 +56,8 @@ pub struct Away {
     pub sign_in: bool,
     /// When that will be so, in ms since 1970, or 0.
     pub expires: i64,
+    /// The server is being reached that way right now.
+    pub used: bool,
 }
 pub struct Folder<'a> {
     pub id: &'a str,
@@ -157,7 +159,8 @@ fn time_left(bytes: u64, speed: u64) -> Option<String> {
 }
 
 pub fn look(f: &Facts, since: &mut Since) -> Value {
-    let v = work_out(f, since);
+    let mut v = work_out(f, since);
+    v["away"] = f.away.used.into();
     since.sweep();
     v
 }
@@ -178,14 +181,26 @@ pub fn combine(mine: Value, theirs: &Value) -> Value {
     if mine["state"] == "paused" || rank(theirs) == 0 {
         return mine;
     }
+    // The service for everyone has no way through Tailscale, so for it the server is gone when away from home.
+    let left = mine["away"] == true && list(theirs).iter().any(|p| p["id"] == "offline");
     let mut problems = list(&mine);
     let known: Vec<Value> = problems.iter().map(|p| p["id"].clone()).collect();
     // A server that is gone is gone for both.
-    problems.extend(list(theirs).into_iter().filter(|p| !known.contains(&p["id"])).map(for_everyone));
+    problems.extend(
+        list(theirs)
+            .into_iter()
+            .filter(|p| !known.contains(&p["id"]))
+            .map(|p| if left && p["id"] == "offline" { at_home_only(p) } else { for_everyone(p) }),
+    );
     let more = [&mine, theirs].iter().filter_map(|v| v["more"].as_u64()).sum::<u64>() as usize;
     let ignored = [&mine, theirs].iter().filter_map(|v| v["ignored"].as_u64()).sum::<u64>();
     let mut v = if rank(theirs) > rank(&mine) { theirs.clone() } else { mine.clone() };
     v["notify"] = mine["notify"].clone();
+    v["away"] = mine["away"].clone();
+    if left && rank(theirs) > rank(&mine) {
+        v["line"] = AT_HOME_ONLY.into();
+        v["detail"] = "Your own folders go on syncing.".into();
+    }
     let n = problems.len() + more;
     if n > 1 {
         v["title"] = format!("{} need your attention", count(n, "thing")).into();
@@ -196,6 +211,15 @@ pub fn combine(mine: Value, theirs: &Value) -> Value {
     v["ignored"] = json!(ignored);
     v["problems"] = problems.into();
     v
+}
+
+const AT_HOME_ONLY: &str = "Folders for everyone wait until you are home";
+
+fn at_home_only(mut p: Value) -> Value {
+    p["title"] = AT_HOME_ONLY.into();
+    p["text"] = "The folders for everyone on this computer sync only on the server's own network. You can go on working in them, but files that are online only cannot be opened until then. Syncing goes on by itself once this computer is back.".into();
+    p["actions"] = json!([]);
+    p
 }
 
 fn for_everyone(mut p: Value) -> Value {
@@ -786,6 +810,12 @@ mod tests {
         assert!(both["problems"][0]["actions"][0]["ask"]["everyone"].is_null());
         let lost = combine(state("ok", none()), &state("attention", json!([p("unauthorized")])));
         assert_eq!(lost["problems"][0]["actions"][0]["ask"], json!({"do": "pair", "everyone": true}));
+        // Away from home, only the user's own folders reach the server.
+        let mut mine = state("ok", none());
+        mine["away"] = true.into();
+        let v = combine(mine, &state("attention", json!([p("offline")])));
+        assert_eq!((&v["line"], &v["problems"][0]["title"]), (&json!(AT_HOME_ONLY), &json!(AT_HOME_ONLY)));
+        assert_eq!((&v["problems"][0]["actions"], &v["notify"]), (&none(), &json!(false)));
     }
 
     #[test]
@@ -797,7 +827,7 @@ mod tests {
             h["problems"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap().into()).collect()
         };
         // Somebody who has just turned it on gets time to sign in.
-        let new = Away { there: true, on: true, sign_in: true, expires: 0 };
+        let new = Away { there: true, on: true, sign_in: true, expires: 0, used: false };
         assert!(ids(&look(&at(0, new), &mut since)).is_empty());
         assert_eq!(ids(&look(&at(IN_USE, new), &mut since)), ["away"]);
         let soon = |days: i64| Away { sign_in: false, expires: IN_USE + days * 24 * 60 * MINUTE, ..new };

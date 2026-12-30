@@ -61,6 +61,8 @@ Another disk can be chosen, which suits large media libraries. A place that belo
 
 **Attribution.** The log shows the shared computer and its key, not which person changed a file, because the service cannot reliably tell. The service gets the same access as the key of whoever sets it up. To limit it to the team's folders, connect with a key that has only those, such as one labelled with the computer's name. Naming the person needs profiles (v2).
 
+**On the server's network only.** The service has no way through Tailscale ([away.md](away.md)). Away from home, the folders for everyone wait while the user's own go on. The window says so, and syncing goes on by itself once the computer is back.
+
 **Several people editing at once.** Different files never interfere. If two people change the same file before syncing, both versions are kept. Trove does not lock files.
 
 ### The service

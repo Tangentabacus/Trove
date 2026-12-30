@@ -10,6 +10,7 @@ use std::{
 };
 use trove_core::hash::Content;
 use trove_engine::{
+    access::Access,
     fs::{FileKind, Fs},
     realfs::RealFs,
 };
@@ -165,30 +166,8 @@ fn names_that_windows_cannot_use_are_refused() {
     d.remove(&format!("{path}/a")).unwrap();
 }
 
-/// Programs of an administrator may come with the privilege to read every file switched on, as on GitHub's
-/// machines. The service does not have it, so what is closed has to be closed here too.
-fn without_privileges() {
-    use std::ptr::null_mut;
-    use windows_sys::Win32::{
-        Foundation::CloseHandle,
-        Security::{AdjustTokenPrivileges, TOKEN_ADJUST_PRIVILEGES, TOKEN_QUERY},
-        System::Threading::{GetCurrentProcess, OpenProcessToken},
-    };
-    unsafe {
-        let mut token = null_mut();
-        assert_ne!(
-            OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token),
-            0
-        );
-        assert_ne!(AdjustTokenPrivileges(token, 1, null_mut(), 0, null_mut(), null_mut()), 0);
-        CloseHandle(token);
-    }
-}
-
 #[test]
 fn a_folder_for_everybody() {
-    let privileges = Command::new("whoami").arg("/priv").output().unwrap();
-    without_privileges();
     let (t, out) = (Temp::new("everybody"), Temp::new("private"));
     let icacls = |args: &[&str], p: &std::path::Path| {
         let o = Command::new("icacls").arg(p).args(args).output().unwrap();
@@ -197,7 +176,10 @@ fn a_folder_for_everybody() {
     };
     // What nobody may open, not even whoever runs this.
     let close = |p: &std::path::Path| {
-        icacls(&["/inheritance:r"], p);
+        let (write_dac, directories_too) = (0x4_0000, 0x200_0000);
+        let mut o = fs::OpenOptions::new();
+        let f = o.access_mode(write_dac).custom_flags(directories_too).open(p).unwrap();
+        Access::parse("D:P(A;;FA;;;SY)").unwrap().put(&f, true).unwrap();
     };
     let mut d = RealFs::open(&t.0).unwrap();
     d.share(true).unwrap();
@@ -208,8 +190,7 @@ fn a_folder_for_everybody() {
     fs::rename(out.0.join("mine"), t.0.join("mine")).unwrap();
     let (dir, file) =
         (fs::read_dir(t.0.join("mine")).is_err(), fs::read(t.0.join("mine/letter.txt")).is_err());
-    let privileges = String::from_utf8_lossy(&privileges.stdout);
-    assert!(dir && file, "closed: {dir} {file}\n{}\n{privileges}", icacls(&[], &t.0.join("mine")));
+    assert!(dir && file, "closed: {dir} {file}\n{}", icacls(&[], &t.0.join("mine")));
     // Trove meets it as it does in a comparison: first the directory, then the file.
     assert_eq!(d.list("mine").unwrap().len(), 1);
     assert_eq!(d.read("mine/letter.txt").unwrap(), Content::of(b"a letter"));
