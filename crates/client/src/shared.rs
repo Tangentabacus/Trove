@@ -432,7 +432,8 @@ mod windows_side {
             s => s?,
         };
         unsafe {
-            let mut about = wide("Keeps the folders that everyone on this computer uses in sync with your Trove server.");
+            let mut about =
+                wide("Keeps the folders that everyone on this computer uses in sync with your Trove server.");
             let d = sv::SERVICE_DESCRIPTIONW { lpDescription: about.as_mut_ptr() };
             ok(sv::ChangeServiceConfig2W(s.0, sv::SERVICE_CONFIG_DESCRIPTION, (&raw const d).cast()))?;
             let again = |ms| sv::SC_ACTION { Type: sv::SC_ACTION_RESTART, Delay: ms };
@@ -502,7 +503,9 @@ mod windows_side {
         if lower(&me).starts_with(lower(&dir)) {
             let aside = std::env::temp_dir().join(format!("trove-{}.old", std::process::id()));
             if fs::rename(&me, &aside).is_ok() {
-                unsafe { win::MoveFileExW(wide_path(&aside).as_ptr(), null(), win::MOVEFILE_DELAY_UNTIL_REBOOT) };
+                unsafe {
+                    win::MoveFileExW(wide_path(&aside).as_ptr(), null(), win::MOVEFILE_DELAY_UNTIL_REBOOT)
+                };
             }
         }
         // Windows takes a moment to let go of a program that has just ended.
@@ -586,7 +589,11 @@ mod windows_side {
         let real = PathBuf::from(OsString::from_wide(&buf[..n as usize]));
         let asked = PathBuf::from(format!(r"\\?\{}", path.display()));
         if lower(&real).components().ne(lower(&asked).components()) {
-            return Err(format!("{} leads somewhere else. Choose the folder that it leads to", path.display()).into());
+            return Err(format!(
+                "{} leads somewhere else. Choose the folder that it leads to",
+                path.display()
+            )
+            .into());
         }
         // Left from an earlier time, or put there by somebody.
         for own in [".trove", ".trove\\staging"].map(|d| path.join(d)) {

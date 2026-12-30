@@ -562,3 +562,86 @@ async fn settings_stay() {
     c.ask(json!({"do": "disconnect"})).await;
     assert_eq!(c.status()["settings"], all(false, false, true));
 }
+
+/// The engine that works for everybody on a computer (docs/client.md §3), apart from what only Windows does.
+#[tokio::test(flavor = "multi_thread")]
+async fn for_everybody() {
+    use trove_client::{control::Remote, engine::Engine as E};
+    use trove_engine::realfs::identity;
+    let w = World::new().await;
+    fs::write(w.files().join("a.txt"), "there").unwrap();
+    let key = w.key("Reception", "editor").await;
+    let dir = Arc::new(Dir::new());
+    let (home, public) = (dir.0.join("home"), dir.0.join("public"));
+    fs::create_dir(&public).unwrap();
+    let start = || Some(E::start_for_everyone(&home, &public).unwrap().unwrap());
+    let mut c = Computer { engine: start(), dir: dir.clone(), folder: w.folder.clone() };
+    let v = w.admin.with(&key.token).post("/api/v1/handoff", json!({"kind": "sync"})).await;
+    let link = v["link"].as_str().unwrap();
+    let link = link.replace("nas.test", "127.0.0.1").replace(":9443", &format!(":{}", w.addr.port()));
+    c.ask(json!({"do": "pair", "link": link, "name": "Reception"})).await;
+
+    // Only the very directory that an administrator has prepared will do.
+    fs::create_dir(c.at("")).unwrap();
+    let add =
+        |place: Value| json!({"do": "add_folder", "folder_id": w.folder, "path": c.at(""), "place": place});
+    for place in [Value::Null, json!([1, 2])] {
+        assert_eq!(c.try_ask(add(place)).await.unwrap_err().0, "place");
+    }
+    c.ask(add(json!(identity(&c.at("")).unwrap()))).await;
+    c.has("a.txt", b"there").await;
+    fs::write(c.at("b.txt"), "here").unwrap();
+    has(&w.files().join("b.txt"), b"here", || c.status()).await;
+    let devices = w.admin.get("/api/v1/devices").await;
+    let all = devices["items"].as_array().unwrap();
+    assert!(all.iter().any(|d| d["name"] == "Reception" && d["shared"] == true), "{devices:#}");
+
+    // Everybody may look and settle problems with files, and nothing else.
+    let ask = |v: Value| {
+        let p = public.clone();
+        tokio::task::spawn_blocking(move || Remote::open(&p).unwrap().ask(&v).unwrap())
+    };
+    let s = ask(json!({"do": "status"})).await.unwrap();
+    assert_eq!(
+        (&s["ok"]["folders"][0]["name"], &s["ok"]["server"]["label"]),
+        (&c.status()["folders"][0]["name"], &Value::Null)
+    );
+    assert!(ask(json!({"do": "sync"})).await.unwrap()["ok"].is_object());
+    for what in
+        ["invite", "pause", "remove_folder", "disconnect", "quit", "add_folder", "places", "pair", "locate"]
+    {
+        let a = ask(json!({"do": what, "folder_id": w.folder})).await.unwrap();
+        assert_eq!(a["error"]["code"], "forbidden", "{what}: {a}");
+    }
+
+    // Another directory in its place is not used, even if it looks the same.
+    c.settled().await;
+    c.stop().await;
+    let away = dir.0.join("away");
+    fs::rename(c.at(""), &away).unwrap();
+    fs::create_dir_all(c.at(".trove/staging")).unwrap();
+    fs::copy(away.join(".trove/root"), c.at(".trove/root")).unwrap();
+    c.engine = start();
+    until("the trap is noticed", || c.status()["folders"][0]["cause"] == "missing").await;
+    assert!(!c.at("a.txt").exists());
+    assert_eq!(fs::read(w.files().join("a.txt")).unwrap(), b"there");
+    fs::remove_dir_all(c.at("")).unwrap();
+    fs::rename(&away, c.at("")).unwrap();
+    c.ask(json!({"do": "sync"})).await;
+    c.settled().await;
+
+    // Whoever may only look cannot settle anything either.
+    let me = key.get("/api/v1/self").await;
+    let at = format!("/api/v1/folders/{}/access/{}", w.folder, me["key_id"].as_str().unwrap());
+    w.admin.put(&at, json!({"role": "viewer"})).await;
+    let rename = json!({"do": "rename", "folder_id": w.folder, "path": "a.txt", "name": "c.txt"});
+    for n in 0.. {
+        if ask(rename.clone()).await.unwrap()["error"]["code"] == "forbidden" {
+            break;
+        }
+        assert!(n < 100, "the new role does not arrive");
+        // It was renamed before the role arrived.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    c.stop().await;
+}

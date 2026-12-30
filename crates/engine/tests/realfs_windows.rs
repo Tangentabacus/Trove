@@ -164,3 +164,55 @@ fn names_that_windows_cannot_use_are_refused() {
     assert_eq!(d.names(&path).unwrap(), ["a"]);
     d.remove(&format!("{path}/a")).unwrap();
 }
+
+#[test]
+fn a_folder_for_everybody() {
+    let (t, out) = (Temp::new("everybody"), Temp::new("private"));
+    let icacls = |args: &[&str], p: &std::path::Path| {
+        let o = Command::new("icacls").arg(p).args(args).output().unwrap();
+        assert!(o.status.success(), "{o:?}");
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    // What nobody may open, not even whoever runs this.
+    let close = |p: &std::path::Path| {
+        icacls(&["/inheritance:r"], p);
+    };
+    let mut d = RealFs::open(&t.0).unwrap();
+    d.share(true).unwrap();
+    fs::create_dir(out.0.join("mine")).unwrap();
+    fs::write(out.0.join("mine/letter.txt"), "a letter").unwrap();
+    close(&out.0.join("mine/letter.txt"));
+    close(&out.0.join("mine"));
+    fs::rename(out.0.join("mine"), t.0.join("mine")).unwrap();
+    assert!(fs::read_dir(t.0.join("mine")).is_err() && fs::read(t.0.join("mine/letter.txt")).is_err());
+    // Trove meets it as it does in a comparison: first the directory, then the file.
+    assert_eq!(d.list("mine").unwrap().len(), 1);
+    assert_eq!(d.read("mine/letter.txt").unwrap(), Content::of(b"a letter"));
+    for p in ["mine", "mine/letter.txt"] {
+        let list = icacls(&[], &t.0.join(p));
+        assert!(list.contains("BUILTIN\\Users:") && list.contains("(M)"), "{list}");
+    }
+    let before = d.stat("mine/letter.txt").unwrap().unwrap().stat;
+    d.read("mine/letter.txt").unwrap();
+    assert_eq!(d.stat("mine/letter.txt").unwrap().unwrap().stat, before, "it was changed again");
+
+    // A file that is known under another name too may be anybody's, so its permissions stay.
+    fs::write(out.0.join("system.dll"), "x").unwrap();
+    fs::hard_link(out.0.join("system.dll"), t.0.join("planted.dll")).unwrap();
+    close(&out.0.join("system.dll"));
+    assert_eq!(d.read("planted.dll").unwrap_err().kind(), ErrorKind::PermissionDenied);
+    assert!(!icacls(&[], &out.0.join("system.dll")).contains("Users"));
+
+    // Files that come from the server can be used by everybody, and Trove's own directory by nobody.
+    d.open_write(".trove/staging/new").unwrap();
+    d.rename(".trove/staging/new", "new.txt").unwrap();
+    assert!(icacls(&[], &t.0.join("new.txt")).contains("BUILTIN\\Users:"));
+    assert!(!icacls(&[], &t.0.join(".trove")).contains("Users"));
+    // Later, people here may only look.
+    d.share(false).unwrap();
+    d.open_up_all(&false.into()).unwrap();
+    for p in ["mine", "mine/letter.txt", "new.txt"] {
+        let list = icacls(&[], &t.0.join(p));
+        assert!(list.contains("(RX)") && !list.contains("(M)"), "{list}");
+    }
+}

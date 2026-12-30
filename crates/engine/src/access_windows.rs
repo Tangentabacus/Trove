@@ -21,14 +21,14 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{CloseHandle, ERROR_NOT_ALL_ASSIGNED, GetLastError, HANDLE, LUID, LocalFree},
     Security::{
-        ACE_HEADER, ACL,
+        ACE_HEADER, ACL, AdjustTokenPrivileges,
         Authorization::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
             SDDL_REVISION_1, SE_FILE_OBJECT,
         },
-        AdjustTokenPrivileges, DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorDacl,
-        GetTokenInformation, ImpersonateSelf, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
-        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, RevertToSelf, SE_PRIVILEGE_ENABLED, SecurityImpersonation,
+        DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorDacl, GetTokenInformation, ImpersonateSelf,
+        LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, RevertToSelf, SE_PRIVILEGE_ENABLED, SecurityImpersonation,
         SetKernelObjectSecurity, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
         TokenUser, UNPROTECTED_DACL_SECURITY_INFORMATION,
     },
@@ -89,7 +89,9 @@ impl Access {
     }
     /// Makes the owner that the text names the owner of this item.
     pub fn own(&self, f: &File) -> io::Result<()> {
-        ok(unsafe { SetKernelObjectSecurity(f.as_raw_handle() as HANDLE, OWNER_SECURITY_INFORMATION, self.0) })
+        ok(unsafe {
+            SetKernelObjectSecurity(f.as_raw_handle() as HANDLE, OWNER_SECURITY_INFORMATION, self.0)
+        })
     }
     fn list(&self) -> *const ACL {
         let (mut there, mut acl, mut by_default) = (0, null_mut(), 0);
@@ -121,8 +123,11 @@ impl Access {
     /// Gives the list to this one item, and to nothing in it. `protected` cuts it off from the directory
     /// above.
     pub fn put(&self, f: &File, protected: bool) -> io::Result<()> {
-        let how =
-            if protected { PROTECTED_DACL_SECURITY_INFORMATION } else { UNPROTECTED_DACL_SECURITY_INFORMATION };
+        let how = if protected {
+            PROTECTED_DACL_SECURITY_INFORMATION
+        } else {
+            UNPROTECTED_DACL_SECURITY_INFORMATION
+        };
         ok(unsafe {
             SetKernelObjectSecurity(f.as_raw_handle() as HANDLE, DACL_SECURITY_INFORMATION | how, self.0)
         })

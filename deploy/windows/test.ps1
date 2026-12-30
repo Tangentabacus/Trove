@@ -399,6 +399,69 @@ Until 'it still syncs' 60 { (There 'Files/after.txt') -match 'after the update' 
 $memory = Get-Process Trove, trove-engine | Select-Object Name, @{ n = 'MB'; e = { [int]($_.WorkingSet64 / 1MB) } }, @{ n = 'CPU seconds'; e = { [math]::Round($_.CPU, 1) } }
 $memory | Format-Table | Out-String | Write-Host
 
+Say 'One folder for everyone on this computer'
+$team = 'C:\Trove\Team'
+$teamId = (Api POST folders @{ name = 'Team' }).folder_id
+wsl -u root -- sh -c "echo minutes of the meeting > /root/trove/files/Team/minutes.txt && echo to be freed > /root/trove/files/Team/free.txt"
+$pc = Api POST keys @{ label = 'Reception'; access = @(@{ folder_id = $teamId; role = 'editor' }) }
+function Everyone($what) { Trove everyone ($what | ConvertTo-Json -Depth 5 -Compress) | Out-Null }
+function Shared { try { Trove everyone status | ConvertFrom-Json } catch { $null } }
+$admin = $key; $key = $pc.secret; $link = (Api POST handoff @{ kind = 'sync' }).link; $key = $admin
+Everyone @{ do = 'share'; folder_id = $teamId; path = $team; link = $link }
+Until 'its files are listed' 60 { Test-Path "$team\minutes.txt" }
+$service = Get-CimInstance Win32_Service -Filter "Name='TroveShared'"
+Write-Host "The service runs as $($service.StartName) from $($service.PathName)"
+$pw = ConvertTo-SecureString ('Pr0be!' + [Guid]::NewGuid().ToString('N')) -AsPlainText -Force
+foreach ($u in 'anna', 'ben') { New-LocalUser $u -Password $pw | Out-Null; Add-LocalGroupMember Users $u -ErrorAction SilentlyContinue }
+New-Item -ItemType Directory -Force C:\as | Out-Null
+icacls C:\as /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+# Runs something as another user of this computer, and returns what it says.
+function As($user, $script) {
+    $n = "C:\as\$([Guid]::NewGuid().ToString('N'))"
+    [IO.File]::WriteAllText("$n.ps1", "`$home_ = [Environment]::GetFolderPath('UserProfile')`n& { $script } *>&1 | Out-String -Width 300 | Set-Content $n.txt -Encoding utf8")
+    $p = Start-Process powershell.exe -Credential ([Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$user", $pw)) -LoadUserProfile -PassThru -WorkingDirectory C:\as -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $n.ps1"
+    if (-not $p.WaitForExit(90000)) { throw "What $user does takes too long: $script" }
+    $said = "$(Get-Content "$n.txt" -Raw -ErrorAction SilentlyContinue)".Trim()
+    Write-Host "${user}: $script`n    $said"
+    $said
+}
+function Expect($what, $said, $match) { if ($said -notmatch $match) { throw "$what, but got: $said" }; Say $what }
+if (-not (Online "$team\minutes.txt")) { throw 'It was downloaded although nobody opened it' }
+Expect 'Anna opens a file that is online only' (As anna "Get-Content $team\minutes.txt") 'minutes of the meeting'
+Expect 'Ben opens the same one' (As ben "Get-Content $team\minutes.txt") 'minutes of the meeting'
+As anna "New-Item -ItemType Directory $team\Plans | Out-Null; Set-Content $team\Plans\plan.txt anna -NoNewline" | Out-Null
+Until 'what Anna made is on the server' 60 { (There 'Team/Plans/plan.txt') -match 'anna' }
+As ben "Add-Content $team\Plans\plan.txt ' and ben' -NoNewline" | Out-Null
+Until 'and so is what Ben added' 60 { (There 'Team/Plans/plan.txt') -match 'anna and ben' }
+As anna "New-Item -ItemType Directory `$home_\Mine | Out-Null; Set-Content `$home_\Mine\photo.txt 'a photo' -NoNewline; Move-Item `$home_\Mine $team\Mine; icacls $team\Mine\photo.txt" | Out-Null
+Until 'what Anna moved out of a private folder is on the server' 60 { (There 'Team/Mine/photo.txt') -match 'a photo' }
+Expect 'Ben can open and change it' (As ben "Add-Content $team\Mine\photo.txt ' of ben' -NoNewline; Get-Content $team\Mine\photo.txt") 'a photo of ben'
+Until 'that arrives too' 60 { (There 'Team/Mine/photo.txt') -match 'a photo of ben' }
+Expect 'Nobody else sees into what Trove keeps' (As ben "Get-ChildItem $team\.trove -Force; Get-Content '$env:ProgramFiles\Trove\data\config.json'; 'end'") '(?s)denied.*denied.*end'
+Expect 'Nor takes the folder away' (As ben "Rename-Item $team Other; Test-Path $team") '(?s)(denied|in use).*True'
+As ben "attrib +U -P $team\free.txt; attrib +P -U $team\minutes.txt" | Out-Null
+Until 'Ben frees a file for everyone' 60 { Online "$team\free.txt" }
+Expect 'and Explorer has its status icon for Ben' (As ben "`$d = (New-Object -ComObject Shell.Application).Namespace('$team'); `$d.ParseName('free.txt').ExtendedProperty('System.FilePlaceholderStatus'); 'end'") '(?s)8.*end'
+if (@((Api GET devices).items | Where-Object { $_.shared -and -not $_.revoked_at }).Count -ne 1) { throw 'The server should see one shared computer' }
+$file = "$env:ProgramFiles\Trove\control"
+$look = "`$p, `$s = (Get-Content '$file' -Raw).Trim() -split ' '; `$t = [Net.Sockets.TcpClient]::new('127.0.0.1', `$p); `$r = [IO.StreamReader]::new(`$t.GetStream()); `$w = [IO.StreamWriter]::new(`$t.GetStream()); `$w.AutoFlush = `$true; [void]`$r.ReadLine(); `$w.WriteLine(`$s); `$w.WriteLine('{0}'); `$r.ReadLine()"
+Expect 'Ben sees how it goes' (As ben ($look -f '{""do"":""health""}'.Replace('""', '"'))) '"ok"'
+Expect 'but gets no way into the server' (As ben ($look -f '{""do"":""invite""}'.Replace('""', '"'))) 'forbidden'
+Get-Process Trove | ForEach-Object CloseMainWindow | Out-Null
+Start-Process 'trove:show'
+Start-Sleep 5
+Picture '8-everyone'
+$old = (Get-CimInstance Win32_Service -Filter "Name='TroveShared'").ProcessId
+Stop-Process -Id $old -Force
+As anna "Set-Content $team\later.txt later -NoNewline" | Out-Null
+Until 'the service comes back by itself' 60 { (There 'Team/later.txt') -match 'later' }
+$access = "folders/$teamId/access/$($pc.key_id)"
+Api PUT $access @{ role = 'viewer' } | Out-Null
+Until 'whoever may only look there may only look here' 60 { (icacls "$team\later.txt") -join ' ' -match 'Users:(\(I\))?\(RX\)' }
+Expect 'so Ben cannot change it' (As ben "Set-Content $team\later.txt changed; Get-Content $team\later.txt") '(?s)denied.*later'
+Api PUT $access @{ role = 'editor' } | Out-Null
+Until 'and now Ben can again' 60 { (icacls "$team\later.txt") -join ' ' -match 'Users:(\(I\))?\(M\)' }
+
 Say 'An installer that cannot finish'
 $held = [IO.File]::Open("$app\Trove.exe", 'Open', 'Read', 'Read')
 $next = (Get-Item "$Updates\download\v99.0.0\Trove-Setup-99.0.0.exe").FullName
@@ -439,6 +502,9 @@ function Tick($name) {
 function Restart-App { Get-Process Trove -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1; Start-Process "$app\Trove.exe" -ArgumentList '--background' }
 $web = Start-Process python -PassThru -WindowStyle Hidden -ArgumentList "-m http.server 18080 --bind 127.0.0.1 --directory `"$((Resolve-Path $Updates).Path)`""
 $env:TROVE_UPDATES = "http://127.0.0.1:18080 $((Get-Content "$Updates\key" -Raw).Trim())"
+# The service hears of the test's updates in the same way.
+New-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\TroveShared -Name Environment -PropertyType MultiString -Value "TROVE_UPDATES=$env:TROVE_UPDATES" -Force | Out-Null
+Restart-Service TroveShared
 Restart-App
 Until 'the update is downloaded' 90 { (Test-Path $log) -and (Get-Content $log -Raw) -match '99\.0\.0 is ready to install' }
 Start-Sleep 3
@@ -460,6 +526,13 @@ Until 'the next update needs no click' 180 { try { (Status).version -eq '99.0.0'
 Set-Content "$files\updated.txt" 'after two updates' -NoNewline
 Until 'it still syncs' 60 { (There 'Files/updated.txt') -match 'after two updates' }
 Get-Content $log | Write-Host
+Until 'the service for everyone updated itself' 180 { (Shared).version -eq '99.0.0' }
+As anna "Set-Content $team\newer.txt newer -NoNewline" | Out-Null
+Until 'and still syncs' 60 { (There 'Team/newer.txt') -match 'newer' }
+Everyone @{ do = 'remove_folder'; folder_id = $teamId }
+if (Get-Service TroveShared -ErrorAction SilentlyContinue) { throw 'The service stays although it has nothing to do' }
+if (Test-Path "$env:ProgramFiles\Trove") { Get-ChildItem "$env:ProgramFiles\Trove" -Recurse | Out-String | Write-Host; throw 'The service left something behind' }
+if (-not (Test-Path "$team\newer.txt") -or (There 'Team/newer.txt') -notmatch 'newer') { throw 'Files went with it' }
 Stop-Process -Id $web.Id -ErrorAction SilentlyContinue
 
 Say 'A link opens the window'

@@ -158,7 +158,10 @@ impl Updater {
         std::thread::sleep(Duration::from_secs(30));
         // By the clock on the wall, so that time asleep counts.
         let (mut next, mut since, mut said, mut fails) = (0, 0, String::new(), 0);
+        let service = trove_client::shared::Nudge::default();
         loop {
+            // Whoever updated the app wants the same version for everybody on this computer.
+            service.look();
             let now = now_ms();
             // The second part is for a clock that was set back.
             if now >= next || next > now + DAY {

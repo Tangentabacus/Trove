@@ -549,8 +549,7 @@ impl Engine {
         let connect = |token: &str| Net::new(self.rt.clone(), judge.clone(), vec![l.address.clone()], token);
         let name =
             name.map(str::trim).filter(|n| !n.is_empty()).map_or_else(system::computer_name, String::from);
-        let body =
-            json!({"kind": "sync", "name": name, "platform": system::platform(), "app_version": VERSION, "shared": self.shared.everyone});
+        let body = json!({"kind": "sync", "name": name, "platform": system::platform(), "app_version": VERSION, "shared": self.shared.everyone});
         // This is all that a one-time link is good for, so everything else is asked afterwards.
         let d = connect(&l.secret).call("POST", "/api/v1/devices", &body).map_err(refused)?;
         let (Some(id), Some(token)) = (d["device_id"].as_str(), d["token"].as_str()) else {
@@ -778,7 +777,8 @@ impl Engine {
         folder::claim(&path, &id, &device)
             .map_err(|e| ("place", format!("Trove cannot write there: {e}")))?;
         // The role was not known before.
-        let everyone = everyone.map(|e| Everyone { change: self.shared.role(&id).as_deref() != Some("viewer"), ..e });
+        let everyone =
+            everyone.map(|e| Everyone { change: self.shared.role(&id).as_deref() != Some("viewer"), ..e });
         let f = Folder { folder_id: id, name, path, on_demand: true, everyone };
         self.shared.save(|c| c.folders.push(f.clone())).map_err(wrong)?;
         self.shared.log(format_args!("added {} at {}", f.name, f.path.display()));

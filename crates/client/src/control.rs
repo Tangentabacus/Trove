@@ -34,8 +34,9 @@ pub fn serve(engine: &Arc<Engine>, home: &Path, anyone: bool) -> Result<()> {
     std::thread::Builder::new().name("control".into()).spawn(move || {
         for s in listener.incoming().flatten() {
             let (engine, secret) = (engine.clone(), secret.clone());
-            let _ =
-                std::thread::Builder::new().name("control".into()).spawn(move || talk(&engine, s, &secret, anyone));
+            let _ = std::thread::Builder::new()
+                .name("control".into())
+                .spawn(move || talk(&engine, s, &secret, anyone));
         }
     })?;
     Ok(())
