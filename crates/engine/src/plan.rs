@@ -217,17 +217,31 @@ fn unblock<S: State>(
     }
     loop {
         let ids: HashSet<EntryId> = live.iter().map(|(_, id, _)| id.clone()).collect();
-        let mut leaving = HashSet::new();
-        for id in &ids {
-            leaving.extend(sim.get(id)?.and_then(|(p, _)| p));
+        // How many entries can leave each directory. One that has to stay keeps the directory, so nothing may
+        // step aside for it to go: it would be left with its temporary name.
+        let mut leaving: HashMap<EntryId, i64> = HashMap::new();
+        for (i, id, _) in &live {
+            let away = match pending[*i].as_ref().expect("still pending") {
+                Op::Move { parent_id, .. } => Some(parent_id.as_ref()),
+                Op::Delete { .. } => Some(None),
+                Op::Create { .. } | Op::Modify { .. } => None,
+            };
+            if let (Some(to), Some((Some(p), _))) = (away, sim.get(id)?)
+                && to != Some(&p)
+            {
+                *leaving.entry(p).or_default() += 1;
+            }
         }
         let mut keep = Vec::new();
         for l in &live {
             let op = pending[l.0].as_ref().expect("still pending");
-            let mut ok = l.2.iter().any(|w| match w {
-                Wait::On(b) => ids.contains(b),
-                Wait::Empty(d) => leaving.contains(d),
-            });
+            let mut ok = false;
+            for w in &l.2 {
+                ok |= match w {
+                    Wait::On(b) => ids.contains(b),
+                    Wait::Empty(d) => leaving.get(d) == Some(&sim.count(&Some(d.clone()))?),
+                };
+            }
             if let Some((Some(p), _)) = target(op) {
                 ok &= ids.contains(p) || sim.get(p)?.is_some();
             }

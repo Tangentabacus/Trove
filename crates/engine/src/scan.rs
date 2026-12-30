@@ -113,8 +113,9 @@ pub struct Diff {
     pub tend: Vec<EntryId>,
     /// Files that were changed while part of them is online only. They have to be complete to be read.
     pub incomplete: Vec<String>,
-    /// Files that are online only, belong to no entry, and stand for a content that the index does not know.
-    /// They are left from an earlier state, and there is nothing in them.
+    /// Files that are online only and stand for a content that the index does not know, while their entry is
+    /// unknown, deleted, or has moved on to another content. They are left from an earlier state, and there is
+    /// nothing in them.
     pub stale: Vec<String>,
 }
 
@@ -549,7 +550,9 @@ impl<F: Fs, S: State> Scan<'_, F, S> {
                     f.stat = stat;
                     self.have_content(f, c)?;
                 }
-                None if f.cloud.online && f.known.is_none() => self.out.stale.push(f.path),
+                None if f.cloud.online && !f.known.as_ref().map_or(Ok(false), |b| self.stands(b))? => {
+                    self.out.stale.push(f.path)
+                }
                 None if f.cloud.online => {
                     let why = "The file is online only, and the server does not have it any more";
                     self.issue(Issue::new("cloud_only", &f.path, why));
