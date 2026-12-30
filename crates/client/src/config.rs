@@ -61,6 +61,20 @@ pub struct Folder {
     /// Whether files may be online only, where the system can do that (docs/client.md §7).
     #[serde(default = "yes")]
     pub on_demand: bool,
+    /// Only in the engine that works for everybody on a computer (docs/client.md §3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub everyone: Option<Everyone>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Everyone {
+    /// The very directory that an administrator chose, as [`trove_engine::realfs::identity`] tells it. Another
+    /// one in its place may be a trap.
+    pub place: (u64, u64),
+    /// Whether the people here may change files, or only look at them.
+    pub change: bool,
+    /// Whether everything in the folder has the permissions for that.
+    pub done: bool,
 }
 fn yes() -> bool {
     true

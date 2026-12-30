@@ -3,7 +3,10 @@
 //!
 //! Files are opened in a way that lets other programs read, write, rename and delete them meanwhile.
 
-use crate::fs::{Cloud, FileKind, Fs, Listed, Meta, Stat, join, split};
+use crate::{
+    access::Sharing,
+    fs::{Cloud, FileKind, Fs, Listed, Meta, Stat, join, split},
+};
 use std::{
     ffi::c_void,
     fs::File,
@@ -40,15 +43,18 @@ use windows_sys::{
 
 pub struct RealFs {
     root: PathBuf,
-    dir: File,
+    pub(crate) dir: File,
     readers: AtomicUsize,
     on_demand: AtomicBool,
+    /// Only in folders that everybody on this computer uses.
+    pub(crate) sharing: Option<Sharing>,
 }
 
 const SHARE: u32 = win::FILE_SHARE_READ | win::FILE_SHARE_WRITE | win::FILE_SHARE_DELETE;
 const OBJ_CASE_INSENSITIVE: u32 = 0x40;
 const OBJ_DONT_REPARSE: u32 = 0x1000;
 const STATUS_REPARSE_POINT_ENCOUNTERED: NTSTATUS = 0xC000_050Bu32 as i32;
+const STATUS_ACCESS_DENIED: NTSTATUS = 0xC000_0022u32 as i32;
 const STATUS_DELETE_PENDING: NTSTATUS = 0xC000_0056u32 as i32;
 const STATUS_NOT_A_DIRECTORY: NTSTATUS = 0xC000_0103u32 as i32;
 /// Reparse tags with this bit stand for another place, as links and junctions do.
@@ -254,10 +260,12 @@ fn copy_access(from: &File, to: &File) {
 
 /// What tells one directory from another, even if it is mounted in the same place: disk and file.
 pub fn identity(dir: &Path) -> io::Result<(u64, u64)> {
-    let f = open_root(dir)?;
+    place(&open_root(dir)?)
+}
+fn place(f: &File) -> io::Result<(u64, u64)> {
     unsafe {
         let mut i: win::BY_HANDLE_FILE_INFORMATION = zeroed();
-        ok(win::GetFileInformationByHandle(handle(&f), &mut i))?;
+        ok(win::GetFileInformationByHandle(handle(f), &mut i))?;
         Ok((
             u64::from(i.dwVolumeSerialNumber),
             u64::from(i.nFileIndexHigh) << 32 | u64::from(i.nFileIndexLow),
@@ -286,7 +294,20 @@ impl RealFs {
         if info(&dir)?.meta.kind != FileKind::Dir {
             return Err(io::ErrorKind::NotADirectory.into());
         }
-        Ok(RealFs { root: root.into(), dir, readers: AtomicUsize::new(1), on_demand: AtomicBool::new(false) })
+        Ok(RealFs {
+            root: root.into(),
+            dir,
+            readers: AtomicUsize::new(1),
+            on_demand: AtomicBool::new(false),
+            sharing: None,
+        })
+    }
+    /// The directory that is open, as [`identity`] tells it.
+    pub fn place(&self) -> io::Result<(u64, u64)> {
+        place(&self.dir)
+    }
+    pub(crate) fn is_link(&self, f: &File) -> io::Result<bool> {
+        Ok(info(f)?.meta.kind == FileKind::Other)
     }
     pub fn root(&self) -> &Path {
         &self.root
@@ -349,6 +370,25 @@ impl RealFs {
         disposition: u32,
         options: u32,
     ) -> io::Result<File> {
+        let open = || self.as_is(path, access, share, disposition, options);
+        match open()? {
+            // In a shared folder, it may only have come with the permissions of another place.
+            Err(STATUS_ACCESS_DENIED) if self.sharing.is_some() && self.open_up(path)? => {
+                open()?.map_err(|s| check(s).expect_err("this is an error"))
+            }
+            Err(s) => Err(check(s).expect_err("this is an error")),
+            Ok(f) => Ok(f),
+        }
+    }
+    /// The same, whatever the permissions are. The inner error is what Windows said.
+    fn as_is(
+        &self,
+        path: &str,
+        access: u32,
+        share: u32,
+        disposition: u32,
+        options: u32,
+    ) -> io::Result<std::result::Result<File, NTSTATUS>> {
         let mut name = wide(path)?;
         let len = (name.len() * 2) as u16;
         unsafe {
@@ -362,7 +402,7 @@ impl RealFs {
                 SecurityQualityOfService: null(),
             };
             let (mut h, mut io): (HANDLE, _) = (null_mut(), zeroed());
-            check(nt::NtCreateFile(
+            let status = nt::NtCreateFile(
                 &mut h,
                 access | win::SYNCHRONIZE | win::FILE_READ_ATTRIBUTES,
                 &object,
@@ -374,16 +414,25 @@ impl RealFs {
                 options | nt::FILE_SYNCHRONOUS_IO_NONALERT | nt::FILE_OPEN_FOR_BACKUP_INTENT,
                 null(),
                 0,
-            ))?;
-            Ok(OwnedHandle::from_raw_handle(h as _).into())
+            );
+            if status < 0 {
+                return Ok(Err(status));
+            }
+            Ok(Ok(OwnedHandle::from_raw_handle(h as _).into()))
         }
     }
     /// The item itself, even if it is a link.
     fn item(&self, path: &str, access: u32) -> io::Result<File> {
         self.at(path, access, nt::FILE_OPEN, nt::FILE_OPEN_REPARSE_POINT)
     }
+    pub(crate) fn item_as_is(&self, path: &str, access: u32) -> io::Result<File> {
+        self.as_is(path, access, SHARE, nt::FILE_OPEN, nt::FILE_OPEN_REPARSE_POINT)?
+            .map_err(|s| check(s).expect_err("this is an error"))
+    }
     fn open_dir(&self, path: &str) -> io::Result<File> {
-        self.at(path, win::FILE_LIST_DIRECTORY | win::FILE_TRAVERSE, nt::FILE_OPEN, nt::FILE_DIRECTORY_FILE)
+        let look = if self.sharing.is_some() { win::READ_CONTROL } else { 0 };
+        let access = win::FILE_LIST_DIRECTORY | win::FILE_TRAVERSE | look;
+        self.at(path, access, nt::FILE_OPEN, nt::FILE_DIRECTORY_FILE)
     }
     pub fn open_file(&self, path: &str) -> io::Result<File> {
         self.at(path, win::FILE_GENERIC_READ, nt::FILE_OPEN, nt::FILE_NON_DIRECTORY_FILE)
@@ -500,6 +549,9 @@ impl Fs for RealFs {
     }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         let mut out = Vec::new();
+        if self.sharing.is_some() && !dir.is_empty() {
+            self.see_to(&self.open_dir(dir)?, dir, true);
+        }
         self.walk(dir, |e, name| {
             // Windows itself keeps hidden links such as "My Music" in Documents, for old programs. They are
             // everywhere and nobody made them, so they are not worth a word.
@@ -526,6 +578,7 @@ impl Fs for RealFs {
             nt::FILE_OPEN,
             nt::FILE_NON_DIRECTORY_FILE | nt::FILE_SEQUENTIAL_ONLY,
         )?;
+        self.see_to(&f, path, false);
         Content::read(&f)
     }
     fn mkdir(&self, path: &str) -> io::Result<()> {
@@ -593,7 +646,9 @@ impl Fs for RealFs {
         let f = self.item(path, win::FILE_WRITE_ATTRIBUTES | win::READ_CONTROL | win::WRITE_DAC)?;
         let (mut created, mut attributes) = (0, 0);
         if let Some(old) = like.and_then(|l| self.item(l, win::READ_CONTROL).ok()) {
-            copy_access(&old, &f);
+            if self.sharing.is_none() {
+                copy_access(&old, &f);
+            }
             if let Ok(i) = info(&old) {
                 (created, attributes) = (i.created, some(i.attributes & KEPT));
             }

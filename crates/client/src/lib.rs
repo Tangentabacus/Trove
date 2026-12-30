@@ -13,6 +13,7 @@ pub mod folder;
 pub mod health;
 pub mod net;
 pub mod pairing;
+pub mod shared;
 pub mod store;
 pub mod system;
 pub mod transfer;
