@@ -452,6 +452,8 @@ impl Worker {
                 if let Err(e) = &done {
                     self.log(format_args!("a problem could not be settled: {e}"));
                 }
+                // Whoever asked looks at the list next, and it must not be there any more.
+                self.show();
                 let _ = reply.send(done);
             }
             Msg::Now => {
