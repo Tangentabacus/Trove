@@ -113,6 +113,8 @@ pub struct Shelf<F: Fs> {
     pub issues: BTreeSet<Issue>,
     /// Entries whose content is nowhere on the server, and since when.
     absent: HashMap<EntryId, i64>,
+    /// Replaced and removed files in staging that still have to be decided about, and whether they are damaged.
+    owed: Vec<(Retired, bool)>,
     /// How long devices have to bring back such a content before the entry is given up.
     pub grace_ms: i64,
 }
@@ -135,6 +137,7 @@ impl<F: Fs> Shelf<F> {
             later: HashMap::new(),
             issues: BTreeSet::new(),
             absent: HashMap::new(),
+            owed: vec![],
             grace_ms: 86_400_000,
         }
     }
@@ -168,7 +171,11 @@ impl<F: Fs> Shelf<F> {
                 }
             }
             let st = LibState { c: tx.c, folder: &id };
-            apply::recover(fs, &st, |entry, path, hash| {
+            apply::recover(fs, &st, |entry, path, hash, done| {
+                if done {
+                    retire(fs, tx.c, folder, &Retired { path: path.into(), content: *hash }, now)?;
+                    return Ok(true);
+                }
                 let was_there = st.base(entry)?.is_some_and(|b| b.content == Some(*hash));
                 // Forgotten first, so that it does not count as a place to get the content from.
                 LibState { c: tx.c, folder: &id }.del_base(entry)?;
@@ -326,6 +333,8 @@ impl<F: Fs> Shelf<F> {
     /// Brings the disk to the state of the index. Returns whether anything was done, and directories to look at.
     pub fn apply(&mut self, db: &Db, now: i64) -> Result<(bool, Marks, Vec<Effects>)> {
         let fid = self.folder.id.clone();
+        // If that failed the last time, it has to be done before staging is used again.
+        self.clear(db, now)?;
         self.later.retain(|_, (_, t)| *t > now);
         let due = || self.pending.iter().filter(|id| !self.later.contains_key(*id)).cloned();
         let mut sel = {
@@ -340,6 +349,7 @@ impl<F: Fs> Shelf<F> {
         for id in &sel.settled {
             self.pending.remove(id);
         }
+        self.pending.extend(sel.forget.iter().cloned());
         if !sel.forget.is_empty() {
             db.write_at(now, Actor::none(), |tx| {
                 let mut st = LibState { c: tx.c, folder: &fid };
@@ -358,6 +368,11 @@ impl<F: Fs> Shelf<F> {
                 }
                 Ok(())
             })?;
+            // Only now, because after a crash an old file in staging is what shows that nobody else replaced or
+            // deleted it.
+            let old = piece.iter().filter_map(|o| Some((o.retired.clone()?, healed.contains(&o.action.id))));
+            self.owed.extend(old);
+            self.clear(db, now)?;
         }
         for o in outcomes {
             if let Err(i) = o.result {
@@ -415,14 +430,6 @@ impl<F: Fs> Shelf<F> {
             Err(_) if o.retired.is_some() => st.del_base(&o.action.id)?,
             Err(_) => o.strayed.iter().try_for_each(|b| st.put_base(b.clone()))?,
         }
-        if let Some(r) = &o.retired {
-            if healed {
-                // These are the damaged bytes, whatever their name says.
-                self.fs.remove(&r.path)?;
-            } else {
-                retire(&self.fs, tx.c, &self.folder, r, tx.now)?;
-            }
-        }
         if healed && let Ok(Some(b)) = &o.result {
             tx.c.execute(
                 "UPDATE library SET damaged=0, verified_at=?2 WHERE entry_id=?1",
@@ -440,6 +447,26 @@ impl<F: Fs> Shelf<F> {
             (ev.entry_id, ev.path) = (Some(b.id.clone()), path);
             tx.event(ev)?;
         }
+        Ok(())
+    }
+
+    /// Decides about the files that were replaced or removed.
+    fn clear(&mut self, db: &Db, now: i64) -> Result<()> {
+        if self.owed.is_empty() {
+            return Ok(());
+        }
+        db.write_at(now, Actor::none(), |tx| {
+            for (r, damaged) in self.owed.iter().filter(|(r, _)| exists(&self.fs, &r.path)) {
+                if *damaged {
+                    // Whatever their name says.
+                    self.fs.remove(&r.path)?;
+                } else {
+                    retire(&self.fs, tx.c, &self.folder, r, now)?;
+                }
+            }
+            Ok(())
+        })?;
+        self.owed.clear();
         Ok(())
     }
 

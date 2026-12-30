@@ -537,7 +537,7 @@ impl Worker {
         }
         let mut client = Client::new(disk.clone(), store);
         client.saved.begin()?;
-        client.restart()?;
+        client.restart(now_ms())?;
         client.skip(self.folder.skip.iter().cloned())?;
         // Downloads that nobody wants any more.
         for n in disk.names(STAGING)? {
@@ -1157,7 +1157,8 @@ impl Worker {
             }
             Ok((a, ask, trouble))
         })?;
-        let (a, ask, trouble) = applied;
+        let (mut a, ask, trouble) = applied;
+        self.open.as_ref().expect("it is open").client.clear(std::mem::take(&mut a.old));
         if let Some(e) = trouble {
             self.log(format_args!("downloading files, because they cannot be online only: {e}"));
         }
