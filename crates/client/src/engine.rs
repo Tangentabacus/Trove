@@ -2,7 +2,7 @@
 
 use crate::{
     Result, VERSION, cloud,
-    config::{self, Config, Folder, Server},
+    config::{self, Config, Folder, Server, Settings},
     folder::{self, Fix, Handle, Keep, Msg, View},
     health::{self, Since},
     lock,
@@ -73,6 +73,9 @@ pub struct Shared {
 impl Shared {
     pub fn paused(&self) -> bool {
         lock(&self.config).paused_until > now_ms()
+    }
+    pub fn settings(&self) -> Settings {
+        lock(&self.config).settings.clone()
     }
     pub fn role(&self, folder: &str) -> Option<String> {
         let me = lock(&self.me);
@@ -296,7 +299,7 @@ impl Engine {
             shared.pool.hold(hold);
             shared.tell(None, || Msg::Pull);
         }
-        let awake = shared.pool.busy() && system::on_mains();
+        let awake = shared.pool.busy() && shared.settings().keep_awake && system::on_mains();
         if m.awake != awake {
             m.awake = awake;
             system::keep_awake(awake);
@@ -331,7 +334,12 @@ impl Engine {
         match v["do"].as_str().unwrap_or("") {
             "status" => Ok(self.status()),
             // Only what the icon needs, because it asks every second.
-            "health" => Ok(self.health()),
+            "health" => {
+                let mut h = self.health();
+                h["notify"] = self.shared.settings().notifications.into();
+                Ok(h)
+            }
+            "set" => self.set(&text("name"), v["on"].as_bool()),
             "rename" => self.fix(&text("folder_id"), Fix::Rename { path: text("path"), name: text("name") }),
             "settle" => {
                 let keep = match v["keep"].as_str() {
@@ -478,6 +486,7 @@ impl Engine {
             "paused": paused, "paused_until": (paused && c.paused_until < i64::MAX).then_some(c.paused_until),
             "folders": folders, "available": available, "news": self.shared.news.json(50),
             "computer": system::computer_name(), "health": health, "moving": moving,
+            "settings": c.settings,
             "speed": self.shared.speed.load(Ordering::Relaxed),
         })
     }
@@ -786,6 +795,34 @@ impl Engine {
         Ok(self.status())
     }
 
+    /// Turns one of the settings on or off.
+    fn set(&self, name: &str, on: Option<bool>) -> Reply {
+        let _one = lock(&self.changing);
+        let on = on.ok_or(("invalid", "Say whether it should be on or off".to_string()))?;
+        let mut s = self.shared.settings();
+        let old = s.clone();
+        match name {
+            "storage_sense" => s.storage_sense = on,
+            "notifications" => s.notifications = on,
+            "keep_awake" => s.keep_awake = on,
+            _ => return Err(("invalid", format!("There is no setting \"{name}\""))),
+        }
+        if s == old {
+            return Ok(json!({}));
+        }
+        let frees = s.storage_sense != old.storage_sense;
+        self.shared.save(|c| c.settings = s).map_err(wrong)?;
+        self.shared.log(format_args!("{name} is {}", if on { "on" } else { "off" }));
+        if frees {
+            // Windows learns about it when a folder is opened.
+            let all = lock(&self.shared.config).folders.clone();
+            for f in all.iter().filter(|f| f.on_demand) {
+                self.reopen(&f.folder_id, |f| Ok(f.path.clone()))?;
+            }
+        }
+        Ok(json!({}))
+    }
+
     /// The user moved a folder, and says where it is now.
     fn locate(&self, id: &str, path: &Path) -> Reply {
         let _one = lock(&self.changing);
@@ -905,7 +942,10 @@ impl Engine {
             let _ = net.call("DELETE", &format!("/api/v1/devices/{d}?keep_added=true"), &Value::Null);
         }
         *lock(&self.key) = None;
-        self.shared.save(|c| *c = Config::default()).map_err(wrong)?;
+        // The settings are about this computer, whatever server comes next.
+        self.shared
+            .save(|c| *c = Config { settings: c.settings.clone(), ..Config::default() })
+            .map_err(wrong)?;
         self.connect().map_err(wrong)?;
         Ok(self.status())
     }

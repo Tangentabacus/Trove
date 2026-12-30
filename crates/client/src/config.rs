@@ -18,6 +18,26 @@ pub struct Config {
     pub paused_until: i64,
     /// Files whose problem the user does not want to hear about, as [`crate::health::ignored`] names them.
     pub ignored: std::collections::BTreeSet<String>,
+    pub settings: Settings,
+}
+
+/// What the user can switch on the settings page (docs/client.md §12). Everything is on until somebody
+/// turns it off.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Files may become online only without being asked for: by Storage Sense, and by Trove on a nearly
+    /// full disk.
+    pub storage_sense: bool,
+    /// Windows shows a notification when a problem needs somebody.
+    pub notifications: bool,
+    /// The computer does not go to sleep in the middle of a transfer.
+    pub keep_awake: bool,
+}
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { storage_sense: true, notifications: true, keep_awake: true }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
