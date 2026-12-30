@@ -93,7 +93,7 @@ Secrets never appear. Values under `data` only gain fields over time.
 | `folder.found` | It is back | `directory` |
 | `folder.held` | A mass change by one computer waits for an answer | `hold_id`, `kind` |
 | `folder.answered` | Somebody let it through or undid it | `hold_id`, `kind`, `answer`, `files` |
-| `folder.rewound` | Put back to an earlier time, in full or one directory | `at`, `undo_at`, `changed`, `deleted`, `moved`, `added`, `older`, `not_recoverable`, `removed_added` |
+| `folder.rewound` | Put back to an earlier time, in full or one directory | `at`, `undo_at`, `changed`, `deleted`, `moved`, `added`, `directories`, `added_directories`, `older`, `not_recoverable`, `removed_added` |
 | `access.set` | Role granted or changed | `target_key_id`, `before`, `after` |
 | `access.removed` | | `target_key_id`, `before` |
 | `share.set` | One file or directory was shared, or that was changed | `target_key_id`, `before`, `after` |

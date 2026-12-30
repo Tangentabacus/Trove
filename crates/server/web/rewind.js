@@ -10,18 +10,20 @@ export function rewind(folder, dir, reload) {
   const base = `folders/${folder.folder_id}/rewind`, name = dir ? dir.name : folder.name;
   return dialog(close => {
     const at = h('input', { type: 'datetime-local', max: local(Date.now()), value: local(Date.now() - ms.hour), onchange: () => look() });
-    const says = h('div', { role: 'status' }), added = h('input', { type: 'checkbox', onchange: () => draw() }), addedText = h('span');
-    const also = h('label.row', { hidden: true }, added, addedText);
+    const says = h('div', { role: 'status' }), tick = h('input', { type: 'checkbox', onchange: () => draw() }), addedText = h('span');
+    const also = h('label.row', { hidden: true }, tick, addedText);
     const go = button('Restore', () => act(), 'main', { disabled: true });
     let v = null, turn = 0;
     const draw = () => {
-      const n = v.changed + v.deleted + v.moved, line = (n, text) => n > 0 && h('li', `${count(n, 'file')} ${text}`);
-      also.hidden = !v.added;
-      addedText.textContent = `Also move ${count(v.added, 'file')} added since then to Deleted files`;
+      const n = v.changed + v.deleted + v.moved + v.directories, line = (n, text) => n > 0 && h('li', `${count(n, 'file')} ${text}`);
+      const added = [v.added && count(v.added, 'file'), v.added_directories && count(v.added_directories, 'folder')].filter(Boolean).join(' and ');
+      also.hidden = !added;
+      addedText.textContent = `Also move ${added} added since then to Deleted files`;
       says.replaceChildren(n || v.not_recoverable ? h('ul', line(v.changed, 'changed since then: the older version comes back'), line(v.deleted, 'deleted since then: back again'), line(v.moved, 'moved or renamed since then: back to the old place'),
+        v.directories > 0 && h('li', `${count(v.directories, 'folder')} deleted, moved or renamed since then: back as before`),
         line(v.older, 'of these come back a little older, because the version of that very moment is not kept any more'),
-        line(v.not_recoverable, 'cannot be brought back, because no older version is kept')) : h('p.soft', v.added ? 'Nothing was changed or deleted since then.' : 'Nothing is different since then.'));
-      go.disabled = !(n || (v.added && added.checked));
+        line(v.not_recoverable, 'cannot be brought back, because no older version is kept')) : h('p.soft', added ? 'Nothing was changed or deleted since then.' : 'Nothing is different since then.'));
+      go.disabled = !(n || (added && tick.checked));
     };
     const look = async () => {
       const mine = ++turn, t = new Date(at.value);
@@ -38,9 +40,9 @@ export function rewind(folder, dir, reload) {
       draw();
     };
     const act = async () => {
-      go.disabled = at.disabled = added.disabled = true;
+      go.disabled = at.disabled = tick.disabled = true;
       says.replaceChildren(h('p.soft', 'Restoring. With many files this can take a minute…'));
-      const done = await attempt(() => api('POST', base, { at: v.at, entry_id: dir?.entry_id, remove_added: added.checked }));
+      const done = await attempt(() => api('POST', base, { at: v.at, entry_id: dir?.entry_id, remove_added: tick.checked }));
       close();
       if (!done) return;
       reload();

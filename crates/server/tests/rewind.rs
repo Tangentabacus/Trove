@@ -284,6 +284,8 @@ async fn a_folder_goes_back_in_time() {
         (&json!(1), &json!(1), &json!(1), &json!(0)),
         "{v}"
     );
+    // Outer, Inner and the old B come back, and the new B was not there.
+    assert_eq!((&v["directories"], &v["added_directories"]), (&json!(3), &json!(1)), "{v}");
     let viewer = w.key("Kim", "viewer").await;
     assert_eq!(viewer.call("POST", &w.at("/rewind"), json!({"at": then})).await.status, 403);
 

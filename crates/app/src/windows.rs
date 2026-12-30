@@ -197,7 +197,10 @@ impl App {
     fn ask_everyone(&self, v: &Value) -> Value {
         let mut v = v.clone();
         let what = v["do"].as_str().unwrap_or("").to_string();
-        if matches!(what.as_str(), "sync" | "rename" | "settle" | "ignore" | "ignore_nothing" | "update") {
+        if matches!(
+            what.as_str(),
+            "sync" | "rename" | "settle" | "answer" | "ignore" | "ignore_nothing" | "update"
+        ) {
             let silent = json!({"error": {"code": "engine", "message": "Trove's service for everyone on this computer does not answer"}});
             return App::everyone(&v).unwrap_or(silent);
         }

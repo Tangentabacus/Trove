@@ -69,6 +69,8 @@ pub struct Plan {
     changed: usize,
     deleted: usize,
     moved: usize,
+    /// Directories that come back or go to another place.
+    dirs: usize,
     /// Files for which only an older version than the one of that moment is left.
     older: usize,
     /// Files whose old content is gone.
@@ -80,9 +82,10 @@ impl Plan {
         self.changed + self.deleted + self.moved
     }
     fn json(&self) -> Value {
+        let added_dirs = self.added.iter().filter(|e| e.kind == Kind::Dir).count();
         json!({
             "changed": self.changed, "deleted": self.deleted, "moved": self.moved,
-            "added": self.added.iter().filter(|e| e.kind == Kind::File).count(),
+            "added": self.added.len() - added_dirs, "directories": self.dirs, "added_directories": added_dirs,
             "older": self.older, "not_recoverable": self.lost.len(),
             "not_recoverable_paths": self.lost.iter().take(20).collect::<Vec<_>>(),
         })
@@ -173,7 +176,6 @@ fn plan(c: &Connection, changed: Vec<Entry>, top: Option<&str>, seq: i64) -> Res
     let mut p = Plan::default();
     let mut added = Vec::new();
     for e in changed {
-        let is_file = usize::from(e.kind == Kind::File);
         let (is_in, now_depth) = tree.inside(&e.id, top, false)?;
         let Some(t) = then(c, &e.id, seq)? else {
             if is_in && e.deleted_at.is_none() {
@@ -208,7 +210,8 @@ fn plan(c: &Connection, changed: Vec<Entry>, top: Option<&str>, seq: i64) -> Res
             }
         }
         match (gone, &data) {
-            (true, _) => p.deleted += is_file,
+            _ if e.kind == Kind::Dir => p.dirs += 1,
+            (true, _) => p.deleted += 1,
             (_, Some(_)) => p.changed += 1,
             _ if moves => p.moved += 1,
             _ => continue,
