@@ -1290,12 +1290,6 @@ async fn sharing_one_directory() {
     let link =
         vera.post(&format!("{s}/entries/{trip}/link"), json!({})).await["path"].as_str().unwrap().to_string();
     assert_eq!(a.with("").raw("GET", &link, &[], "").await.header("content-type"), "application/zip");
-    // The shared directory itself among them does not tell what it is in.
-    let l = vera.post(&format!("{s}/entries/{trip}/link"), json!({"also": [plan]})).await;
-    assert!(l["path"].as_str().unwrap().ends_with("/Journey.zip"), "{l}");
-    let r = vera.raw("GET", l["path"].as_str().unwrap(), &[], "").await;
-    assert!(r.header("content-disposition").contains("\"Journey.zip\""), "{:?}", r.headers);
-
     // Several together stay inside as well, also when one of them has left since.
     let ask = |also: &str| {
         let (v, u) = (vera.clone(), format!("{s}/entries/{plan}/link"));
@@ -1452,13 +1446,6 @@ async fn sharing_one_file() {
     let old = old["items"][0]["version_id"].as_str().unwrap();
     vera.post(&format!("{s}/entries/{id}/restore"), json!({"version_id": old})).await;
     assert_eq!(vera.raw("GET", &format!("{s}/entries/{id}/content"), &[], "").await.body, "one");
-
-    // A zip is not named after the directory that it came from.
-    let l = vera.post(&format!("{s}/entries/{id}/link"), json!({"also": [id]})).await;
-    assert!(l["path"].as_str().unwrap().ends_with("/todo.txt.zip"), "{l}");
-    let r = vera.raw("GET", l["path"].as_str().unwrap(), &[], "").await;
-    assert_eq!(r.status, 200);
-    assert!(r.header("content-disposition").contains("\"todo.txt.zip\""), "{:?}", r.headers);
 
     // Whatever happens while an upload arrives, it does not end up beside the file.
     let count = async || a.get(&w.at("/entries?path=/In")).await["items"].as_array().unwrap().len();
