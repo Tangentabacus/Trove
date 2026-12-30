@@ -185,9 +185,9 @@ fn a_folder_for_everybody() {
     d.share(true).unwrap();
     fs::create_dir(out.0.join("mine")).unwrap();
     fs::write(out.0.join("mine/letter.txt"), "a letter").unwrap();
-    close(&out.0.join("mine/letter.txt"));
-    close(&out.0.join("mine"));
     fs::rename(out.0.join("mine"), t.0.join("mine")).unwrap();
+    close(&t.0.join("mine/letter.txt"));
+    close(&t.0.join("mine"));
     let (dir, file) =
         (fs::read_dir(t.0.join("mine")).is_err(), fs::read(t.0.join("mine/letter.txt")).is_err());
     assert!(dir && file, "closed: {dir} {file}\n{}", icacls(&[], &t.0.join("mine")));
@@ -207,13 +207,13 @@ fn a_folder_for_everybody() {
     fs::hard_link(out.0.join("system.dll"), t.0.join("planted.dll")).unwrap();
     close(&out.0.join("system.dll"));
     assert_eq!(d.read("planted.dll").unwrap_err().kind(), ErrorKind::PermissionDenied);
-    assert!(!icacls(&[], &out.0.join("system.dll")).contains("Users"));
+    assert!(!icacls(&[], &out.0.join("system.dll")).contains("BUILTIN\\Users:"));
 
     // Files that come from the server can be used by everybody, and Trove's own directory by nobody.
     d.open_write(".trove/staging/new").unwrap();
     d.rename(".trove/staging/new", "new.txt").unwrap();
     assert!(icacls(&[], &t.0.join("new.txt")).contains("BUILTIN\\Users:"));
-    assert!(!icacls(&[], &t.0.join(".trove")).contains("Users"));
+    assert!(!icacls(&[], &t.0.join(".trove")).contains("BUILTIN\\Users:"));
     // Later, people here may only look.
     d.share(false).unwrap();
     d.open_up_all(&false.into()).unwrap();
