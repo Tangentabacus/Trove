@@ -8,6 +8,7 @@ use crate::{
     event::{Actor, Event},
     http::{Body, Response, blocking, json_reply},
     keys::at,
+    machine,
     ops::{Call, Later},
     problems,
 };
@@ -38,17 +39,18 @@ fn folder_name(c: &Connection, id: &str) -> Result<String> {
 /// The disks that Trove uses, and the folders whose disk is not there.
 pub fn disks(app: &App, c: &Connection) -> Result<(Vec<Value>, Vec<Value>)> {
     use std::os::unix::fs::MetadataExt;
-    let config = app.config();
+    let (config, mounts) = (app.config(), machine::mounts());
     let (mut disks, mut missing): (Vec<Value>, Vec<Value>) = Default::default();
     let mut add = |path: &std::path::Path, holds: &str| {
         let (Some((free, total)), Ok(m)) = (space(path), fs::metadata(path)) else { return };
-        if let Some(d) = disks.iter_mut().find(|d| d["dev"] == m.dev()) {
+        let share = fs::canonicalize(path).ok().and_then(|p| machine::share(&mounts, &p));
+        if let Some(d) = disks.iter_mut().find(|d| d["dev"] == m.dev() && d["share"] == json!(share)) {
             d["holds"].as_array_mut().expect("a list").push(holds.into());
             return;
         }
         let want = config.min_free(total);
         disks.push(json!({
-            "dev": m.dev(), "path": path, "free_bytes": free, "total_bytes": total, "min_free_bytes": want,
+            "dev": m.dev(), "path": path, "share": share, "free_bytes": free, "total_bytes": total, "min_free_bytes": want,
             "low": free < want, "holds": [holds]
         }));
     };
@@ -134,7 +136,7 @@ pub fn get_status(call: &Call, c: &Connection) -> Result<Value> {
     Ok(json!({
         "version": env!("CARGO_PKG_VERSION"), "server_name": config.server_name,
         "uptime_seconds": (call.now - app.started) / 1000, "problems": problems,
-        "disks": disks,
+        "disks": disks, "array_bytes": machine::array_bytes(),
         "counts": {
             "keys": one("SELECT count(*) FROM key WHERE revoked_at IS NULL AND key_id<>'key_server'")?,
             "devices": one("SELECT count(*) FROM device WHERE revoked_at IS NULL AND kind='sync'")?,
@@ -176,15 +178,19 @@ pub fn config_event(tx: &mut Tx, before: Map<String, Value>, after: Map<String, 
 
 /// Every directory that a full backup needs.
 fn backup_paths(app: &App, c: &Connection) -> Result<Vec<String>> {
+    use std::os::unix::fs::MetadataExt;
+    let mounts = machine::mounts();
+    let place = |p: &std::path::Path| {
+        let real = fs::canonicalize(p).ok()?;
+        Some((fs::metadata(&real).ok()?.dev(), machine::mount_of(&mounts, &real).map(|m| m.at.clone())))
+    };
     let mut out = vec![app.data.display().to_string()];
     let mut q = c.prepare("SELECT directory FROM folder WHERE removed_at IS NULL ORDER BY directory")?;
     for d in q.query_map([], |r| r.get::<_, String>(0))? {
         let d = d?;
-        use std::os::unix::fs::MetadataExt;
-        let dev = |p: &std::path::Path| fs::metadata(p).map(|m| m.dev()).ok();
         // Directories mounted inside /data are easily left out of a copy of it.
         let inside = std::path::Path::new(&d).starts_with(&app.data)
-            && dev(std::path::Path::new(&d)) == dev(&app.data);
+            && place(std::path::Path::new(&d)) == place(&app.data);
         if !inside {
             out.push(d);
         }

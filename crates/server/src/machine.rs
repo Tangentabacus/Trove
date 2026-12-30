@@ -1,6 +1,9 @@
 //! What this machine is, and how much of it to use (docs/platforms.md §1). There are no settings for this.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Debug)]
 pub struct Machine {
@@ -89,6 +92,65 @@ pub fn rotational(path: &Path) -> Option<bool> {
         .map(|n| n == 1)
 }
 
+/// One line of `/proc/self/mountinfo`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mount {
+    /// The number of the file system, as text.
+    pub disk: String,
+    pub at: PathBuf,
+    /// Which directory of the file system is mounted there.
+    pub root: PathBuf,
+    pub kind: String,
+}
+
+pub fn mounts() -> Vec<Mount> {
+    read_mounts(&fs::read_to_string("/proc/self/mountinfo").unwrap_or_default())
+}
+
+pub fn read_mounts(text: &str) -> Vec<Mount> {
+    let path = |s: &str| PathBuf::from(s.replace("\\040", " ").replace("\\134", "\\"));
+    text.lines()
+        .filter_map(|line| {
+            let (left, right) = line.split_once(" - ")?;
+            let mut left = left.split(' ').skip(2);
+            let disk = left.next()?.into();
+            let (root, at) = (path(left.next()?), path(left.next()?));
+            Some(Mount { disk, at, root, kind: right.split(' ').next()?.into() })
+        })
+        .collect()
+}
+
+/// The mount that a path is on. Of several at one place, the last covers the others.
+pub fn mount_of<'a>(mounts: &'a [Mount], path: &Path) -> Option<&'a Mount> {
+    mounts.iter().filter(|m| path.starts_with(&m.at)).max_by_key(|m| m.at.components().count())
+}
+
+/// The Unraid user share that a path is in. All shares are one file system, but each has its own size and
+/// free space: those of the disks and pools that it is on.
+pub fn share(mounts: &[Mount], path: &Path) -> Option<String> {
+    let m = mount_of(mounts, path).filter(|m| m.kind == "fuse.shfs")?;
+    let inside = m.root.join(path.strip_prefix(&m.at).ok()?);
+    let first = inside.components().find(|c| matches!(c, std::path::Component::Normal(_)))?;
+    Some(first.as_os_str().to_string_lossy().into())
+}
+
+/// Bytes on all data disks of an Unraid array, without parity. A container can see this too.
+pub fn array_bytes() -> Option<u64> {
+    read_array(&fs::read_to_string("/proc/mdstat").ok()?)
+}
+
+fn read_array(text: &str) -> Option<u64> {
+    let all: std::collections::HashMap<&str, &str> = text.lines().filter_map(|l| l.split_once('=')).collect();
+    // Only data disks have a name. Parity and empty slots do not.
+    let kib: u64 = all
+        .iter()
+        .filter(|(_, name)| !name.trim().is_empty())
+        .filter_map(|(k, _)| all.get(format!("diskSize.{}", k.strip_prefix("diskName.")?).as_str()))
+        .filter_map(|n| n.trim().parse::<u64>().ok())
+        .sum();
+    (kib > 0).then_some(kib * 1024)
+}
+
 /// Where the program is running, for wording advice.
 pub fn host() -> &'static str {
     let version = fs::read_to_string("/proc/version").unwrap_or_default().to_lowercase();
@@ -133,5 +195,39 @@ pub fn address() -> String {
     match ip {
         Ok(a) if !a.ip().is_loopback() && !a.ip().is_unspecified() => a.ip().to_string(),
         _ => hostname(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shares_of_one_file_system_are_told_apart() {
+        let m = read_mounts(
+            "1 0 0:50 / / rw - overlay overlay rw\n\
+             2 1 0:40 /appdata/trove /data rw shared:1 - fuse.shfs shfs rw\n\
+             3 2 0:40 /trove /data/files rw - fuse.shfs shfs rw\n\
+             4 3 0:40 /my\\040media/films /data/files/Media rw - fuse.shfs shfs rw\n\
+             5 1 8:1 /backup /backup rw - xfs /dev/sda1 rw\n",
+        );
+        let of = |p: &str| share(&m, Path::new(p));
+        assert_eq!(of("/data").as_deref(), Some("appdata"));
+        assert_eq!(of("/data/files/Family").as_deref(), Some("trove"));
+        assert_eq!(of("/data/files/Media").as_deref(), Some("my media"));
+        assert_eq!(of("/backup"), None);
+        assert_eq!(of("/other"), None);
+        // Outside a container, all shares are below one mount.
+        let m = read_mounts("9 1 0:40 / /mnt/user rw - fuse.shfs shfs rw");
+        assert_eq!(share(&m, Path::new("/mnt/user/media/a")).as_deref(), Some("media"));
+        assert_eq!(share(&m, Path::new("/mnt/user")), None);
+    }
+
+    #[test]
+    fn the_array_is_counted_without_parity() {
+        let text = "mdState=STARTED\ndiskName.0=\ndiskSize.0=15625879500\ndiskName.1=md1p1\n\
+                    diskSize.1=2930266532\ndiskName.2=md2p1\ndiskSize.2=7814026532\ndiskName.29=\ndiskSize.29=0\n";
+        assert_eq!(read_array(text), Some((2930266532 + 7814026532) * 1024));
+        assert_eq!(read_array("Personalities : [raid1]\nmd0 : active raid1 sda1[0]\n"), None);
     }
 }

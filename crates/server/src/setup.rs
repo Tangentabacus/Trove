@@ -7,7 +7,7 @@ use crate::{
     error::{ApiError, Code, Result},
     folders,
     keys::{clean_label, insert_key, key_json_by_id, with_secret},
-    machine, mounts,
+    machine,
     ops::Call,
     status::space,
 };
@@ -117,7 +117,7 @@ fn writable(dir: &Path) -> std::io::Result<()> {
 fn places(app: &App) -> Vec<Value> {
     let own = app.data.join("files");
     let mut dirs: Vec<PathBuf> = vec![own.clone()];
-    dirs.extend(mounts::for_files().into_iter().filter(|m| {
+    dirs.extend(mounts_for_files().into_iter().filter(|m| {
         // Below /data only files/ can hold folders. The disk for the backup is no place for the files.
         !m.starts_with(&app.data) && !app.data.starts_with(m) && m != Path::new("/backup")
     }));
@@ -147,6 +147,45 @@ fn places(app: &App) -> Vec<Value> {
         }
     }
     seen
+}
+
+/// Disks and shares that were mounted for keeping files.
+pub fn mounts_for_files() -> Vec<PathBuf> {
+    let system =
+        ["/", "/boot", "/etc", "/proc", "/sys", "/dev", "/run", "/tmp", "/var/lib", "/usr", "/snap", "/nix"];
+    // In a container, files such as /etc/hosts are mounted too. Systems mount what is plugged in below /run/media.
+    let fits = |m: &Path| {
+        m.starts_with("/run/media")
+            || !system.iter().any(|s| m == Path::new(s) || (*s != "/" && m.starts_with(s)))
+    };
+    mounts().into_iter().filter(|m| m.is_dir() && fits(m)).collect()
+}
+
+fn mounts() -> Vec<PathBuf> {
+    let real = [
+        "ext2",
+        "ext3",
+        "ext4",
+        "xfs",
+        "btrfs",
+        "zfs",
+        "f2fs",
+        "bcachefs",
+        "ntfs3",
+        "exfat",
+        "nfs",
+        "nfs4",
+        "cifs",
+        "smb3",
+        "fuse.shfs",
+        "fuseblk",
+        "fuse.mergerfs",
+        "9p",
+        "virtiofs",
+        "jfs",
+        "reiserfs",
+    ];
+    machine::mounts().into_iter().filter(|m| real.contains(&m.kind.as_str())).map(|m| m.at).collect()
 }
 
 fn suggested(app: &App, places: &[Value]) -> Value {
