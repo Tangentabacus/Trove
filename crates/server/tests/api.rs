@@ -1277,6 +1277,11 @@ async fn sharing_without_downloads() {
     let (whole, v) = shared(&vera, "Files").await;
     assert_eq!((v["download"].as_bool(), v["entry_id"].is_null()), (Some(false), true));
     assert_eq!(vera.get(&format!("{whole}/entries")).await["items"][0]["path"], "/D");
+    for role in ["editor", "viewer", "viewer"] {
+        a.put(&access, json!({"role": role, "download": false})).await;
+        let (same, v) = shared(&vera, "Files").await;
+        assert_eq!((same, v["role"].as_str()), (whole.clone(), Some(role)), "the address stays");
+    }
     let l = a.get(&w.at("/access")).await;
     assert!(
         l["items"].as_array().unwrap().iter().any(|i| i["label"] == "Vera" && i["download"] == false),
