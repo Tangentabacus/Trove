@@ -514,8 +514,10 @@ async fn the_server_moves() {
     a.settled().await;
     // It comes back at another port.
     let old = w.addr.port();
-    w.restart().await;
-    assert_ne!(w.addr.port(), old);
+    while w.addr.port() == old {
+        // The system chooses it, and now and then it is the same one.
+        w.restart().await;
+    }
     until("it notices", || a.status()["connection"]["state"] == "offline").await;
     assert!(["connecting", "attention"].contains(&a.health()["state"].as_str().unwrap()));
     // Another server is not taken for this one.
