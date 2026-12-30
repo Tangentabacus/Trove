@@ -35,6 +35,8 @@ A native server on Windows or macOS has no mounts, so setup can place the librar
 
 `/data` must be on a local disk that supports file locking properly. On Unraid that means a pool path such as `/mnt/cache`, not `/mnt/user`. The files can be on anything.
 
+All Unraid shares are one file system, but each reports its own size: that of the disks and pools it is on so far. So `get_status` lists each share by itself. The free space of the whole server cannot be seen from the container without mounting all of it, which Trove does not ask for. The size of the array can, from `/proc/mdstat`.
+
 ## 2. The library is a device
 
 The server holds two things: the **index** in SQLite, which orders all changes, and the **library** on disk. The library is kept in step with the index by the same engine that runs on a laptop ([protocol.md §7](protocol.md#7-the-client)), running inside the server as a built-in device called "Server disk".

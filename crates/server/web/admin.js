@@ -56,8 +56,10 @@ export async function overview(main, me) {
     card('Files', s.counts.files.toLocaleString(), size(s.files_bytes)), card('Computers', s.counts.devices, `${count(s.counts.keys, 'key')}`),
     card('Older versions', size(s.old_versions_bytes), 'removed by themselves in time'),
     card('Refused or failed today', s.last_24_hours.denied + s.last_24_hours.failed, h('a', { href: '#/activity?result=denied&result=failed' }, 'Show them'))));
-  add(main, h('div.card', h('h2', 'Disks'), s.disks.map(d => h('div', { class: 'disk' }, h('div.row.between', h('span.mono', d.path), h('span.soft.small', `${size(d.free_bytes)} free of ${size(d.total_bytes)}`)),
-    h('progress', { max: d.total_bytes, value: d.total_bytes - d.free_bytes, 'aria-label': `Use of ${d.path}` }), h('p.small.soft', d.holds.join(', '))))));
+  add(main, h('div.card', h('h2', 'Disks'), s.disks.map(d => h('div', { class: 'disk' }, h('div.row.between', d.share ? h('span', `Share “${d.share}”`) : h('span.mono', d.path), h('span.soft.small', `${size(d.free_bytes)} free of ${size(d.total_bytes)}`)),
+    h('progress', { max: d.total_bytes, value: d.total_bytes - d.free_bytes, 'aria-label': `Use of ${d.share ?? d.path}` }), h('p.small.soft', d.holds.join(', ')))),
+    s.disks.some(d => d.share) && h('p.small.soft', 'For a share, Unraid counts only the disks and pools that the share is on so far.'),
+    s.array_bytes && h('p.small.soft', `All data disks of the Unraid array together: ${size(s.array_bytes)}. Pools are not included.`)));
   add(main, h('div.card', h('h2', 'Backup'), h('p', brief(s.backup)), h('p', h('a', { href: '#/backup' }, 'Show'))));
   add(main, h('p.small.soft', `Trove ${s.version}, started ${ago(Date.now() - s.uptime_seconds * 1000)}. All files were last checked for damage: ${ago(s.last_scrub_at)}.`));
 }
