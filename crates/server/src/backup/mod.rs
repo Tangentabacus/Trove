@@ -2,11 +2,15 @@
 //!
 //! The copy is made of ordinary files under their own names. What is replaced or deleted moves aside for a
 //! while. A small database, `places.db`, says which content is where, and a copy of it goes along.
+//!
+//! If somebody chose a password for it, everything is encrypted on its way there (`seal`).
 
 pub mod api;
 pub mod place;
+pub mod read;
 pub mod restore;
 pub mod s3;
+pub mod seal;
 
 use restore::job;
 
@@ -21,8 +25,9 @@ use crate::{
     problems::Problem,
     shelf,
 };
-use place::{Place, Target, Verified, failed, stored};
+use place::{Place, Store, Target, Verified, failed, stored};
 use rusqlite::{Connection, OptionalExtension, functions::FunctionFlags, params};
+use seal::{Held, Lock};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
@@ -48,6 +53,8 @@ pub struct Plan {
     /// How long replaced and deleted files stay in the backup.
     pub keep_days: i64,
     pub since: i64,
+    #[serde(default)]
+    pub encrypted: bool,
 }
 
 /// How it went, in `meta` as `backup_report`.
@@ -65,6 +72,8 @@ pub struct Report {
     pub left_out: u64,
     pub examples: Vec<String>,
     pub check: Option<Check>,
+    /// An encrypted backup has an ordinary one beside it, from before.
+    pub open_copy: bool,
 }
 
 /// The last test that the backup can be restored.
@@ -115,12 +124,28 @@ pub fn secret(data: &Path) -> String {
     fs::read_to_string(secret_path(data)).unwrap_or_default()
 }
 pub fn set_secret(data: &Path, secret: &str) -> io::Result<()> {
-    let tmp = data.join("backup-login.tmp");
+    write_private(data, "backup-login", secret)
+}
+fn write_private(data: &Path, name: &str, text: &str) -> io::Result<()> {
+    let tmp = data.join(format!("{name}.tmp"));
     let _ = fs::remove_file(&tmp);
     let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-    f.write_all(secret.as_bytes())?;
+    f.write_all(text.as_bytes())?;
     f.sync_all()?;
-    fs::rename(tmp, secret_path(data))
+    fs::rename(tmp, data.join(name))
+}
+
+/// The key of the encrypted backup. It is not in the database, for the same reason as the secret.
+pub fn held(data: &Path) -> Option<Held> {
+    serde_json::from_str(&fs::read_to_string(data.join("backup-key")).ok()?).ok()
+}
+pub fn set_held(data: &Path, held: &Held) -> io::Result<()> {
+    write_private(data, "backup-key", &serde_json::to_string(held).map_err(io::Error::other)?)
+}
+fn held_for(data: &Path, backup_id: &str) -> io::Result<Held> {
+    held(data).filter(|h| h.backup_id == backup_id).ok_or_else(|| {
+        failed("The key of the encrypted backup is not on this server any more. Choose Change on the Backup page and type its password")
+    })
 }
 
 /// What is wrong with the backup, for the overview page and the alerts.
@@ -174,6 +199,19 @@ backup available to it, and choose \"Bring a server back\" on its first page.
 
 Keep this as safe as the server itself. Whoever has it can read every file.
 ";
+const README_SEALED: &str =
+    "This is an encrypted backup made by Trove. It opens only with Trove and with its password.
+Nobody can open it without the password, the makers of Trove included.
+
+To bring everything back, install Trove on any machine, make this backup available to it, and choose
+\"Bring a server back\" on its first page. It asks for the password.
+
+To get single files, run this on a machine with Trove. It asks for the password too:
+trove-server read-backup --from THIS-DIRECTORY --to ANOTHER-DIRECTORY PART-OF-A-NAME
+
+Do not delete or change backup.json. Without the key in it, the password opens nothing. The file
+backup-copy.json is a copy of it.
+";
 
 /// What `backup.json` says.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -187,17 +225,37 @@ pub struct Mark {
     pub files: u64,
     #[serde(default)]
     pub bytes: u64,
+    /// Only in an encrypted backup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock: Option<Lock>,
 }
 
+/// Without the lock an encrypted backup is lost, so there are two.
+const MARK_COPY: &str = "backup-copy.json";
+
 pub fn mark(place: &Place) -> io::Result<Option<Mark>> {
-    let Some(r) = place.get(MARK)? else { return Ok(None) };
-    let mut text = String::new();
-    io::Read::read_to_string(&mut io::Read::take(r, 1 << 20), &mut text)?;
-    serde_json::from_str(&text).map(Some).map_err(|_| failed("The file backup.json in the backup is damaged"))
+    let read = |at: &str| -> io::Result<Option<Option<Mark>>> {
+        let Some(r) = place.get(at)? else { return Ok(None) };
+        let mut text = Vec::new();
+        io::Read::read_to_end(&mut io::Read::take(r, 1 << 20), &mut text)?;
+        Ok(Some(serde_json::from_slice(&text).ok().filter(|m: &Mark| !place.encrypted || m.lock.is_some())))
+    };
+    let mut m = read(MARK)?;
+    if place.encrypted && !matches!(m, Some(Some(_))) {
+        // Also when it is gone. The place must not be taken for an empty one, because a new key would then
+        // replace the only one that opens these files.
+        m = read(MARK_COPY)?.or(m);
+    }
+    let Some(m) = m else { return Ok(None) };
+    m.map(Some).ok_or_else(|| failed("The file backup.json in the backup is damaged"))
 }
 fn put_mark(place: &Place, m: &Mark) -> io::Result<()> {
     let text = serde_json::to_string_pretty(m).map_err(io::Error::other)?;
-    place.put(MARK, text.len() as u64, time::now_ms(), &mut text.as_bytes())
+    let put = |at| place.put(at, text.len() as u64, time::now_ms(), &mut text.as_bytes());
+    if place.encrypted {
+        put(MARK_COPY)?;
+    }
+    put(MARK)
 }
 
 /// The databases of a run, in `/data/backup`.
@@ -320,9 +378,9 @@ pub fn spread<'a, T: Sync, R: Send>(items: &'a [T], workers: usize, f: impl Fn(&
 
 /// Files copied at a time. Each needs a buffer, and a disk that spins does worse with many.
 pub fn workers(app: &App, place: &Place) -> usize {
-    match place {
-        Place::S3(_) => (app.machine.memory / (128 << 20)).clamp(1, 8) as usize,
-        Place::Dir(_) => 2.min(app.machine.hashers().max(1)),
+    match place.store {
+        Store::S3(_) => (app.machine.memory / (128 << 20)).clamp(1, 8) as usize,
+        Store::Dir(_) => 2.min(app.machine.hashers().max(1)),
     }
 }
 
@@ -380,7 +438,8 @@ impl Run<'_> {
         if sql(self.c.execute("DELETE FROM moved", []))? > 0 {
             self.send_places()?;
         }
-        self.place.put("README.txt", README.len() as u64, time::now_ms(), &mut README.as_bytes())?;
+        let readme = if self.place.encrypted { README_SEALED } else { README };
+        self.place.put("README.txt", readme.len() as u64, time::now_ms(), &mut readme.as_bytes())?;
         let (files, bytes) =
             sql(self.c.query_row("SELECT count(*), ifnull(sum(size),0) FROM file", [], |r| {
                 Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
@@ -395,13 +454,27 @@ impl Run<'_> {
             bytes,
             copied: self.copied,
             left_out,
+            open_copy: self.place.encrypted && self.open_copy(),
             examples: self.why.iter().take(20).map(|(p, w)| format!("/{p}: {w}")).collect(),
             ..Report::default()
         })
     }
 
+    /// Whether what is encrypted here can still be read by anybody next to it.
+    fn open_copy(&self) -> bool {
+        Place::open(&self.plan.target, &secret(&self.app.data), false)
+            .and_then(|p| Ok(p.get(MARK)?.is_some()))
+            .unwrap_or(false)
+    }
+
     fn mark(&self, finished_at: Option<String>, files: u64, bytes: u64) -> Io<Mark> {
+        // Read now, because the password may have been changed since the run began.
+        let lock = match self.place.encrypted {
+            true => Some(held_for(&self.app.data, &self.plan.backup_id)?.lock),
+            false => None,
+        };
         Ok(Mark {
+            lock,
             backup_id: self.plan.backup_id.clone(),
             server_id: server_id(self.app).map_err(e2io)?,
             server_name: self.app.config().server_name.clone(),
@@ -760,9 +833,14 @@ fn list_dirs(c: &Connection, table: &str, db: &str, folder: &str, top: &str) -> 
 
 /// Opens the place of a plan, if it is the one that was set up.
 fn open(app: &App, plan: &Plan) -> io::Result<Place> {
-    let place = Place::open(&plan.target, &secret(&app.data))?;
+    let mut place = Place::open(&plan.target, &secret(&app.data), plan.encrypted)?;
     match mark(&place)? {
-        Some(m) if m.backup_id == plan.backup_id => Ok(place),
+        Some(m) if m.backup_id == plan.backup_id => {
+            if plan.encrypted {
+                place.unlock(held_for(&app.data, &plan.backup_id)?.seal()?);
+            }
+            Ok(place)
+        }
         Some(_) => Err(failed(format!("There is another backup at {}", plan.target.words()))),
         // An empty directory is what is left where a disk is not mounted. Filling it would fill the wrong disk.
         None => Err(failed(format!(
@@ -805,6 +883,9 @@ fn places(app: &App, place: &Place, plan: &Plan) -> Result<Connection> {
 fn back_up(app: &Arc<App>, plan: &Plan) -> io::Result<(Report, Place)> {
     let place = open(app, plan)?;
     let c = places(app, &place, plan).map_err(e2io)?;
+    let stored = place.stored();
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    sql(c.create_scalar_function("stored", 1, flags, move |x| Ok(stored(&x.get::<String>(0)?))))?;
     let name = older_name(time::now_ms());
     let mut run = Run { app, place, plan: plan.clone(), c, name, copied: 0, refused: 0, why: vec![] };
     let done = run.go();
@@ -820,6 +901,10 @@ fn back_up(app: &Arc<App>, plan: &Plan) -> io::Result<(Report, Place)> {
 /// longest ago. On a disk every file gets its turn in `scrub_interval_days`.
 fn check(app: &Arc<App>, plan: &Plan, place: &Place) -> io::Result<Check> {
     let c = places(app, place, plan).map_err(e2io)?;
+    if plan.encrypted && mark(place)?.and_then(|m| m.lock) != Some(held_for(&app.data, &plan.backup_id)?.lock)
+    {
+        return Err(failed("The key in backup.json is not the one that was written there"));
+    }
     let kit = restore::Kit::fetch(place, &work(app).join("check"))?;
     let total: i64 = sql(c.query_row("SELECT ifnull(sum(size),0) FROM file", [], |r| r.get(0)))?;
     let budget = if plan.target.is_cloud() {

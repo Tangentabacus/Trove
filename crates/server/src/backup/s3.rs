@@ -146,6 +146,7 @@ impl S3 {
         region: &str,
         bucket: &str,
         prefix: &str,
+        top: &str,
         access_key: &str,
         secret: &str,
     ) -> io::Result<S3> {
@@ -178,7 +179,6 @@ impl S3 {
             .max_idle_connections_per_host(16)
             .build();
         let prefix = prefix.trim_matches('/');
-        let top = super::place::TOP;
         Ok(S3 {
             agent: agent.into(),
             origin: format!("{scheme}://{host}"),
@@ -600,7 +600,7 @@ mod tests {
         for bad in
             ["ftp://x", "http://s3.example.com", "http://8.8.8.8:9000", "https://x/y", "https://a@b", ""]
         {
-            assert!(S3::new(bad, "", "b", "", "k", "s").is_err(), "{bad}");
+            assert!(S3::new(bad, "", "b", "", "t", "k", "s").is_err(), "{bad}");
         }
         for good in [
             "s3.example.com",
@@ -609,7 +609,7 @@ mod tests {
             "http://[::1]:9000",
             "http://nas.local",
         ] {
-            assert!(S3::new(good, "", "b", "", "k", "s").is_ok(), "{good}");
+            assert!(S3::new(good, "", "b", "", "t", "k", "s").is_ok(), "{good}");
         }
     }
 }

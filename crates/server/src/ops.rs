@@ -334,6 +334,12 @@ const PREFIX: Param = b("prefix", Type::Text, "For s3: a directory in the bucket
 const ACCESS_KEY: Param = b("access_key", Type::Text, "For s3: the key ID");
 const SECRET_KEY: Param =
     b("secret_key", Type::Text, "For s3: the secret key. Left out, the one from before is used");
+const ENCRYPTED: Param = b(
+    "encrypted",
+    Type::Flag,
+    "Which one is meant, if the place has an encrypted backup and an ordinary one; default the last",
+);
+const PASSWORD: Param = b("password", Type::Text, "The password, if the backup is encrypted");
 const API: &str = "api.called";
 
 use Danger::{High, Low, Read};
@@ -425,10 +431,12 @@ ops! {
         "The backup of all files to a second place: where, how the last one went, whether it could be read back, and disks that could be used.",
         "One object with all of it. target is null when no backup is set up.", [], R(backup::get_backup);
     set_backup PUT "/api/v1/backup", "admin", High, no, "config.updated",
-        "Choose where all files are backed up every night, and start the first backup. Whoever can read that place can read every file.",
+        "Choose where all files are backed up every night, and start the first backup. Unless it is encrypted, whoever can read that place can read every file.",
         "The same as get_backup.",
         [KIND, PLACE, ENDPOINT, REGION, BUCKET, PREFIX, ACCESS_KEY, SECRET_KEY,
-         b("keep_days", Whole(1, 3650), "How long replaced and deleted files stay in the backup; default 90")], Raw(backup::set_backup);
+         b("keep_days", Whole(1, 3650), "How long replaced and deleted files stay in the backup; default 90"),
+         b("encrypted", Flag, "Encrypt files and names. Default as before, and at first no. Turning it on or off starts a new backup beside the old one"),
+         b("password", Text, "For an encrypted backup: at least 12 characters. Later, a new password for it. Without the password, nobody can open the backup")], Raw(backup::set_backup);
     remove_backup DELETE "/api/v1/backup", "admin", High, yes, "config.updated",
         "Stop making backups. What is in the backup stays there.", "Nothing.", [], W(backup::remove_backup);
     run_backup POST "/api/v1/backup/run", "admin", Low, yes, "server.backup",
@@ -437,12 +445,12 @@ ops! {
         "Go back to the last backup: users, computers, folders and settings become what they were then, and folders whose disk is lost get their files back. Files that are there stay. The server restarts.",
         "restarting.", [], Raw(backup::restore_backup);
     check_restore POST "/api/v1/setup/backup", "public, with setup code", Read, no, "none",
-        "First run only: look for backups on the disks of the server, or see what is in one.", "found, or server_name, finished_at and folders.",
-        [b("code", Text, "The setup code from the server's log").need(), KIND, PLACE, ENDPOINT, REGION, BUCKET, PREFIX, ACCESS_KEY, SECRET_KEY],
+        "First run only: look for backups on the disks of the server, or see what is in one.", "found, or server_name, finished_at, encrypted and folders. Without its password, an encrypted one is locked and says no folders.",
+        [b("code", Text, "The setup code from the server's log").need(), KIND, PLACE, ENDPOINT, REGION, BUCKET, PREFIX, ACCESS_KEY, SECRET_KEY, ENCRYPTED, PASSWORD],
         Raw(backup::check_restore);
     run_restore POST "/api/v1/setup/restore", "public, with setup code", High, no, "server.restored",
         "First run only: bring a whole server back from its backup. The server restarts, and the old keys work again.", "restarting.",
-        [b("code", Text, "The setup code from the server's log").need(), KIND, PLACE, ENDPOINT, REGION, BUCKET, PREFIX, ACCESS_KEY, SECRET_KEY],
+        [b("code", Text, "The setup code from the server's log").need(), KIND, PLACE, ENDPOINT, REGION, BUCKET, PREFIX, ACCESS_KEY, SECRET_KEY, ENCRYPTED, PASSWORD],
         Raw(backup::run_restore);
 
     // Self, keys and devices

@@ -123,7 +123,7 @@ At most two secrets are valid at once. Rolling again during a grace period ends 
 
 **An emergency key** is an ordinary second key with the `admin` scope, printed and locked away. While only one key has that scope, the dashboard offers to make one. It is as powerful as any admin key, so it is worth as much care.
 
-**Lost every admin key?** `trove-server new-admin-key` creates one, also while the server runs; in Docker, `docker exec trove /trove-server new-admin-key`. It cannot be reached over the network. It needs access to the data directory, which already implies full control. This, `trove-server restore` and `trove-server add-library` are the only actions outside the API.
+**Lost every admin key?** `trove-server new-admin-key` creates one, also while the server runs; in Docker, `docker exec trove /trove-server new-admin-key`. It cannot be reached over the network. It needs access to the data directory, which already implies full control. This, `trove-server restore`, `trove-server read-backup` and `trove-server add-library` are the only actions outside the API.
 
 ## 4. Lifecycle of a device
 

@@ -236,7 +236,7 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 ### D40. A backup to a second place
 **Adds**, asked for by the owner, 2026-12-30: a scheduled backup of the files to another disk, server or cloud storage, with a check that it restores ([storage.md §8](storage.md#8-backup-and-restore)). Before, Trove only wrote a snapshot of its database and left the rest to other tools, and many people would never have set one up.
 
-**Ordinary files, not an archive.** Tools like restic and Borg save space and encrypt, but only they can read what they write. Here a disk pulled out of a dead server shows the files on any computer, in keeping with D1. The cost: no encryption by Trove, a full copy for each kept version, and a backup that must be guarded like the server. *Simple, durable.*
+**Ordinary files, not an archive.** Tools like restic and Borg save space and encrypt, but only they can read what they write. Here a disk pulled out of a dead server shows the files on any computer, in keeping with D1. The cost: a full copy for each kept version, and a backup that must be guarded like the server, unless it is encrypted (D42). *Simple, durable.*
 
 **S3 for all clouds.** Amazon, Backblaze, Cloudflare, Wasabi and self-hosted servers speak it, so one small client reaches them all. It is our own code on top of `ureq`, because the official library would bring in a hundred more packages. Azure does not speak S3 and has to wait for the work on cloud servers. A server elsewhere is reached as a mounted share.
 
@@ -254,6 +254,17 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 **Undo by applying and reverting.** The computer hears "applied" and then gets the old contents as a normal change. Telling it to put files back by itself would need new code in every app, and what it had would be lost.
 
 **Going back uses the change log.** Snapshots of the whole folder would need a schedule and a file system that has them. The log has every moment for free. The cost: how exact it is depends on which versions are kept (D36). *Durable.*
+
+### D42. A backup can be encrypted
+**Adds**, chosen by the owner, 2026-12-30: an option to encrypt the backup, mainly for cloud storage ([storage.md §8](storage.md#encryption)). The brief excludes end-to-end encryption, and that stays so for syncing. This is about a copy that lies with somebody else.
+
+**Off at first.** Files that any program can open are the point of D40, and a lost password loses the whole backup. Whoever turns encryption on has to say that the password is saved.
+
+**A format of our own, from standard parts.** The common tool for single encrypted files, age, does not hide names, and its library brings many packages. Ours is one short file of code on top of `ring`, which was there already, and `argon2`, which makes guessing passwords slow. The cost: only Trove opens it, so `read-backup` gets single files out without a running server. *Simple, secure.*
+
+**Names that can be read back.** Hashes would be shorter, but then the list in `places.db` would be the only way to know what a file is. With encrypted names, every file still says what it is if that list is lost. *Durable.*
+
+**A new place, not a conversion.** Encrypting what is there would leave a mix whenever it breaks off, and for a while no backup that is whole.
 
 ## What v1 does not sync
 

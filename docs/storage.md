@@ -119,9 +119,23 @@ trove-backup/
   Server/                trove.db, places.db (what is where), and the certificate in tls/
 ```
 
-**Everything is an ordinary file.** One lost file is copied back by hand, with no Trove around. The price: whoever can read the place can read every file, so it has to be as safe as the server. The Backup page says so. It also holds the server's certificate with its key, and the password of the mail account for alerts. Storage on the internet is only used over HTTPS.
+**Everything is an ordinary file**, unless the backup is [encrypted](#encryption). One lost file is copied back by hand, with no Trove around. The price: whoever can read the place can read every file, so it has to be as safe as the server. The Backup page says so. It also holds the server's certificate with its key, and the password of the mail account for alerts. Storage on the internet is only used over HTTPS.
 
 Older versions that are only in `.trove` are not copied. The backup builds its own history in `Older`, kept for `keep_days` (90).
+
+### Encryption
+
+Off unless somebody turns it on, with a password of their own. It is meant for cloud storage, and for disks that can be stolen. An encrypted backup lies in `trove-backup-encrypted`, with the same directories.
+
+Whoever can read the place then sees that it is a Trove backup, the name of the server, how many files there are, how large and how old they are, and about how long each path is. They do not see what is in the files, what files and directories are called, or anything about users, keys and settings.
+
+- **The password opens a key, and the key opens the files.** The key is random. It lies in `backup.json`, encrypted with the password (Argon2id, 64 MiB, 3 passes), and in `backup-copy.json` in case the first is damaged. So a new password takes effect at once and copies nothing again. Somebody who knows the old password and kept an old `backup.json` can still open the backup, so after a leak start a new one in another place.
+- **The server keeps the key** in `/data/backup-key`, because it needs it every night, and never the password. While the server lives, a forgotten password can be replaced. **Once the server is gone, a lost password means a lost backup.** Nobody can reset it.
+- **Files** are encrypted with ChaCha20-Poly1305 in pieces of 64 KiB, each file with a key of its own. A file that was changed, cut off or put together from others does not open. One swapped for another is noticed because its hash is wrong, and none can take the place of the database. Whoever can write to the place can still delete the backup, or put back an older state of all of it.
+- **Names** are encrypted as well, and the same path always gives the same name. So Trove finds, moves and compares files without reading them back, and nothing but the key is needed to list the backup.
+- **Turning it on or off starts a new backup** beside the old one, which needs room for both. The old one stays until somebody deletes it, so there is always one that is finished. The Backup page reminds people of an open copy beside an encrypted one.
+
+`trove-server read-backup [--from DIR] [--to DIR] [TEXT]` lists the files that have `TEXT` in their path, or copies them out, earlier ones in `Older` too. On the server it needs no password and also reads from the cloud. With `--from`, it opens a backup on a disk on any machine and asks for the password, or takes it from `TROVE_BACKUP_PASSWORD`. It also reads ordinary backups.
 
 ### How it is made
 
@@ -142,8 +156,8 @@ This checks the pieces and not a whole restore. The restore itself is run in the
 
 | What was lost | What to do |
 |---|---|
-| A file | Copy it out of `Files` or `Older` |
-| The server | Install Trove on any machine, give it the backup, and choose "Bring a server back" on its first page |
+| A file | Copy it out of `Files` or `Older`. From an encrypted backup, `read-backup` does it |
+| The server | Install Trove on any machine, give it the backup and the password if it has one, and choose "Bring a server back" on its first page |
 | A disk with folders on it | Put in a new one and choose "Bring everything back" on the Backup page |
 
 The last two do the same. The database and the certificate come first, and the server starts again with them. Keys and connected computers work from then on. Then each folder whose `.trove/root` is missing is filled from the backup. Its files appear as they arrive, and the mark is written last, so a restore that breaks off goes on after the next start. Folders that are still there keep their files.
