@@ -160,6 +160,9 @@ let failed = 0;
       await p.waitForTimeout(800);
       const f = p.frames().find(f => f.url().includes('/c/'));
       if ((await f.textContent('body')).trim() !== 'second') throw Error('text');
+      const tall = await p.$eval('.stage iframe', e => e.getBoundingClientRect().height);
+      if (tall < 600) throw Error(`the text is only ${tall} pixels high`);
+      await shot(p, 'text');
       await p.keyboard.press('Escape');
     });
     await step('download', async () => {

@@ -187,3 +187,5 @@ li { margin-bottom: .3rem; }
 .choosing { position: sticky; top: 0; z-index: 5; background: var(--back); padding: .5rem 0; margin: -.5rem 0 .5rem; }
 .view .cannot { color: #e7edeb; text-align: center; padding: 1rem; }
 @media (max-width: 760px) { .choosing { top: 3.4rem; } }
+.view > .view { display: flex; flex-direction: column; min-height: 0; }
+.choosing > .button { display: none; }
