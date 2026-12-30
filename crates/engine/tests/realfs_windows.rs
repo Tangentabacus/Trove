@@ -165,8 +165,30 @@ fn names_that_windows_cannot_use_are_refused() {
     d.remove(&format!("{path}/a")).unwrap();
 }
 
+/// Programs of an administrator may come with the privilege to read every file switched on, as on GitHub's
+/// machines. The service does not have it, so what is closed has to be closed here too.
+fn without_privileges() {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        Security::{AdjustTokenPrivileges, TOKEN_ADJUST_PRIVILEGES, TOKEN_QUERY},
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+    unsafe {
+        let mut token = null_mut();
+        assert_ne!(
+            OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token),
+            0
+        );
+        assert_ne!(AdjustTokenPrivileges(token, 1, null_mut(), 0, null_mut(), null_mut()), 0);
+        CloseHandle(token);
+    }
+}
+
 #[test]
 fn a_folder_for_everybody() {
+    let privileges = Command::new("whoami").arg("/priv").output().unwrap();
+    without_privileges();
     let (t, out) = (Temp::new("everybody"), Temp::new("private"));
     let icacls = |args: &[&str], p: &std::path::Path| {
         let o = Command::new("icacls").arg(p).args(args).output().unwrap();
@@ -184,7 +206,10 @@ fn a_folder_for_everybody() {
     close(&out.0.join("mine/letter.txt"));
     close(&out.0.join("mine"));
     fs::rename(out.0.join("mine"), t.0.join("mine")).unwrap();
-    assert!(fs::read_dir(t.0.join("mine")).is_err() && fs::read(t.0.join("mine/letter.txt")).is_err());
+    let (dir, file) =
+        (fs::read_dir(t.0.join("mine")).is_err(), fs::read(t.0.join("mine/letter.txt")).is_err());
+    let privileges = String::from_utf8_lossy(&privileges.stdout);
+    assert!(dir && file, "closed: {dir} {file}\n{}\n{privileges}", icacls(&[], &t.0.join("mine")));
     // Trove meets it as it does in a comparison: first the directory, then the file.
     assert_eq!(d.list("mine").unwrap().len(), 1);
     assert_eq!(d.read("mine/letter.txt").unwrap(), Content::of(b"a letter"));

@@ -442,6 +442,14 @@ Expect 'Nor takes the folder away' (As ben "Rename-Item $team Other; Test-Path $
 As ben "attrib +U -P $team\free.txt; attrib +P -U $team\minutes.txt" | Out-Null
 Until 'Ben frees a file for everyone' 60 { Online "$team\free.txt" }
 Expect 'and Explorer has its status icon for Ben' (As ben "`$d = (New-Object -ComObject Shell.Application).Namespace('$team'); `$d.ParseName('free.txt').ExtendedProperty('System.FilePlaceholderStatus'); 'end'") '(?s)8.*end'
+# Somebody's link must not make the administrator change permissions where it leads.
+New-Item -ItemType Directory C:\as\Target\Inside | Out-Null
+New-Item -ItemType Junction C:\as\Way -Target C:\as\Target | Out-Null
+$before = (Get-Acl C:\as\Target\Inside).Sddl
+$said = try { Everyone @{ do = 'share'; folder_id = $teamId; path = 'C:\as\Way\Inside' }; 'it was taken' } catch { "$_" }
+$said += try { Everyone @{ do = 'share'; folder_id = $teamId; path = 'C:\as\Way\New' }; 'it was taken' } catch { "$_" }
+if ((Get-Acl C:\as\Target\Inside).Sddl -ne $before -or (Test-Path C:\as\Target\New)) { throw "A link led to a change elsewhere: $said" }
+Expect 'A place behind a link is refused and stays as it was' $said '(?s)leads somewhere else.*not an ordinary folder'
 if (@((Api GET devices).items | Where-Object { $_.shared -and -not $_.revoked_at }).Count -ne 1) { throw 'The server should see one shared computer' }
 $file = "$env:ProgramFiles\Trove\control"
 $look = "`$p, `$s = (Get-Content '$file' -Raw).Trim() -split ' '; `$t = [Net.Sockets.TcpClient]::new('127.0.0.1', `$p); `$r = [IO.StreamReader]::new(`$t.GetStream()); `$w = [IO.StreamWriter]::new(`$t.GetStream()); `$w.AutoFlush = `$true; [void]`$r.ReadLine(); `$w.WriteLine(`$s); `$w.WriteLine('{0}'); `$r.ReadLine()"

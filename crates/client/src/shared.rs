@@ -369,18 +369,49 @@ mod windows_side {
             .custom_flags(win::FILE_FLAG_BACKUP_SEMANTICS | win::FILE_FLAG_OPEN_REPARSE_POINT)
             .open(p)
     }
-    /// Gives a directory to the administrators, with these permissions, and returns it. Fails for a link.
-    fn close_off(p: &Path, access: &str) -> Result<fs::File> {
+    /// Gives a directory to the administrators, with these permissions. Fails for a link.
+    fn close_off(p: &Path, access: &str) -> Result<()> {
         let _on = Restoring::begin()?;
+        put_access(&ordinary(p)?, access)
+    }
+    /// The same for a directory in a place that others may have had control over. Nothing is changed if a
+    /// link further up leads somewhere else: its permissions would change there.
+    fn close_off_here(p: &Path, access: &str) -> Result<()> {
+        let _on = Restoring::begin()?;
+        put_access(&right_here(p)?, access)
+    }
+    fn put_access(f: &fs::File, access: &str) -> Result<()> {
+        let all = Access::parse(&format!("O:BAD:P{access}"))?;
+        all.own(f)?;
+        all.put(f, true)?;
+        Ok(())
+    }
+    /// Opens a directory that is where its path says, with no link on the way.
+    fn right_here(p: &Path) -> Result<fs::File> {
+        let f = ordinary(p)?;
+        let mut buf = vec![0u16; 1 << 15];
+        let n = unsafe {
+            win::GetFinalPathNameByHandleW(f.as_raw_handle() as _, buf.as_mut_ptr(), buf.len() as u32, 0)
+        } as usize;
+        if n == 0 || n >= buf.len() {
+            return Err(io::Error::last_os_error().into());
+        }
+        let real = PathBuf::from(OsString::from_wide(&buf[..n]));
+        let asked = PathBuf::from(format!(r"\\?\{}", p.display()));
+        if lower(&real).components().ne(lower(&asked).components()) {
+            return Err(
+                format!("{} leads somewhere else. Choose the folder that it leads to", p.display()).into()
+            );
+        }
+        Ok(f)
+    }
+    fn ordinary(p: &Path) -> Result<fs::File> {
         let f = open_dir(p)?;
         let m = f.metadata()?;
         use std::os::windows::fs::MetadataExt;
         if !m.is_dir() || m.file_attributes() & win::FILE_ATTRIBUTE_REPARSE_POINT != 0 && is_link(&f)? {
             return Err(format!("{} is not an ordinary folder", p.display()).into());
         }
-        let all = Access::parse(&format!("O:BAD:P{access}"))?;
-        all.own(&f)?;
-        all.put(&f, true)?;
         Ok(f)
     }
     /// An on-demand folder is a reparse point too, but not one that leads elsewhere.
@@ -577,28 +608,18 @@ mod windows_side {
         // What is made on the way there is for looking only, so that nobody can put another folder in its place.
         let missing: Vec<&Path> = path.ancestors().take_while(|p| !p.exists()).collect();
         for p in missing.into_iter().rev() {
+            if let Some(above) = p.parent() {
+                let _on = Restoring::begin()?;
+                right_here(above)?;
+            }
             fs::create_dir(p)?;
-            close_off(p, &format!("{KEEPERS}{LOOK}"))?;
+            close_off_here(p, &format!("{KEEPERS}{LOOK}"))?;
         }
-        let f = close_off(path, &format!("{KEEPERS}(A;OICI;FA;;;{me}){LOOK}"))?;
-        // A link further up could be turned around later.
-        let mut buf = vec![0u16; 1 << 15];
-        let n = unsafe {
-            win::GetFinalPathNameByHandleW(f.as_raw_handle() as _, buf.as_mut_ptr(), buf.len() as u32, 0)
-        };
-        let real = PathBuf::from(OsString::from_wide(&buf[..n as usize]));
-        let asked = PathBuf::from(format!(r"\\?\{}", path.display()));
-        if lower(&real).components().ne(lower(&asked).components()) {
-            return Err(format!(
-                "{} leads somewhere else. Choose the folder that it leads to",
-                path.display()
-            )
-            .into());
-        }
+        close_off_here(path, &format!("{KEEPERS}(A;OICI;FA;;;{me}){LOOK}"))?;
         // Left from an earlier time, or put there by somebody.
         for own in [".trove", ".trove\\staging"].map(|d| path.join(d)) {
             if fs::symlink_metadata(&own).is_ok() {
-                close_off(&own, &format!("{KEEPERS}(A;OICI;FA;;;{me})"))?;
+                close_off_here(&own, &format!("{KEEPERS}(A;OICI;FA;;;{me})"))?;
             }
         }
         Ok(json!(trove_engine::realfs::RealFs::open(path)?.place()?))
