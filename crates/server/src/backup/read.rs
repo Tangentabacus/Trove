@@ -14,7 +14,7 @@ use std::{
     io::{self, Write},
     path::Path,
 };
-use trove_core::name;
+use trove_core::{id, name, time::now_ms};
 
 /// The backup of this server, for which no password is needed as long as the server has its key.
 fn own(data: &Path) -> Result<Place> {
@@ -121,10 +121,10 @@ fn copy(place: &Place, at: &str, path: &str, to: &Path) -> io::Result<()> {
     if to.exists() {
         return Err(failed(format!("{} is there already", to.display())));
     }
-    let part = to.with_file_name(".trove-part");
+    let mut from = place.get(at)?.ok_or_else(|| failed("It is not there any more"))?;
+    let part = to.with_file_name(id::new(".trove-part-", now_ms()));
+    let mut f = fs::File::create_new(&part)?;
     let done = (|| {
-        let mut from = place.get(at)?.ok_or_else(|| failed("It is not there any more"))?;
-        let mut f = fs::File::create(&part)?;
         io::copy(&mut from, &mut f)?;
         f.sync_all()?;
         fs::rename(&part, &to)

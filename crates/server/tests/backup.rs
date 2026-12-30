@@ -569,8 +569,11 @@ async fn an_encrypted_backup() {
     );
     assert!(read_backup(&data, None, None, "no such file").is_err());
     let all = w.dir.0.join("all");
+    fs::create_dir_all(all.join("Files/Files")).unwrap();
+    fs::write(all.join("Files/Files/.trove-part"), "of somebody else").unwrap();
     read_backup(&data, Some(&sealed(&w)), Some(&all), "").unwrap();
-    assert_eq!(tree(&all).len(), 5);
+    assert_eq!(tree(&all).len(), 6);
+    assert_eq!(fs::read(all.join("Files/Files/.trove-part")).unwrap(), b"of somebody else");
     assert_eq!(fs::read(all.join("Files/Files/movie.bin")).unwrap(), body(9_000_000, 1));
 
     // A new password opens it, and the old one does not any more. Nothing is copied again.
@@ -666,6 +669,20 @@ async fn encryption_turned_on_later() {
     assert_eq!(w.admin.call("PUT", "/api/v1/backup", t).await.status, 200);
     assert_eq!(back_up(&w).await.copied, 0);
     assert!(!second(&w).exists());
+
+    // Losing one of the two files with the key does not make the place look empty.
+    let mark = sealed(&w).join("backup.json");
+    let id = |p: &Path| {
+        serde_json::from_slice::<Value>(&fs::read(p).unwrap()).unwrap()["backup_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let before = id(&mark);
+    fs::remove_file(&mark).unwrap();
+    assert_eq!(w.admin.call("PUT", "/api/v1/backup", target(&w)).await.status, 200);
+    assert_eq!(back_up(&w).await.copied, 0);
+    assert_eq!(id(&mark), before);
 
     // Without the key on the server, nothing is written until somebody types the password.
     fs::remove_file(w.dir.0.join("data/backup-key")).unwrap();

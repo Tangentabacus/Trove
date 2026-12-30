@@ -240,8 +240,13 @@ pub fn mark(place: &Place) -> io::Result<Option<Mark>> {
         io::Read::read_to_end(&mut io::Read::take(r, 1 << 20), &mut text)?;
         Ok(Some(serde_json::from_slice(&text).ok().filter(|m: &Mark| !place.encrypted || m.lock.is_some())))
     };
-    let Some(m) = read(MARK)? else { return Ok(None) };
-    let m = if m.is_none() && place.encrypted { read(MARK_COPY)?.flatten() } else { m };
+    let mut m = read(MARK)?;
+    if place.encrypted && !matches!(m, Some(Some(_))) {
+        // Also when it is gone. The place must not be taken for an empty one, because a new key would then
+        // replace the only one that opens these files.
+        m = read(MARK_COPY)?.or(m);
+    }
+    let Some(m) = m else { return Ok(None) };
     m.map(Some).ok_or_else(|| failed("The file backup.json in the backup is damaged"))
 }
 fn put_mark(place: &Place, m: &Mark) -> io::Result<()> {
