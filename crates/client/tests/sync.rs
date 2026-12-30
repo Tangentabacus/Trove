@@ -835,6 +835,43 @@ async fn leftovers_in_a_subfolder() {
     a.has("Videos/2024/a.mp4", &body(1000, 1)).await;
 }
 
+/// The same in a folder that is deleted on the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn leftovers_in_a_deleted_folder() {
+    let w = World::new().await;
+    fs::create_dir_all(w.files().join("Old/2024")).unwrap();
+    fs::write(w.files().join("Old/2024/a.txt"), "a").unwrap();
+    fs::create_dir_all(w.files().join("Gone")).unwrap();
+    fs::write(w.files().join("Gone/b.txt"), "b").unwrap();
+    let a = Computer::new(&w, &w.admin.token).await;
+    let reader = Computer::new(&w, &w.key("Reader", "viewer").await.token).await;
+    for c in [&a, &reader] {
+        c.has("Old/2024/a.txt", b"a").await;
+        c.has("Gone/b.txt", b"b").await;
+        c.settled().await;
+    }
+    std::os::unix::fs::symlink("nowhere", a.at("Old/2024/link")).unwrap();
+    fs::write(reader.at("Gone/mine.txt"), "mine").unwrap();
+    for c in [&a, &reader] {
+        until("it was seen", || c.status()["folders"][0]["issues"].as_array().is_some_and(|i| i.len() == 1))
+            .await;
+        c.settled().await;
+    }
+    fs::remove_dir_all(w.files().join("Old")).unwrap();
+    fs::remove_dir_all(w.files().join("Gone")).unwrap();
+    for c in [&a, &reader] {
+        until("the files are gone", || !c.at("Old/2024/a.txt").exists() && !c.at("Gone/b.txt").exists()).await;
+        c.settled().await;
+    }
+    assert!(a.at("Old/2024/link").is_symlink());
+    assert!(!a.at("Gone").exists());
+    assert_eq!(fs::read(reader.at("Gone/mine.txt")).unwrap(), b"mine");
+    // The folder with the link comes back, without the file. The viewer's own stays with the viewer.
+    until("it is back", || w.files().join("Old/2024").is_dir() && reader.at("Old/2024").is_dir()).await;
+    assert_eq!(names(&w.files().join("Old/2024")), [""; 0]);
+    assert!(!w.files().join("Gone").exists());
+}
+
 const BLOCK: usize = 4 << 20;
 
 impl Computer {
