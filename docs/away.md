@@ -60,6 +60,7 @@ Other people on the same server need access to the private network as well. Invi
 - A server with `TROVE_PLAIN_HTTP` cannot turn it on, because its proxy decides how it is reached.
 - A server without Docker needs the file `trove-away` from the same release next to `trove-server`.
 - It needs about 50 MB of memory on each side while it is on, and none while it is off.
+- Folders for everyone on a shared computer ([client.md §3](client.md#3-shared-computers)) sync only on the server's own network.
 - One address for everybody without Tailscale (its Funnel) is not offered. That would put the sign-in page on the public internet, which needs a security review first.
 
 ## 7. Tests

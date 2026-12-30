@@ -173,6 +173,10 @@ impl Net {
             self.moved.store(true, Ordering::Relaxed);
         }
     }
+    /// To find out whether this one address works.
+    pub fn only(&self, address: &str) {
+        *lock(&self.addresses) = vec![address.into()];
+    }
     /// The server has another address in the private network, or none any more.
     pub fn set_away(&self, address: Option<&str>) {
         let mut a = lock(&self.addresses);
