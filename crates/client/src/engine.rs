@@ -400,7 +400,7 @@ impl Engine {
         let same = m.afar.as_ref().filter(|(_, a)| *a == afar).map(|(t, _)| *t);
         if joined || old(same, secs) {
             m.afar = Some((Instant::now(), afar.clone()));
-            let net = self.net_of(&Server { addresses: vec![afar], away: None, ..s });
+            let net = self.net_of(&s).only(afar);
             let works = self.away_works.clone();
             let _ = std::thread::Builder::new().name("afar".into()).spawn(move || {
                 let found = answers(&net);

@@ -403,7 +403,7 @@ Until 'the computer hears of it' 30 { (Status).away.address }
 Start-Process "$app\Trove.exe"
 Start-Sleep 4
 Picture '7-away-offered'
-$signin = Trove ask '{\"do\":\"away_sign_in\"}' | ConvertFrom-Json
+$signin = Trove ask '{"do":"away_sign_in"}' | ConvertFrom-Json
 Confirm-SignIn $signin.url
 Until 'it will work away from home' 60 { (Status).away.works -eq $true }
 Picture '7-away-works'
@@ -419,7 +419,7 @@ if ((Get-FileHash "$files\to afar.bin").Hash -ne $there) { throw 'It came down d
 Get-Process trove-away | Select-Object Name, @{ n = 'MB'; e = { [int]($_.WorkingSet64 / 1MB) } } | Format-Table | Out-String | Write-Host
 Restart-With { param($c) $c.server.addresses = @('localhost:18443') }
 if ((Get-Process trove-away).Count -gt 1) { throw 'An old trove-away still runs' }
-Trove ask '{\"do\":\"away\",\"on\":false}' | Out-Null
+Trove ask '{"do":"away","on":false}' | Out-Null
 Until 'it is off' 20 { -not (Get-Process trove-away -ErrorAction SilentlyContinue) }
 
 Say 'It comes back by itself'
