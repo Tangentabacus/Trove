@@ -823,9 +823,11 @@ async fn leftovers_in_a_subfolder() {
         c.choose(&["Videos"], &[]).await;
         until("the file is off this computer", || !c.at("Videos/2024/a.mp4").exists()).await;
         let issues = || c.status()["folders"][0]["issues"].clone();
-        until("it says so", || issues().as_array().is_some_and(|i| i.len() == 1)).await;
-        assert_eq!((&issues()[0]["issue"], &issues()[0]["path"]), (&json!("name_skipped"), &json!("Videos")));
+        // Until the folder is off the disk, it may still tell about the link in it.
+        until("it says so", || issues()[0]["issue"] == "name_skipped").await;
         c.settled().await;
+        assert_eq!(issues().as_array().unwrap().len(), 1);
+        assert_eq!((&issues()[0]["issue"], &issues()[0]["path"]), (&json!("name_skipped"), &json!("Videos")));
     }
     assert!(a.at("Videos/2024/link").is_symlink());
     assert_eq!(fs::read(reader.at("Videos/2024/mine.txt")).unwrap(), b"mine");
