@@ -771,6 +771,20 @@ async fn syncing_a_computer() {
         [Some(&b"hello\n"[..]), None, Some(&b""[..])]
     );
 
+    // A moment in which another file of the same size is in its place does not make it unavailable.
+    let path = w.files().join("hello.txt");
+    fs::write(&path, b"jello\n").unwrap();
+    let back = std::thread::spawn({
+        let path = path.clone();
+        move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            fs::write(path, b"hello\n").unwrap();
+        }
+    });
+    let got = d.call("POST", &w.at("/contents/fetch"), json!({"contents": [small.hash]})).await;
+    assert_eq!(frame::parse(&got.body).unwrap()[0].data, Some(&b"hello\n"[..]));
+    back.join().unwrap();
+
     // One changed block is all that is sent, and the rest is taken from the old file.
     data[5] = 77;
     let (new, needed) = c.upload(&w.folder, &data).await;
