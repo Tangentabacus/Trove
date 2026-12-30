@@ -150,7 +150,7 @@ The dashboard, the client and official tools must always send it. Scripts may le
 
 - `list_folders` returns folders the key has a role on, or all of them with `audit.read`.
 - `get_folder` returns size, file count, health (devices behind, open issues, damaged files, whether its disk is present) and each device's lag.
-- `list_directories` lists directories in the library that are not synced yet.
+- `list_directories` lists directories that are not synced yet: those in the library, and in a container also whatever else is mounted. `name` is what to call one, and `host` the system Trove runs on, for wording advice.
 - `create_folder` takes `name` and makes the caller its owner. With `directory`, it adopts an existing directory in place. That needs `admin`, because it gives access to files already there.
 - `remove_folder` stops syncing a folder. All files stay where they are, on the server and on every device. Old versions and trash go after `retention_days`. Adding it back means adopting the directory, after which devices join it again.
 - `list_holds` returns the mass changes that wait for an answer ([protocol.md §6.5](protocol.md#65-mass-changes)): `hold_id`, folder, device, `kind` (`damaged`, `changed` or `deleted`), the number of `files` and up to 20 `paths`. A key sees those of its own computers and of the folders it owns, and an admin sees all.

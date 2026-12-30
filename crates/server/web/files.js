@@ -1,5 +1,5 @@
 // The file manager.
-import { api, all, h, add, icon, button, toast, attempt, dialog, confirm, form, field, menu, query, words, size, count, moment, ago, date, save } from '/lib.js';
+import { api, all, h, add, icon, button, toast, attempt, dialog, confirm, form, field, menu, query, words, size, count, moment, ago, date, save, moreShares } from '/lib.js';
 import { upload, gather, chosen } from '/upload.js';
 import { share, folderRights } from '/share.js';
 import { rewind, holds, question } from '/rewind.js';
@@ -451,11 +451,12 @@ async function details(folder, reload) {
 
 export async function addFolder(me, done) {
   const admin = me.scopes.includes('admin');
-  const dirs = admin ? (await attempt(() => api('GET', 'library')))?.items ?? [] : [];
+  const library = admin ? await attempt(() => api('GET', 'library')) : null, dirs = library?.items ?? [], more = moreShares(library?.host);
   const made = await form('Add a folder', [
     field('Name', h('input', { name: 'name', autocomplete: 'off', placeholder: 'Family' })),
     dirs.length > 0 && field('Use what is already on the server', h('select', { name: 'directory' }, h('option', { value: '' }, 'No, start with an empty folder'),
-      dirs.map(d => h('option', { value: d.directory }, `${d.name} (${d.items >= 1000 ? '1,000 or more' : d.items} items)`))), 'Nothing in it is copied or moved. Other programs can go on using it.'),
+      dirs.map(d => h('option', { value: d.directory }, `${d.name} (${d.items >= 1000 ? '1,000 items or more' : count(d.items, 'item')})`))), 'Nothing in it is copied or moved. Other programs can go on using it.'),
+    more && h('details', h('summary', 'The share I want is not listed'), h('p.small', more)),
   ], 'Add', v => {
     const d = dirs.find(d => d.directory === v.directory);
     return api('POST', 'folders', { name: v.name.trim() || d?.name || '', ...(d && { directory: d.directory }) });

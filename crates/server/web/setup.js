@@ -1,6 +1,6 @@
 // The first visit: a few questions, all of them already answered.
 import { bringBack } from '/backup.js';
-import { api, h, button, words, field, size, count, newKey } from '/lib.js';
+import { api, h, button, words, field, size, count, newKey, moreShares } from '/lib.js';
 
 export function setup(root, finished) {
   let code = '', found, answers = {}, made;
@@ -60,11 +60,7 @@ export function setup(root, finished) {
   ], { run: v => { Object.assign(answers, v); found.places.filter(p => p.usable).length > 1 || found.places[0]?.note ? place() : first(); } }, hello);
 
   const place = () => {
-    const other = {
-      unraid: 'To use another share, edit the Trove container, add a path with the container path /data/files/ and a name such as Media, and choose the share as the host path. It is then offered here as an existing directory.',
-      synology: 'To use another shared folder, edit the container in Container Manager and add it under Volume with the path /data/files/ and a name such as Media. It is then offered here as an existing directory.',
-      docker: 'To use another directory, add -v /path/on/the/server:/data/files/Media when starting the container. It is then offered here as an existing directory.',
-    }[found.host];
+    const other = moreShares(found.host);
     page(3, 'Where files live', [
       h('p', 'New folders are made here, as ordinary directories.'),
       found.places.map(p => h('label.choice', h('input', { type: 'radio', name: 'library', value: p.path, checked: p.path === answers.library, disabled: !p.usable, required: true }),

@@ -236,3 +236,10 @@ export function newKey(made, about) {
     h('div.row', button('Copy', () => copy(made.secret)), button('Download', () => save(`trove-key-${made.label.replace(/[^\w-]+/g, '-')}.txt`, text))),
   ];
 }
+
+// How to let Trove reach more of the server's own shares, by the system it runs on.
+export const moreShares = host => ({
+  unraid: 'In Unraid, click the Trove icon and choose Edit. Pick the share in an empty field called Share. If there is none, press “Add another Path, Port, Variable, Label or Device”, choose Path, set the container path to a name such as /media, and pick the share as the host path. Press Apply, then come back here. The share is then in the list.',
+  synology: 'Edit the container in Container Manager and add the shared folder under Volume, with a path such as /media. Then come back here. It is then in the list.',
+  docker: 'Add -v /path/on/the/server:/media when starting the container, or the same line under volumes in the compose file. Then come back here. It is then in the list.',
+}[host]);

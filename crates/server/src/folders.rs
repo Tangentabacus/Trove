@@ -7,7 +7,7 @@ use crate::{
     event::Event,
     index::{self, Folder},
     keys::{at, clean_label},
-    library,
+    library, machine, mounts,
     ops::Call,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -149,17 +149,22 @@ fn allowed(app: &App, c: &Connection, dir: &Path) -> Result<PathBuf> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return no("it does not exist"),
         Err(e) => return no(&e.to_string()),
     };
-    let mut inside = false;
+    // A mount outside the library is a folder as a whole.
+    let mut inside = mounts::given(app).contains(&real);
     for r in roots(app, c)? {
         // The library itself holds folders, and is not one, unless somebody chose it for that.
         inside |= fs::canonicalize(&r).is_ok_and(|r| real.starts_with(&r) && real != r);
     }
     if !inside {
-        return Err(ApiError::invalid(format!("{} is not in the library", dir.display()))
-            .hint("In Docker, mount it at /data/files/<name>. Otherwise run trove-server add-library on the server."));
+        return Err(ApiError::invalid(format!("{} is not in the library", dir.display())).hint(
+            "In Docker, mount it into the container. Otherwise run trove-server add-library on the server.",
+        ));
     }
     if real.components().any(|p| p.as_os_str() == ".trove") {
         return no("it belongs to Trove itself");
+    }
+    if mounts::holds(&real, &app.data) {
+        return no("Trove's own data is in it. Choose a directory beside that, or a single share");
     }
     for f in live(c)? {
         let other = PathBuf::from(&f.directory);
@@ -169,7 +174,12 @@ fn allowed(app: &App, c: &Connection, dir: &Path) -> Result<PathBuf> {
                 format!("{} is already the folder {}.", dir.display(), f.name),
             ));
         }
-        if real.starts_with(&other) || other.starts_with(&real) {
+        // Two folders over the same files would undo each other's work.
+        if real.starts_with(&other)
+            || other.starts_with(&real)
+            || mounts::holds(&other, &real)
+            || mounts::holds(&real, &other)
+        {
             return no(&format!("it overlaps with the folder {}", f.name));
         }
     }
@@ -313,13 +323,13 @@ pub fn remove_folder(call: &Call, tx: &mut Tx) -> Result<Value> {
     Ok(v)
 }
 
-/// Directories that could be made into folders: those directly in the library, and what is mounted below.
+/// Directories that could be made into folders: those directly in the library, and what else was mounted.
 pub fn unsynced(app: &App, c: &Connection) -> Result<Vec<Value>> {
     let taken = live(c)?;
-    let mut out = Vec::new();
-    for root in roots(app, c)? {
-        let Ok(real) = fs::canonicalize(&root) else { continue };
-        let mut names: Vec<PathBuf> = fs::read_dir(&real)
+    let roots: Vec<PathBuf> = roots(app, c)?.iter().filter_map(|r| fs::canonicalize(r).ok()).collect();
+    let mut all: Vec<PathBuf> = Vec::new();
+    for real in &roots {
+        let mut names: Vec<PathBuf> = fs::read_dir(real)
             .into_iter()
             .flatten()
             .flatten()
@@ -327,19 +337,23 @@ pub fn unsynced(app: &App, c: &Connection) -> Result<Vec<Value>> {
             .map(|e| e.path())
             .collect();
         names.sort();
-        for p in names.into_iter().filter(|p| !taken.iter().any(|f| Path::new(&f.directory).starts_with(p))) {
-            let Some(text) = p.to_str() else { continue };
-            let items = fs::read_dir(&p).map(|d| d.take(1000).count()).unwrap_or(0);
-            out.push(
-                json!({"directory": text, "name": p.file_name().and_then(|n| n.to_str()), "items": items}),
-            );
+        all.append(&mut names);
+    }
+    all.extend(mounts::given(app).into_iter().filter(|m| !roots.iter().any(|r| r.starts_with(m))));
+    let mut out: Vec<Value> = Vec::new();
+    for p in all.into_iter().filter(|p| !taken.iter().any(|f| Path::new(&f.directory).starts_with(p))) {
+        let Some(text) = p.to_str().filter(|_| !mounts::holds(&p, &app.data)) else { continue };
+        if out.iter().any(|v| v["directory"] == text) {
+            continue;
         }
+        let items = fs::read_dir(&p).map(|d| d.take(1000).count()).unwrap_or(0);
+        out.push(json!({"directory": text, "name": mounts::name(&p), "items": items}));
     }
     Ok(out)
 }
 
 pub fn list_directories(call: &Call, c: &Connection) -> Result<Value> {
-    Ok(json!({"items": unsynced(&call.app, c)?, "next": null}))
+    Ok(json!({"items": unsynced(&call.app, c)?, "next": null, "host": machine::host()}))
 }
 
 pub fn list_access(call: &Call, c: &Connection) -> Result<Value> {

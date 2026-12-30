@@ -64,7 +64,7 @@ fn choices(app: &App, c: &Connection) -> Result<Vec<Value>> {
     let disks: HashSet<u64> = used.iter().filter_map(|p| fs::metadata(p).ok()).map(|m| m.dev()).collect();
     let mut out: Vec<Value> = Vec::new();
     let extra = lock(&app.backup.extra).clone();
-    for m in extra.into_iter().chain(crate::setup::mounts_for_files()) {
+    for m in extra.into_iter().chain(crate::mounts::for_files()) {
         if used.iter().any(|u| u.starts_with(&m) || m.starts_with(u))
             || out.iter().any(|v| v["path"] == json!(m))
         {

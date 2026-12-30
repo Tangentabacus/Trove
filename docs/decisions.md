@@ -266,6 +266,13 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 
 **A new place, not a conversion.** Encrypting what is there would leave a mix whenever it breaks off, and for a while no backup that is whole.
 
+### D43. Whatever is mounted is offered
+**Changes** "mount it at `/data/files/<name>`" as the only way to bring a share. It is easy to miss, and a share mounted at any other path was silently not there. In a container, everything that is mounted for files is now offered under **Add a folder**, except Trove's own data and backups. An admin key still cannot reach the rest of the machine, because only somebody on the server can mount things. *Simple.*
+
+**One field for each share, not `/mnt/user` in one.** The Unraid template has five empty fields. Mounting all shares at once would save a step, but then Trove could reach every share, its own data and that of other programs included. The fields are called Share 1 to 5, and Trove shows each share under its own name, which it reads from the list of mounts. *Secure, simple.*
+
+**Never the same files twice.** Two folders over the same files, or one around the other, are refused even if they were mounted separately. So is a share that holds Trove's own data. *Durable.*
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.

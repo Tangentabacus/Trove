@@ -57,6 +57,7 @@ Trove switches between home and away by itself. Your files stay encrypted betwee
 
 ## Good to know
 
+- **Sync what you already have.** Add a share or directory to the container, for example with `-v /path/to/media:/media`, or in an empty **Share** field on Unraid. Then press **Add a folder** and choose it. Nothing in it is copied or moved.
 - **Keep a second copy.** Under **Backup**, Trove copies everything to another disk, a network share or cloud storage (S3) every night, as ordinary files, and checks that it can be read. For cloud storage, you can have it encrypted with a password of your own. For a disk or share, add `-v /path/of/the/disk:/backup` to the first command. After a disaster, install Trove anywhere and choose **Bring a server back** on its first page.
 - Trove is new. Keep another backup of anything you cannot lose.
 - One file that cannot sync never holds up the others. Trove lists it and says why.

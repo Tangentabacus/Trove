@@ -23,6 +23,7 @@ pub mod logger;
 pub mod machine;
 pub mod mcp;
 pub mod mdns;
+pub mod mounts;
 pub mod net;
 pub mod ops;
 pub mod problems;
