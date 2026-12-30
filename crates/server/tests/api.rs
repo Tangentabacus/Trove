@@ -1301,6 +1301,12 @@ async fn sharing_one_directory() {
     let zip = a.with("").raw("GET", &two, &[], "").await.body;
     let has = |z: &[u8], n: &str| z.windows(n.len()).any(|w| w == n.as_bytes());
     assert!(has(&zip, "photo.png") && has(&zip, "plan.txt"));
+    // The name of the zip does not tell what the shared item is in.
+    let l = vera.post(&format!("{s}/entries/{trip}/link"), json!({"also": [plan]})).await;
+    let path = l["path"].as_str().unwrap();
+    assert!(path.ends_with("/Journey.zip"), "{path}");
+    let named = a.with("").raw("GET", path, &[], "").await;
+    assert!(named.header("content-disposition").contains("Journey.zip"));
     a.patch(&w.at(&format!("/entries/{day}")), json!({"parent_id": out})).await;
     let zip = a.with("").raw("GET", &two, &[], "").await.body;
     assert!(!has(&zip, "photo.png") && has(&zip, "plan.txt"));
