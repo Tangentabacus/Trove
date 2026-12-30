@@ -7,6 +7,8 @@ const W = require('path').join(require('os').tmpdir(), 'trove-browser-test');
 const D = W + '/data';
 const shot = async (p, n) => p.screenshot({ path: `${W}/${n}.png` });
 const WINDOWS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+// Stands in for Tailscale's service (docs/away.md §7).
+const TAILSCALE = 'http://127.0.0.1:8498';
 let failed = 0;
 (async () => {
   fs.rmSync(W, { recursive: true, force: true });
@@ -14,9 +16,10 @@ let failed = 0;
   fs.writeFileSync(D + '/files/Existing/a.txt', 'hello');
   fs.writeFileSync(D + '/files/Existing/Sub/b.md', '# b');
   const srv = spawn(process.argv[2] ?? 'target/debug/trove-server', [], {
-    env: { ...process.env, TROVE_DATA: D, TROVE_LISTEN: '127.0.0.1:8499', TROVE_SETUP_CODE: 'test-code-1234' },
+    env: { ...process.env, TROVE_DATA: D, TROVE_LISTEN: '127.0.0.1:8499', TROVE_SETUP_CODE: 'test-code-1234', TROVE_AWAY_CONTROL: TAILSCALE },
     stdio: ['ignore', fs.openSync(`${W}/log`, 'w'), fs.openSync(`${W}/log2`, 'w')],
   });
+  const testnet = process.env.TROVE_AWAY_TESTNET && spawn(process.env.TROVE_AWAY_TESTNET, ['127.0.0.1:8498'], { stdio: 'ignore' });
   let b;
   try {
     await new Promise(r => setTimeout(r, 2500));
@@ -680,6 +683,58 @@ let failed = 0;
       if (o > 1200) throw Error('too wide');
       await c5.close();
     });
+    await step('alerts', async () => {
+      const got = [];
+      const ntfy = require('http').createServer((q, r) => { let b = ''; q.on('data', d => { b += d; }); q.on('end', () => { got.push(JSON.parse(b)); r.end('{}'); }); });
+      await new Promise(r => ntfy.listen(8497, '127.0.0.1', r));
+      await p.click('.side a:has(span:text-is("Settings"))');
+      const row = t => p.locator('.card:has(h2:text-is("Alerts")) .row.between', { has: p.locator(`b:text-is("${t}")`) });
+      if (/null|undefined/.test(await p.locator('main').innerText())) throw Error('something is missing');
+      await row('Phone').getByRole('button', { name: 'Set up' }).click();
+      const topic = await p.textContent('dialog b.mono');
+      if (!/^trove-[a-z2-90]{14}$/.test(topic)) throw Error(topic);
+      await shot(p, 'alerts-phone');
+      await p.click('dialog summary');
+      await p.fill('dialog [name=url]', `http://127.0.0.1:8497/${topic}`);
+      await p.click('dialog button[type=submit]');
+      await p.waitForSelector('.toast:has-text("It should reach your phone")');
+      if (got[0]?.topic !== topic) throw Error(JSON.stringify(got));
+      await row('Email').getByRole('button', { name: 'Set up' }).click();
+      await p.fill('dialog [name=user]', 'sam@gmail.com');
+      await p.fill('dialog [name=password]', 'abcd efgh');
+      await p.waitForSelector('dialog a[href*=apppasswords]');
+      if (await p.inputValue('dialog [name=host]') !== 'smtp.gmail.com') throw Error('no server');
+      await shot(p, 'alerts-email');
+      await p.fill('dialog [name=user]', 'sam@mail.invalid');
+      await p.press('dialog [name=user]', 'Tab');
+      await p.fill('dialog [name=host]', 'mail.invalid');
+      await p.click('dialog button[type=submit]');
+      await p.waitForSelector('.toast.bad:has-text("The email was not sent")', { timeout: 25000 });
+      await row('Email').locator('.bad').waitFor();
+      await p.locator('.card:has(h2:text-is("Alerts"))').scrollIntoViewIfNeeded();
+      await shot(p, 'alerts');
+      for (const t of ['Email', 'Phone']) {
+        await row(t).getByRole('button', { name: 'Turn off' }).click();
+        await row(t).getByRole('button', { name: 'Set up' }).waitFor();
+      }
+      ntfy.close();
+    });
+    await step('away from home', async () => {
+      if (!testnet) return console.log('   left out: TROVE_AWAY_TESTNET is not set');
+      await p.click('.side a:has(span:text-is("Settings"))');
+      await shot(p, 'away-off');
+      await p.click('#away button:text-is("Turn on")');
+      const url = await p.getAttribute('#away a:text-is("Sign in to Tailscale")', 'href', { timeout: 20000 });
+      await shot(p, 'away-sign-in');
+      const r = await fetch(`${TAILSCALE}/confirm?url=${encodeURIComponent(url)}`);
+      if (!r.ok) throw Error('nobody asked for ' + url);
+      await p.waitForSelector('#away :text("can be reached from anywhere")', { timeout: 30000 });
+      await p.locator('#away').scrollIntoViewIfNeeded();
+      await shot(p, 'away-on');
+      await p.click('#away button:text-is("Turn off")');
+      await p.click('dialog button:text-is("Turn off")');
+      await p.waitForSelector('#away button:text-is("Turn on")', { timeout: 20000 });
+    });
     await step('sign out', async () => {
       await p.click('.side a:has(span:text-is("Settings"))');
       await p.click('button:has-text("Sign out")');
@@ -693,6 +748,7 @@ let failed = 0;
   } finally {
     await b?.close();
     srv.kill('SIGTERM');
+    testnet?.kill?.();
     process.exitCode = failed ? 1 : 0;
   }
 })();

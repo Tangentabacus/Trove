@@ -2,7 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use serde_json::{Value, json};
-use trove_client::{Result, VERSION, cloud, config, control::Remote, engine::Engine, system};
+use trove_client::{Result, VERSION, cloud, config, control::Remote, engine::Engine, shared, system};
 
 const HELP: &str = "trove-engine keeps folders of this computer in sync with a Trove server.
 
@@ -19,6 +19,9 @@ const HELP: &str = "trove-engine keeps folders of this computer in sync with a T
   sync                       check everything now
   autostart on|off           start by itself
   disconnect                 forget the server; all files stay, except those that are online only
+  everyone status            how it goes with the folders for everybody on this computer
+  everyone JSON              change something about them, as an administrator: share, remove_folder,
+                             pause, resume, uninstall and what `ask` knows
   detach                     make on-demand folders ordinary ones again, before Trove is uninstalled
   quit";
 
@@ -41,10 +44,22 @@ fn main() {
         }
         std::process::exit(0);
     }
+    match a[..] {
+        // These three are for Windows and for the window, see `trove_client::shared`.
+        ["shared", "service"] => return shared::run_service(),
+        ["shared", "for", port, secret] => return shared::serve_request(&format!("{port} {secret}")),
+        ["shared", "uninstall"] => {
+            shared::elevated(&json!({"do": "uninstall"}));
+            return;
+        }
+        _ => {}
+    }
     system::console();
     let full = |p: &str| std::path::absolute(p).unwrap_or_else(|_| p.into());
+    let for_all = a.first() == Some(&"everyone");
     let ask = match a[..] {
-        ["ask", what] => match serde_json::from_str(what) {
+        ["everyone", "status"] => json!({"do": "status"}),
+        ["ask" | "everyone", what] => match serde_json::from_str(what) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("error: that is not JSON: {e}");
@@ -79,7 +94,15 @@ fn main() {
         ["--version" | "version"] => return println!("trove-engine {VERSION}"),
         _ => return println!("{HELP}"),
     };
-    let answer = || -> Result<Value> { Remote::open(&home)?.ask(&ask) };
+    let answer = || -> Result<Value> {
+        if !for_all {
+            return Remote::open(&home)?.ask(&ask);
+        }
+        if a[1] != "status" {
+            return Ok(shared::elevated(&ask));
+        }
+        Remote::open(&shared::dir().ok_or("there is no such thing here")?)?.ask(&ask)
+    };
     match answer() {
         Ok(v) if v["error"].is_null() => {
             println!("{}", serde_json::to_string_pretty(&v["ok"]).unwrap_or_default());

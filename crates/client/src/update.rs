@@ -35,6 +35,17 @@ pub struct Update {
     pub file: String,
     pub size: u64,
     pub sha256: String,
+    /// The background program by itself, for the service that works for everybody on a computer. It cannot run
+    /// the installer, which is for one user. Older releases do not have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<Part>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Part {
+    pub file: String,
+    pub size: u64,
+    pub sha256: String,
 }
 
 /// What the user wants, and what was tried. Only the window's program writes it.
@@ -191,11 +202,20 @@ impl Source {
             .verify(about.as_bytes(), &sig)
             .map_err(|_| "the update is not from the makers of Trove")?;
         let u: Update = serde_json::from_str(about)?;
-        let plain = |c: char| c.is_ascii_alphanumeric() || "-._".contains(c);
-        if parts(&u.version).is_none() || !u.file.ends_with(".exe") || !u.file.chars().all(plain) {
+        let plain = |f: &str| {
+            f.ends_with(".exe") && f.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c))
+        };
+        let part = u.engine.as_ref().is_none_or(|e| plain(&e.file));
+        if parts(&u.version).is_none() || !plain(&u.file) || !part {
             return Err("the update has a strange name".into());
         }
         Ok(u)
+    }
+
+    /// Downloads the background program by itself, and returns where it is.
+    pub fn fetch_engine(&self, u: &Update, home: &Path) -> Result<PathBuf> {
+        let e = u.engine.clone().ok_or("this release has no program for the service")?;
+        self.fetch(&Update { file: e.file, size: e.size, sha256: e.sha256, engine: None, ..u.clone() }, home)
     }
 
     /// Downloads the installer, unless it is here already, and returns where it is.

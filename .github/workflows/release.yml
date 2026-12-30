@@ -12,6 +12,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: away/go.mod
+          cache-dependency-path: away/go.sum
       - run: deploy\windows\build.ps1
       - uses: actions/upload-artifact@v7
         with:
@@ -25,6 +29,10 @@ jobs:
       - uses: actions/checkout@v7
       - name: The tag must match the version in Cargo.toml
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: away/go.mod
+          cache-dependency-path: away/go.sum
       - run: for t in x86_64 aarch64 i686; do deploy/build.sh $t; done
       - uses: actions/download-artifact@v8
         with:
@@ -58,7 +66,7 @@ jobs:
           [ -n "$UPDATE_KEY" ] || { echo "::error::The secret UPDATE_KEY is missing, so the app will not offer this release. Add it, then run this job again."; exit 1; }
           grep -q "KEY: &str = \"$(deploy/windows/sign.sh --public)\"" crates/client/src/update.rs ||
             { echo "::error::UPDATE_KEY does not belong to the key in crates/client/src/update.rs, so the app would refuse this release."; exit 1; }
-          deploy/windows/sign.sh dist/Trove-Setup-*.exe > windows.update
+          deploy/windows/sign.sh dist/Trove-Setup-*.exe dist/trove-engine-*.exe > windows.update
           gh release upload "$GITHUB_REF_NAME" windows.update --clobber
         env:
           GH_TOKEN: ${{ github.token }}

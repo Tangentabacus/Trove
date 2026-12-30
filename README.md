@@ -39,6 +39,15 @@ Trove then runs in the background and starts by itself when you sign in. The ico
 
 The app and the server do not need to have the same version. Update them in any order, whenever it suits you.
 
+## 3. Away from home
+
+Your computers can keep syncing from any other network, without changes to your router. Trove uses [Tailscale](https://tailscale.com) for this, which is free for personal use, and brings everything it needs.
+
+1. On the server's page, open **Settings**, press **Turn on** under **Away from home**, and sign in to Tailscale.
+2. In Trove on each computer, press **Set up** when it offers this, and sign in with the same account.
+
+Trove switches between home and away by itself. Your files stay encrypted between your computer and your server, and nothing is opened to the internet. [How it works](docs/away.md)
+
 ## Keys and computers
 
 - **A key is a person.** You sign in with it, and it decides which folders you may open.
@@ -50,6 +59,7 @@ The app and the server do not need to have the same version. Update them in any 
 
 - Trove is new. Keep a backup of anything you cannot lose.
 - One file that cannot sync never holds up the others. Trove lists it and says why.
+- Several people use one Windows computer? Tick **For everyone who uses this computer** when you add a folder. They all use one copy of it, and only you have to set it up. Windows asks for an administrator once.
 - On Windows, every file shows up at once and downloads when you open it. Right-click a file or folder and choose **Always keep on this device** to have it without a connection, or **Free up space** to keep it on the server only.
 - When the disk gets full, Trove frees the files you have not used for longest. They stay on the server.
 - Some things are [not there yet](docs/client.md#10-what-is-there-so-far).
@@ -58,9 +68,9 @@ The app and the server do not need to have the same version. Update them in any 
 
 ```
 docker build -t trove .                   # the server image
-cargo test                                # everything but the browser
+cargo test                                # everything but the browser and access from afar, see docs/away.md
 node crates/server/tests/browser.cjs      # the browser app; needs Playwright
-deploy\windows\build.ps1                  # on Windows: the app and its installer; needs Inno Setup 6
+deploy\windows\build.ps1                  # on Windows: the app and its installer; needs Go and Inno Setup 6
 ```
 
 The specification is in [docs/](docs/README.md). Where it and the code disagree, one of them is a bug.

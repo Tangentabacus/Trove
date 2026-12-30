@@ -50,6 +50,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ("server.file_damaged", "The disk damaged a file; it is withheld until a good copy arrives"),
     ("server.file_healed", "A damaged file was replaced by a good copy"),
     ("server.disk_low", "Free space is below the limit, so uploads are refused"),
+    ("server.alert", "People were told about problems by email or phone, or that failed"),
     ("server.error", "Internal error"),
 ];
 

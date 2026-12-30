@@ -2,6 +2,9 @@
 //!
 //! The port and a secret are in a file that only this user can read. Each side proves that it knows the
 //! secret, so no other user of the computer can ask for anything, or pretend to be the engine.
+//!
+//! The engine that works for everybody on a computer has two such files. One is for administrators, and one
+//! that everybody can read gives little more than a look at how it goes ([`Engine::handle_anyone`]).
 
 use crate::{Result, config, engine::Engine};
 use serde_json::{Value, json};
@@ -22,7 +25,8 @@ fn proof(secret: &str) -> String {
     block_hash(format!("engine {secret}").as_bytes()).to_string()
 }
 
-pub fn serve(engine: &Arc<Engine>, home: &Path) -> Result<()> {
+/// `anyone` is for the file that every user of the computer can read.
+pub fn serve(engine: &Arc<Engine>, home: &Path, anyone: bool) -> Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let secret = secret::new("");
     config::write_whole(&home.join(FILE), format!("{} {secret}", listener.local_addr()?.port()).as_bytes())?;
@@ -30,14 +34,15 @@ pub fn serve(engine: &Arc<Engine>, home: &Path) -> Result<()> {
     std::thread::Builder::new().name("control".into()).spawn(move || {
         for s in listener.incoming().flatten() {
             let (engine, secret) = (engine.clone(), secret.clone());
-            let _ =
-                std::thread::Builder::new().name("control".into()).spawn(move || talk(&engine, s, &secret));
+            let _ = std::thread::Builder::new()
+                .name("control".into())
+                .spawn(move || talk(&engine, s, &secret, anyone));
         }
     })?;
     Ok(())
 }
 
-fn talk(engine: &Engine, mut s: TcpStream, secret: &str) -> Result<()> {
+fn talk(engine: &Engine, mut s: TcpStream, secret: &str, anyone: bool) -> Result<()> {
     s.set_nodelay(true)?;
     writeln!(s, "{}", proof(secret))?;
     let mut lines = BufReader::new(s.try_clone()?);
@@ -55,6 +60,7 @@ fn talk(engine: &Engine, mut s: TcpStream, secret: &str) -> Result<()> {
             return Ok(());
         }
         let answer = match serde_json::from_str::<Value>(&line) {
+            Ok(v) if anyone => engine.handle_anyone(&v),
             Ok(v) => engine.handle(&v),
             Err(e) => Err(("invalid", format!("That is not JSON: {e}"))),
         };
@@ -63,7 +69,7 @@ fn talk(engine: &Engine, mut s: TcpStream, secret: &str) -> Result<()> {
             Err((code, message)) => json!({"error": {"code": code, "message": message}}),
         };
         writeln!(s, "{answer}")?;
-        if line.contains("\"quit\"") && answer["ok"] == "bye" {
+        if !anyone && line.contains("\"quit\"") && answer["ok"] == "bye" {
             engine.leave();
         }
     }

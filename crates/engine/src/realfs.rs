@@ -46,6 +46,20 @@ impl RealFs {
         self.readers.store(n.max(1), Ordering::Relaxed);
     }
 
+    /// The directory that is open, as [`identity`] tells it.
+    pub fn place(&self) -> io::Result<(u64, u64)> {
+        let s = rfs::fstat(&self.dir)?;
+        #[allow(clippy::useless_conversion, reason = "the types differ between systems")]
+        Ok((s.st_dev.into(), s.st_ino.into()))
+    }
+    // Folders for everybody on a computer are only there on Windows so far (docs/client.md §3).
+    pub fn share(&mut self, _: bool) -> io::Result<()> {
+        Ok(())
+    }
+    pub fn open_up_all(&self, _: &std::sync::atomic::AtomicBool) -> io::Result<()> {
+        Ok(())
+    }
+
     // On-demand files are only there on Windows so far (docs/client.md §7).
     pub fn set_on_demand(&self, _: bool) {}
     pub fn fill(&self, _: &str) -> io::Result<()> {

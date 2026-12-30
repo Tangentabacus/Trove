@@ -2,8 +2,10 @@
 //! tool manifest, `/mcp` and `/ai-guide` are all made from it.
 
 use crate::{
+    alerts,
     app::App,
     auth::{Caller, Who},
+    away,
     db::Tx,
     error::{ApiError, Result},
     event::Actor,
@@ -381,9 +383,31 @@ ops! {
          b("tls_names", Texts, "Extra names and addresses for the certificate"),
          b("trusted_proxies", Texts, "Addresses whose forwarded headers are believed"),
          b("mdns", Flag, "Announce the server on the local network")], W(status::update_config);
+    get_away GET "/api/v1/away", "admin", Read, no, API,
+        "Whether computers can reach the server away from home, through its own Tailscale.",
+        "state (off, starting, sign_in, approve, on or unavailable), on, why_not, address, name, account, expires_at, sign_in_url and trouble.",
+        [], R(away::get_away);
+    update_away PATCH "/api/v1/away", "admin", High, no, "config.updated",
+        "Turn access away from home on or off, or ask for a new sign_in_url. Whoever opens that address takes the server into their Tailscale network.",
+        "The same as get_away.",
+        [b("on", Flag, "Whether the server joins the owner's Tailscale network. Turning it off also signs it out there"),
+         b("sign_in", Flag, "Ask Tailscale for an address to sign in at again")], Raw(away::update_away);
     create_snapshot POST "/api/v1/snapshot", "admin", Low, yes, "server.snapshot",
         "Write a backup snapshot of the database now. One is also written every night.", "bytes and ms.",
         [], Raw(status::create_snapshot);
+    get_alerts GET "/api/v1/alerts", "admin", Read, yes, API,
+        "Where the server sends word of serious problems. The problems themselves are in get_status.",
+        "email and push, each null if it is not used, and failed: the ways that did not work the last time, with the reason.",
+        [], R(alerts::get_alerts);
+    update_alerts PATCH "/api/v1/alerts", "admin", High, no, "config.updated",
+        "Choose where alerts go: by email, to a phone through ntfy, both or neither. Null turns a way off.", "The same as get_alerts, without failed.",
+        [b("email", Json(r#"{"type":"object","required":["to","host"],"properties":{"to":{"type":"string"},"host":{"type":"string"},"port":{"type":"integer"},"user":{"type":"string"},"password":{"type":"string"},"from":{"type":"string"}}}"#),
+           "The recipient, and the mail server that sends it").or_null(),
+         b("push", Json(r#"{"type":"object","required":["url"],"properties":{"url":{"type":"string"}}}"#),
+           "The address of an ntfy topic, such as https://ntfy.sh/a-long-secret-name").or_null()], W(alerts::update_alerts);
+    test_alerts POST "/api/v1/alerts/test", "admin", Low, yes, "server.alert",
+        "Send a test message by every way that is set up.", "For email and phone, whether it was sent, and if not, why.",
+        [], Raw(alerts::test_alerts);
 
     // Self, keys and devices
     get_self GET "/api/v1/self", "any", Read, yes, API,

@@ -10,14 +10,16 @@ The test for every goal: **scrappy, universal, and it just works.** The same fil
 | [protocol.md](protocol.md) | Sync protocol: entries, blocks, batches, conflicts, client algorithm |
 | [platforms.md](platforms.md) | Servers, computers and browsers supported, the browser app, and the build order |
 | [client.md](client.md) | How the client runs: background service, shared computers, staying connected, Desktop and Documents |
+| [away.md](away.md) | Reaching the server from other networks, through Tailscale |
 | [storage.md](storage.md) | How the server keeps files as ordinary files; old versions, verification, backup |
 | [schema.sql](schema.sql) | The server's SQLite schema |
 | [keys.md](keys.md) | Keys, devices, scopes, roles; issue → use → roll → revoke; TLS and pairing |
 | [events.md](events.md) | Event log schema and the full list of event types |
+| [alerts.md](alerts.md) | What counts as a problem, and how people hear of it by email or phone |
 | [api.md](api.md) | Every HTTP operation, who may call it, how dangerous it is, and every error code |
 | [ai-guide.md](ai-guide.md) | Format of `/ai-guide`, the tool manifest and the MCP endpoint |
 
-Each fact has one home. Other documents link to it and do not restate it. If two documents disagree, the home wins: operations and errors in `api.md`, event types in `events.md`, tables in `schema.sql`, permissions in `keys.md`, sync behaviour in `protocol.md`, how the client runs in `client.md`.
+Each fact has one home. Other documents link to it and do not restate it. If two documents disagree, the home wins: operations and errors in `api.md`, problems and alerts in `alerts.md`, event types in `events.md`, tables in `schema.sql`, permissions in `keys.md`, sync behaviour in `protocol.md`, how the client runs in `client.md`.
 
 "Must" is a requirement that a test has to cover. "Should" is a default that needs a reason to break.
 
