@@ -3,8 +3,10 @@
 //! `trove-engine` is this library with a command line. The window and other programs talk to it through
 //! [`control`].
 
+pub mod cloud;
 pub mod config;
 pub mod control;
+pub mod demand;
 pub mod disk;
 pub mod engine;
 pub mod folder;
@@ -15,6 +17,7 @@ pub mod store;
 pub mod system;
 pub mod transfer;
 pub mod trust;
+pub mod update;
 pub mod watch;
 
 pub use trove_engine::{Error, Result};

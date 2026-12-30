@@ -38,6 +38,12 @@ pub struct Folder {
     pub folder_id: String,
     pub name: String,
     pub path: PathBuf,
+    /// Whether files may be online only, where the system can do that (docs/client.md §7).
+    #[serde(default = "yes")]
+    pub on_demand: bool,
+}
+fn yes() -> bool {
+    true
 }
 
 /// Where Trove keeps its own data on this computer.

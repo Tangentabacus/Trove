@@ -148,16 +148,16 @@ Docker on those systems hides file events, which ordinary files on the server de
 From the owner, 2026-12-29: the same server for a 2004 PC and a 64-core workstation. Trove measures the machine and adapts, so there are no performance settings, and setup asks only about things that are a matter of preference: names, places, how long to keep old files. A 32-bit x86 build is included because the oldest machines need it. It costs a build target and a test run. *Simple, fast.*
 
 ### D29. Open source when it is ready
-From the owner, 2026-12-29: Trove will be open source. Until the repository is made public, it is prepared as if it already were.
+From the owner, 2026-12-29: Trove will be open source. The repository is public since that day.
 
 | What | Where |
 |---|---|
-| Code, specification and issues | The GitHub repository. Private for now |
+| Code, specification and issues | The GitHub repository |
 | Server image | `ghcr.io/tangentabacus/trove`, public from the first release, so installing needs no sign-in |
-| Programs for each platform, with checksums | GitHub Releases. They can be downloaded without signing in only once the repository is public |
-| Unraid template | Community Applications, once the repository is public. Until then, added by hand |
+| Programs for each platform, with checksums | GitHub Releases |
+| Unraid template | Community Applications later. Until then, added by hand |
 
-Nothing personal or secret goes into the code, the history, the image or the logs of a build. Dependencies must have licences that allow use under Apache 2.0, which is suggested because it is permissive, common for Rust projects and includes a patent grant. The history is checked for secrets and personal details before the repository is opened, because that cannot be undone. *Simple, secure.*
+Nothing personal or secret goes into the code, the history, the image or the logs of a build. Dependencies must have licences that allow use under Apache 2.0, which is suggested because it is permissive, common for Rust projects and includes a patent grant. *Simple, secure.*
 
 ### D30. Connecting starts in the app
 From the owner, 2026-12-29: finding the link on the server's page was not obvious. The app now asks for the address, which people know, and the browser hands the link over by itself. The long keys stay, and nobody has to copy one from place to place. QR codes are gone, because nothing that runs Trove could scan them. *Simple, secure.*
@@ -167,6 +167,15 @@ Two lists hid how they belong together. Computers are now shown under the key th
 
 ### D32. Two ways back in
 **Adds**, from the owner, 2026-12-29: an admin who can always get in, and a way for people to ask for a new key. The first is an emergency key, and below it the command line, which works as long as somebody controls the machine. Neither is a hidden account with a fixed password, which would be the first thing an intruder tries. The second needs one operation that anybody can call, so it can do nothing until an admin has heard the code from the person. *Simple, secure.*
+
+### D33. The app updates itself, the server does not
+From the owner, 2026-12-29: updating takes one click or none, and never a website. The Windows app looks for releases itself ([client.md §11](client.md#11-updates)).
+
+**The installer does the work.** An update runs the same installer as a first installation, silently. There is no second way to replace programs that could fail differently.
+
+**Signed with our own key.** The brief asks for signed updates, and a Windows certificate costs money. A key of our own is free and stricter: the app accepts this one key, and not whatever else Windows trusts. The key is a secret of the GitHub repository that only the release workflow uses. This stops a file that was changed anywhere between that workflow and the computer. It does not help if somebody takes over the GitHub account itself. If the key is lost, everyone has to install one version by hand.
+
+**The server is left alone.** It runs as a Docker image, and a container cannot replace itself without control over Docker, which would give it the whole machine. What people use to run containers can update them. *Simple, secure.*
 
 ## What v1 does not sync
 

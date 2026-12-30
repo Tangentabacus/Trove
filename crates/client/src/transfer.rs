@@ -533,6 +533,7 @@ impl Wire {
     fn fetch(&self, hashes: &[Hash]) {
         let list = self.take(Way::Down, hashes);
         let total: u64 = list.iter().map(|(_, _, c)| c.size).sum();
+        self.disk.make_room(total + RESERVE);
         if let Ok((free, _)) = self.disk.real.free_bytes()
             && free < total + RESERVE
         {

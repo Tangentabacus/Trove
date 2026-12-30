@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::io;
-use trove_core::hash::Content;
+use trove_core::hash::{Content, Hash};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileKind {
@@ -43,10 +43,34 @@ impl Stat {
     }
 }
 
+/// How an item in an on-demand folder stands with the operating system (docs/client.md §7). Everything is
+/// false in ordinary folders, and for what was not marked yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cloud {
+    /// Marked as part of an on-demand folder.
+    pub marked: bool,
+    /// The system may free it, because the server has the content. Any change to the content ends this.
+    pub in_sync: bool,
+    /// Some or all of the content is not on this computer.
+    pub online: bool,
+    /// The user wants it to stay on this computer.
+    pub keep: bool,
+    /// The user asked to free its space.
+    pub free: bool,
+}
+
+impl Cloud {
+    /// Whether nothing has to be done about it.
+    pub fn is_settled(&self) -> bool {
+        self.marked && self.in_sync && !self.free && !(self.keep && self.online)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Meta {
     pub kind: FileKind,
     pub stat: Stat,
+    pub cloud: Cloud,
 }
 
 pub struct Listed {
@@ -83,6 +107,43 @@ pub trait Fs: Sync {
     fn readers(&self) -> usize {
         1
     }
+
+    // ---- On-demand files. Only some systems have them.
+
+    /// Whether files here can be online only.
+    fn on_demand(&self) -> bool {
+        false
+    }
+    /// The content that a marked file stands for, and how the file is now. `None` if somebody changed it since.
+    /// This never reads or downloads the data.
+    fn stands_for(&self, _path: &str) -> io::Result<Option<(Stat, Hash)>> {
+        Ok(None)
+    }
+    /// Makes a file that is online only.
+    fn make_online(&self, _path: &str, _size: u64, _mtime_ms: i64, _content: &Hash) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Marks an item as in sync, if it still is as `stat` says. `content` is what the server has for a file.
+    /// Returns how the item is afterwards.
+    fn mark(&self, _path: &str, _stat: &Stat, _content: Option<&Hash>, _keep: bool) -> io::Result<Stat> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Frees the space of a file that is marked in sync, and takes back the user's request to do so.
+    fn free(&self, _path: &str) -> io::Result<Stat> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Takes the mark off a file, because this may be the only copy.
+    fn unmark(&self, _path: &str) {}
+}
+
+/// The hash of a file, without downloading it if it is online only.
+pub fn hash_of<F: Fs>(fs: &F, path: &str) -> io::Result<Hash> {
+    if fs.on_demand()
+        && let Some((_, h)) = fs.stands_for(path)?
+    {
+        return Ok(h);
+    }
+    Ok(fs.read(path)?.hash)
 }
 
 pub fn join(dir: &str, name: &str) -> String {
@@ -139,5 +200,23 @@ impl<T: Fs + Send> Fs for std::sync::Arc<T> {
     }
     fn readers(&self) -> usize {
         (**self).readers()
+    }
+    fn on_demand(&self) -> bool {
+        (**self).on_demand()
+    }
+    fn stands_for(&self, path: &str) -> io::Result<Option<(Stat, Hash)>> {
+        (**self).stands_for(path)
+    }
+    fn make_online(&self, path: &str, size: u64, mtime_ms: i64, content: &Hash) -> io::Result<()> {
+        (**self).make_online(path, size, mtime_ms, content)
+    }
+    fn mark(&self, path: &str, stat: &Stat, content: Option<&Hash>, keep: bool) -> io::Result<Stat> {
+        (**self).mark(path, stat, content, keep)
+    }
+    fn free(&self, path: &str) -> io::Result<Stat> {
+        (**self).free(path)
+    }
+    fn unmark(&self, path: &str) {
+        (**self).unmark(path);
     }
 }

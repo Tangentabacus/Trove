@@ -3168,13 +3168,14 @@ dependencies = [
 
 [[package]]
 name = "trove-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rfd",
  "serde_json",
  "tao",
  "tray-icon",
  "trove-client",
+ "trove-core",
  "windows",
  "windows-sys 0.61.2",
  "winresource",
@@ -3183,7 +3184,7 @@ dependencies = [
 
 [[package]]
 name = "trove-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "bytes",
@@ -3204,12 +3205,13 @@ dependencies = [
  "trove-core",
  "trove-engine",
  "trove-server",
+ "windows",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "trove-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "caseless",
@@ -3221,7 +3223,7 @@ dependencies = [
 
 [[package]]
 name = "trove-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rustix",
  "serde",
@@ -3231,7 +3233,7 @@ dependencies = [
 
 [[package]]
 name = "trove-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "bytes",
@@ -3258,7 +3260,7 @@ dependencies = [
 
 [[package]]
 name = "trove-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
 ]

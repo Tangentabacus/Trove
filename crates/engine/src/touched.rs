@@ -75,7 +75,9 @@ impl Touched {
                     },
                     _ => false,
                 };
-                if same {
+                // The user may have asked to keep it here or to free it, which changes nothing else.
+                let settled = !fs.on_demand() || there.is_none_or(|m| m.cloud.is_settled());
+                if same && settled {
                     continue;
                 }
             }

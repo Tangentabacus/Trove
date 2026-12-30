@@ -35,7 +35,7 @@ You need Windows 10 (version 1809 or later) or Windows 11. You do not need to be
 
 Trove then runs in the background and starts by itself when you sign in. The icon next to the clock shows how it is doing.
 
-**To update**, run the newer installer over the old one. **To remove it**, use Windows' list of installed apps. Your files stay either way.
+**To update**, click **Update** when Trove tells you that there is a new version. Tick **Always automatically update Trove**, and it does this by itself from then on. **To remove it**, use Windows' list of installed apps. Your files stay either way. Files that are online only leave the computer when you remove Trove, and stay on the server.
 
 ## Keys and computers
 
@@ -48,7 +48,9 @@ Trove then runs in the background and starts by itself when you sign in. The ico
 
 - Trove is new. Keep a backup of anything you cannot lose.
 - One file that cannot sync never holds up the others. Trove lists it and says why.
-- Every file in a synced folder takes up space on the computer. Downloading files only when you open them is planned, and so is [more](docs/client.md#10-what-is-there-so-far).
+- On Windows, every file shows up at once and downloads when you open it. Right-click a file or folder and choose **Always keep on this device** to have it without a connection, or **Free up space** to keep it on the server only.
+- When the disk gets full, Trove frees the files you have not used for longest. They stay on the server.
+- Some things are [not there yet](docs/client.md#10-what-is-there-so-far).
 
 ## Work on it
 

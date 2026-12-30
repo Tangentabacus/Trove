@@ -348,7 +348,7 @@ A device that lost its own state simply registers again and starts at cursor `"0
 | `name_skipped` | The name belongs to a subfolder this device skips (§7.6) |
 | `link_skipped` | A symbolic link or special file |
 | `file_busy` | The file is locked, or kept changing for 10 minutes |
-| `cloud_only` | Another sync program keeps this file online only, so there is no data to read |
+| `cloud_only` | The file is online only and there is no data to read: it belongs to another sync program, or the server no longer has it |
 | `server_refused` | The server failed on this one operation (§7.2) |
 | `too_large` | Above the size limit |
 | `read_only` | A change by a viewer (§7.5) |

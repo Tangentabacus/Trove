@@ -1,7 +1,8 @@
 # Tries the installer on this computer, against a real server that runs in WSL, and takes pictures.
-#   test.ps1 -Setup Trove-Setup-1.2.3.exe -Server trove-server-1.2.3-linux-x86_64 [-Pictures dir]
+#   test.ps1 -Setup Trove-Setup-1.2.3.exe -Server trove-server-1.2.3-linux-x86_64 -Updates dir [-Pictures dir]
+# The updates are laid out as on GitHub, with version 99.0.0 as the latest, and their public key is in the file "key".
 # Only for throwaway machines: it installs Trove, syncs folders of this user, and removes Trove again.
-param([Parameter(Mandatory)] $Setup, [Parameter(Mandatory)] $Server, $Pictures = 'pictures')
+param([Parameter(Mandatory)] $Setup, [Parameter(Mandatory)] $Server, [Parameter(Mandatory)] $Updates, $Pictures = 'pictures')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 New-Item -ItemType Directory -Force $Pictures | Out-Null
@@ -23,7 +24,7 @@ function Picture($name) {
 function Until($what, $seconds, [scriptblock] $true_) {
     $end = (Get-Date).AddSeconds($seconds)
     while (-not (& $true_)) {
-        if ((Get-Date) -gt $end) { Picture 'failed'; Status | ConvertTo-Json -Depth 9 | Write-Host; throw "Waited $seconds seconds until $what" }
+        if ((Get-Date) -gt $end) { Picture 'failed'; Status | ConvertTo-Json -Depth 9 | Write-Host; if ('Win' -as [type]) { [Win]::Seen() | Write-Host }; throw "Waited $seconds seconds until $what" }
         Start-Sleep -Milliseconds 300
     }
     Say $what
@@ -40,6 +41,28 @@ function Api($method, $path, $body) {
     if ($script:key) { $a += '-H', "authorization: Bearer $script:key" }
     if ($body) { [IO.File]::WriteAllText("$env:TEMP\body.json", ($body | ConvertTo-Json -Depth 9 -Compress)); $a += '-d', "@$env:TEMP\body.json" }
     curl.exe @a | ConvertFrom-Json
+}
+# Whether a file is online only, by an attribute that Windows itself sets.
+function Online($path) { ([int](Get-Item -LiteralPath $path -Force).Attributes -band 0x400000) -ne 0 }
+# What Explorer shows in its Status column.
+function Shown($path) {
+    $d = (New-Object -ComObject Shell.Application).Namespace((Split-Path $path))
+    $d.ParseName((Split-Path $path -Leaf)).ExtendedProperty('System.FilePlaceholderStatus')
+}
+function Explorer($path, $name) {
+    Start-Process explorer.exe "`"$path`""
+    Start-Sleep 5
+    [Windows.Forms.SendKeys]::SendWait('% x') # as large as the screen, so that every column is there
+    Start-Sleep 2
+    Picture $name
+    (New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() }
+}
+# Trove's places in Explorer's sidebar, which other programs show too when they open or save a file.
+function Sidebar {
+    Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace' -ErrorAction SilentlyContinue | ForEach-Object {
+        $k = "HKCU:\Software\Classes\CLSID\$($_.PSChildName)"
+        if ((Get-ItemProperty $k -ErrorAction SilentlyContinue).'System.IsPinnedToNameSpaceTree') { (Get-Item $k).GetValue('') }
+    } | Where-Object { $_ -like 'Trove*' }
 }
 function There($path) { wsl -u root -- cat "/root/trove/files/$path" 2>$null | Out-String }
 
@@ -68,6 +91,19 @@ public static class Win {
     [DllImport("user32")] static extern bool IsWindowEnabled(IntPtr w);
     [DllImport("user32")] static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
     static string Text(IntPtr w) { var s = new StringBuilder(300); GetWindowText(w, s, 300); return s.ToString(); }
+    [DllImport("shell32")] static extern int SHQueryUserNotificationState(out int s);
+    // What is on the screen, to find out why something was not.
+    public static string Seen() {
+        int state; SHQueryUserNotificationState(out state);
+        var s = new StringBuilder("Notification state " + state + "\n");
+        EnumWindows((w, _) => {
+            if (!IsWindowVisible(w) || Text(w) == "") return true;
+            s.AppendLine("window: " + Text(w));
+            if (Text(w).StartsWith("Trove")) EnumChildWindows(w, (b, __) => { s.AppendLine("  part: " + Text(b)); return true; }, IntPtr.Zero);
+            return true;
+        }, IntPtr.Zero);
+        return s.ToString();
+    }
     // Clicks a button of a window, if both are there and it can be clicked.
     public static bool Press(string window, string button) {
         var done = false;
@@ -108,6 +144,10 @@ $folder = (Status).available[0].folder_id
 $files = "$env:USERPROFILE\Trove\Files"
 Trove add $folder $files | Out-Null
 Until 'a file from the server is here' 60 { Test-Path "$files\Letters\Grüße.txt" }
+if (-not (Online "$files\Letters\Grüße.txt")) { throw 'A new file was downloaded although nobody opened it' }
+Write-Host "Explorer says about a file that is online only: $(Shown "$files\Letters\Grüße.txt")"
+if ((Get-Content "$files\Letters\Grüße.txt" -Raw) -notmatch 'from the server') { throw 'Opening a file did not bring its content' }
+if (Online "$files\Letters\Grüße.txt") { throw 'It is still online only after it was opened' }
 $docs = [Environment]::GetFolderPath('MyDocuments')
 Set-Content "$docs\cv.txt" 'my cv' -NoNewline
 Trove create 'Documents (Sam)' $docs | Out-Null
@@ -204,6 +244,107 @@ Press @{ do = 'locate'; folder_id = $id; path = "$env:USERPROFILE\Trove\Elsewher
 $files = "$env:USERPROFILE\Trove\Elsewhere"
 Until 'it goes on where it is now' 60 { (Health).state -eq 'ok' }
 
+Say 'On-demand files'
+Write-Host "In the sidebar: $((Sidebar) -join ', ')"
+if (-not (Sidebar)) { throw 'Trove is not in the sidebar' }
+wsl -u root -- sh -c "head -c 30000000 /dev/urandom > '/root/trove/files/Files/online only.bin'"
+Until 'a large file is listed' 60 { Test-Path "$files\online only.bin" }
+if (-not (Online "$files\online only.bin")) { throw 'It was downloaded' }
+$raw = 'Trip', 'Trip/Day', 'Trip/Day/Late' | ForEach-Object { "$_/1.raw", "$_/2.raw", "$_/3.raw" }
+$make = ($raw | ForEach-Object { "head -c 5000000 /dev/urandom > /root/new/$_" }) -join ' && '
+wsl -u root -- sh -c "mkdir -p /root/new/Trip/Day/Late && $make && mv /root/new/Trip /root/trove/files/Files/"
+Until 'a new folder with folders in it is listed' 60 { @(Get-ChildItem "$files\Trip" -Recurse -File -ErrorAction SilentlyContinue).Count -eq 9 }
+Get-ChildItem "$files\Trip" -Recurse -File | ForEach-Object { if (-not (Online $_.FullName)) { throw "$($_.FullName) was downloaded" } }
+attrib +U -P "$files\film.mov"
+Until 'Free up space frees a file' 60 { Online "$files\film.mov" }
+attrib +P -U "$files\film.mov"
+Until 'Always keep on this device brings it back' 90 { -not (Online "$files\film.mov") }
+if ((Get-FileHash "$files\film.mov").Hash -ne $hash) { throw 'It is not the same file any more' }
+foreach ($f in 'film.mov', 'online only.bin', 'Report.txt') { Write-Host "Explorer says about ${f}: $(Shown "$files\$f")" }
+Explorer $files 'on-demand'
+if ((wsl -u root -- sh -c 'sha256sum /root/trove/files/Files/film.mov').Split(' ')[0] -ne $hash) { throw 'The server has something else now' }
+
+Say 'An on-demand folder that was renamed'
+Rename-Item $files 'Files'
+Trove sync | Out-Null
+Until 'the missing folder is noticed again' 60 { (Health).problems.actions.view -contains 'locate' }
+$files = "$env:USERPROFILE\Trove\Files"
+Press @{ do = 'locate'; folder_id = $id; path = $files }
+Until 'it goes on under its new name' 90 { (Health).state -eq 'ok' }
+if (-not (Online "$files\online only.bin")) { throw 'Renaming the folder downloaded the file, or lost it' }
+if (-not (Sidebar)) { throw 'The renamed folder is not in the sidebar' }
+$sum = (wsl -u root -- sh -c "sha256sum '/root/trove/files/Files/online only.bin'").Split(' ')[0]
+if ((Get-FileHash "$files\online only.bin").Hash -ne $sum) { throw 'It cannot be opened, or is another file now' }
+attrib +U -P "$files\online only.bin"
+Until 'and it can be freed again' 60 { Online "$files\online only.bin" }
+
+Say 'A folder that was synced before there were on-demand files'
+function Restart-With([scriptblock] $change) {
+    if (Get-Process trove-engine -ErrorAction SilentlyContinue) { Trove quit | Out-Null }
+    Until 'the background program ended' 30 { -not (Get-Process trove-engine -ErrorAction SilentlyContinue) }
+    if ($change) {
+        $c = Get-Content "$env:LOCALAPPDATA\Trove\config.json" -Raw | ConvertFrom-Json
+        & $change $c
+        [IO.File]::WriteAllText("$env:LOCALAPPDATA\Trove\config.json", ($c | ConvertTo-Json -Depth 9))
+    }
+    schtasks /Run /TN "Trove\$env:USERNAME" | Out-Null
+    Until 'it is in step again' 90 { $s = Status; $s -and $s.connection.state -eq 'online' -and -not ($s.folders | Where-Object state -ne 'ok') }
+}
+function List($dir) { (Get-ChildItem $dir -Recurse -File | ForEach-Object { "$($_.FullName.Substring($dir.Length)) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" }) -join "`n" }
+$before = List $files
+Restart-With { param($c) $c.folders | ForEach-Object { $_.on_demand = $false } }
+Until 'files that were online only are here' 90 { (List $files) -eq $before }
+if (Online "$files\online only.bin") { throw 'It is still online only' }
+if (Sidebar) { throw 'An ordinary folder is in the sidebar' }
+# This is how settings from before look.
+Restart-With { param($c) $c.folders | ForEach-Object { $_.PSObject.Properties.Remove('on_demand') } }
+if ((List $files) -ne $before) { throw 'Files changed when the folder became an on-demand folder' }
+if ((Get-FileHash "$files\film.mov").Hash -ne $hash) { throw 'It is not the same file any more' }
+if (-not (Sidebar)) { throw 'The folder is not in the sidebar' }
+Until 'every file has its mark' 60 { (Shown "$files\film.mov") -and (Shown "$docs\cv.txt") }
+Write-Host "Explorer says: $(Shown "$files\film.mov"), $(Shown "$docs\cv.txt")"
+Set-Content "$files\Report.txt" 'edited afterwards' -NoNewline
+Until 'changes still leave' 60 { (There 'Files/Report.txt') -match 'edited afterwards' }
+
+Say 'Windows forgets about the folder, which deletes what is online only'
+attrib +U -P "$files\online only.bin"
+Until 'it is freed' 60 { Online "$files\online only.bin" }
+Trove quit | Out-Null
+Until 'the background program ended' 30 { -not (Get-Process trove-engine -ErrorAction SilentlyContinue) }
+Trove detach | Out-Null
+if (Test-Path "$files\online only.bin") { throw 'This test tests nothing' }
+Restart-With
+Until 'the file is back, and nobody took it for deleted' 90 { Test-Path "$files\online only.bin" }
+if ((wsl -u root -- sh -c "stat -c %s '/root/trove/files/Files/online only.bin'").Trim() -ne '30000000') { throw 'It is gone from the server' }
+
+Say 'A disk that is nearly full'
+$vhd = "$env:TEMP\small.vhdx"
+[IO.File]::WriteAllLines("$env:TEMP\disk.txt", @("create vdisk file=`"$vhd`" maximum=3000 type=expandable", "select vdisk file=`"$vhd`"", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick label=small', 'assign letter=S'))
+diskpart /s "$env:TEMP\disk.txt" | Out-Null
+Trove create 'Videos' 'S:\Videos' | Out-Null
+$part = New-Object byte[] 100MB
+$sums = @{}
+1..6 | ForEach-Object {
+    (New-Object Random $_).NextBytes($part)
+    [IO.File]::WriteAllBytes("S:\Videos\$_.mov", $part)
+    $sums["$_"] = (Get-FileHash "S:\Videos\$_.mov").Hash
+}
+Until 'the videos are on the server' 180 { (wsl -u root -- sh -c 'ls /root/trove/files/Videos | wc -l').Trim() -eq '6' }
+Until 'everything is up to date' 60 { -not ((Status).folders | Where-Object state -ne 'ok') }
+# The first ones were not used for days, and the last one was used just now.
+1..5 | ForEach-Object { $f = Get-Item "S:\Videos\$_.mov"; $f.CreationTime = (Get-Date).AddDays(-$_ - 10); $f.LastAccessTime = (Get-Date).AddDays(-$_ - 1) }
+$left = (Get-PSDrive S).Free
+fsutil file createnew S:\ballast.bin ($left - 150MB) | Out-Null
+Until 'space was freed' 150 { (Get-PSDrive S).Free -gt 400MB }
+1..6 | ForEach-Object { Write-Host "$_.mov is $(if (Online "S:\Videos\$_.mov") { 'online only' } else { 'here' })" }
+if (-not (Online 'S:\Videos\5.mov') -or (Online 'S:\Videos\6.mov')) { throw 'It freed the wrong files' }
+if ((Get-FileHash 'S:\Videos\5.mov').Hash -ne $sums['5']) { throw 'A freed file came back differently' }
+if ((wsl -u root -- sh -c 'ls /root/trove/files/Videos | wc -l').Trim() -ne '6') { throw 'Freed files were taken for deleted' }
+Trove remove ((Status).folders | Where-Object name -eq 'Videos').folder_id | Out-Null
+if ((wsl -u root -- sh -c 'ls /root/trove/files/Videos | wc -l').Trim() -ne '6') { throw 'Files went from the server when the folder was removed here' }
+[IO.File]::WriteAllLines("$env:TEMP\disk.txt", @("select vdisk file=`"$vhd`"", 'detach vdisk'))
+diskpart /s "$env:TEMP\disk.txt" | Out-Null
+
 Say 'It comes back by itself'
 taskkill /F /IM Trove.exe | Out-Null
 taskkill /F /IM trove-engine.exe | Out-Null
@@ -219,6 +360,61 @@ Until 'it still syncs' 60 { (There 'Files/after.txt') -match 'after the update' 
 $memory = Get-Process Trove, trove-engine | Select-Object Name, @{ n = 'MB'; e = { [int]($_.WorkingSet64 / 1MB) } }, @{ n = 'CPU seconds'; e = { [math]::Round($_.CPU, 1) } }
 $memory | Format-Table | Out-String | Write-Host
 
+Say 'An installer that cannot finish'
+$held = [IO.File]::Open("$app\Trove.exe", 'Open', 'Read', 'Read')
+$p = Start-Process $Setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES' -PassThru
+if (-not $p.WaitForExit(120000)) { throw 'The installer does not give up' }
+$held.Close()
+if ($p.ExitCode -eq 0) { throw 'The installer should have failed' }
+Until 'the old version runs again' 30 { (Status).connection.state -eq 'online' }
+schtasks /Query /TN "Trove\$env:USERNAME" | Out-Null
+if ($LASTEXITCODE) { throw 'The scheduled task is gone' }
+
+Say 'Updating by itself'
+$log = "$env:LOCALAPPDATA\Trove\update.log"
+$old = Trove version
+# Ticks a box in the question. Its words are not a window of their own, so this asks as a screen reader does.
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+function Tick($name) {
+    $ui = [Windows.Automation.AutomationElement]
+    foreach ($w in $ui::RootElement.FindAll('Children', [Windows.Automation.PropertyCondition]::new($ui::NameProperty, 'Trove'))) {
+        foreach ($b in $w.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)) {
+            $toggle = $null
+            if (-not $b.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref] $toggle)) { continue }
+            Write-Host "box: $($b.Current.Name), $($toggle.Current.ToggleState)"
+            if ($b.Current.Name -ne $name) { continue }
+            if ($toggle.Current.ToggleState -ne 'On') { $toggle.Toggle() }
+            return $toggle.Current.ToggleState -eq 'On'
+        }
+    }
+    $false
+}
+function Restart-App { Get-Process Trove -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1; Start-Process "$app\Trove.exe" -ArgumentList '--background' }
+$web = Start-Process python -PassThru -WindowStyle Hidden -ArgumentList "-m http.server 18080 --bind 127.0.0.1 --directory `"$((Resolve-Path $Updates).Path)`""
+$env:TROVE_UPDATES = "http://127.0.0.1:18080 $((Get-Content "$Updates\key" -Raw).Trim())"
+Restart-App
+Until 'the update is downloaded' 90 { (Test-Path $log) -and (Get-Content $log -Raw) -match '99\.0\.0 is ready to install' }
+Start-Sleep 3
+Picture '8-update'
+if ((Trove version) -ne $old) { throw 'It updated without asking' }
+Until 'the box is ticked' 20 { Tick 'Always automatically update Trove' }
+Start-Sleep 1
+Picture '8-update-always'
+if (-not [Win]::Press('Trove', 'Update')) { throw 'There is no button to update' }
+Start-Sleep 2
+Picture '8-updating'
+Until 'the new version is there after one click' 90 { try { (Trove version) -match '99\.0\.0' } catch { $false } }
+Until 'and it runs' 30 { $s = Status; $s.version -eq '99.0.0' -and $s.connection.state -eq 'online' }
+Until 'it knows that it was updated' 30 { (Get-Content $log -Raw) -match 'updated to 99\.0\.0' }
+if (-not (Get-Content "$env:LOCALAPPDATA\Trove\update.json" | ConvertFrom-Json).always) { throw 'The choice was not kept' }
+Run $Setup '/VERYSILENT /SUPPRESSMSGBOXES'
+Until 'the old version is back' 30 { (Status).version -and (Status).version -ne '99.0.0' }
+Until 'the next update needs no click' 180 { try { (Status).version -eq '99.0.0' } catch { $false } }
+Set-Content "$files\updated.txt" 'after two updates' -NoNewline
+Until 'it still syncs' 60 { (There 'Files/updated.txt') -match 'after two updates' }
+Get-Content $log | Write-Host
+Stop-Process -Id $web.Id -ErrorAction SilentlyContinue
+
 Say 'A link opens the window'
 Start-Process $link
 Start-Sleep 5
@@ -231,7 +427,9 @@ if (Get-Process Trove, trove-engine -ErrorAction SilentlyContinue) { throw 'It s
 $task = Get-ScheduledTask -TaskPath '\Trove\' -ErrorAction SilentlyContinue
 if ($task) { throw 'The scheduled task is still there' }
 if (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Trove -ErrorAction SilentlyContinue) { throw 'It would still start' }
-if (-not (Test-Path "$files\film.mov")) { throw 'Files are gone' }
+if ((Get-FileHash "$files\film.mov").Hash -ne $hash) { throw 'Files are gone' }
+if (Sidebar) { throw 'It is still in the sidebar' }
+if ((There 'Files/after.txt') -notmatch 'after the update') { throw 'Files went from the server' }
 Stop-Process -Id $serve.Id -ErrorAction SilentlyContinue
 Say 'All good'
 exit 0

@@ -146,7 +146,7 @@ A silent device is the case that loses data: the person believes they are protec
 
 ## 7. Choosing what is on this computer
 
-**On-demand files** (Phase 3, part of the release candidate). Every file is visible as soon as its folder's listing arrives, and downloads when something opens it. Each file is in one of three states, shown in Explorer and Finder:
+**On-demand files** (on Windows; macOS comes in Phase 3). Every file is visible as soon as its folder's listing arrives, and downloads when something opens it. Each file is in one of three states, shown in Explorer and Finder:
 
 | State | Takes disk space | Works offline |
 |---|---|---|
@@ -154,18 +154,23 @@ A silent device is the case that loses data: the person believes they are protec
 | On this computer | Yes; may be freed when space is needed | Yes |
 | Always keep | Yes; never freed | Yes |
 
-- **Default.** On demand is offered for each folder at setup. Everything starts as "on this computer" once opened or created there, Desktop and Documents included, so it can be freed when space is short. "Always keep" is the user's choice, for a file or a whole directory.
+- **Default.** Every folder is on demand where the system can do it, which on Windows means an NTFS disk. Elsewhere, every file is kept here. `"on_demand": false` for a folder in `config.json` turns it off. A folder that was synced before becomes on demand by itself, and its files stay where they are. New files arrive as online only. Everything starts as "on this computer" once opened or created there, Desktop and Documents included, so it can be freed when space is short. "Always keep" is the user's choice, for a file or a whole directory.
 - **Freeing space.** Only files that match `base` and that the server has confirmed it holds may become online only. The user can ask for it at any time, and the next section covers when it is automatic.
 - **An online-only file is not a missing file.** The scan reads its state and never its data, so scanning downloads nothing, and freeing space can never look like a deletion or an edit.
+- **New versions.** When a file changes on the server, a file that is on this computer is downloaded again, and one that is online only stays online only.
+- **Trove has to run.** Without it, or without a connection, online-only files are visible and cannot be opened. Pausing does not stop files from being opened.
+- **An ordinary folder again.** When syncing stops, or Trove is removed, Windows takes away files that are online only. They stay on the server. The engine forgets the folder's state before that happens, and starts from nothing if it ever finds that Windows no longer knows the folder, so this can never look like a deletion.
 - **When a download fails**, the program opening the file gets an ordinary error, and nothing else is affected. Files being opened go ahead of all other transfers.
 - **Opening brings it back at once.** Reading starts as the first blocks arrive, so a long video plays while it downloads.
 - **Old copies.** If content is lost on the server's disk ([storage.md §5](storage.md#5-old-versions-and-trash)), online-only files cannot help to recover it.
 
-| | Through | To be proved at the start of Phase 3 |
+| | Through | Still to be proved |
 |---|---|---|
-| Windows | [Cloud Files API](https://learn.microsoft.com/windows/win32/cfapi/build-a-cloud-file-sync-engine) | That Storage Sense lists Trove and frees its files. That the shared service can offer on-demand files to every user of a computer. If not, shared folders on Windows use skipped subfolders |
+| Windows | [Cloud Files API](https://learn.microsoft.com/windows/win32/cfapi/build-a-cloud-file-sync-engine) | That Storage Sense lists Trove and frees its files, on Windows 10 and 11: the test machines run Windows Server, which has no Storage Sense. That the shared service can offer on-demand files to every user of a computer. If not, shared folders on Windows use skipped subfolders |
 | macOS | [File Provider](https://developer.apple.com/documentation/updates/fileprovider.md), which can also take over Desktop and Documents if the user agrees | Where shared folders can live, and signing: Apple requires provisioning for this kind of extension, so the Developer account is probably needed by then |
 | Linux | FUSE, after the candidate | |
+
+**File Explorer.** Windows shows the state of each file in the Status column, and adds "Always keep on this device" and "Free up space" to the right-click menu. The column can be missing the very first time a new folder is opened; it is there after a refresh (F5) or the next time. Registering a folder also puts it into the sidebar, as "Trove - Files". Open and save windows show it as well, and so does every other file manager that shows Windows' own sidebar entries. Those that draw a list of their own need a favourite set by hand.
 
 **Storage Sense and automatic freeing.** Two mechanisms work together, because Storage Sense is off by default for most providers and works in days, while a disk can fill in an hour.
 
@@ -179,6 +184,7 @@ A silent device is the case that loses data: the person believes they are protec
 - With that permission Windows may free any file marked **in sync** without asking. The engine therefore sets that mark only after the server has the content safely on disk, and never on a file with an issue or an edit still waiting. This mark is the safety rule for the whole feature.
 - Setup offers to open the Storage Sense settings page. Trove does not change Windows settings itself.
 - On macOS the system frees File Provider files by its own rules, and the engine asks it to when space is short.
+- The engine leaves alone what was used in the last 10 minutes, and files under 64 KB.
 - A download that would leave too little space first frees older files. If nothing can be freed, it becomes a `disk_full` issue and everything else continues.
 
 **Skipping subfolders** works everywhere from Phase 2. Any subfolder can be unticked. It stays on the server and other devices, and is removed from this disk only after checking that everything in it has been uploaded.
@@ -210,7 +216,7 @@ This does not work if Nextcloud's server-side encryption was turned on, or if it
 
 ## 10. What is there so far
 
-Version 0.2.0 has the personal engine for Windows, with its window, tray icon and installer.
+Version 0.3.0 has the personal engine for Windows, with its window, tray icon and installer, and on-demand files (§7).
 
 | Part | How |
 |---|---|
@@ -222,8 +228,28 @@ Version 0.2.0 has the personal engine for Windows, with its window, tray icon an
 Not there yet, and described above as if it were:
 
 - Shared computers (§3): until then, each Windows user connects their own copy.
-- On-demand files and Storage Sense (§7): everything in a synced folder takes disk space.
 - Skipping subfolders (§7), "keep separate for this computer" (§5), bandwidth caps and finding a moved server on the network (§4).
 - macOS and Linux. The engine runs on Linux, where the tests use it, but has no autostart there.
 - Changing one block of a large file fetches the whole file again on the other computers. Sending it transfers only what changed.
 - A signed installer ([platforms.md](platforms.md)).
+
+## 11. Updates
+
+Windows only so far. `Trove.exe` looks for a new release half a minute after it starts and then every 6 hours. It downloads the installer first and asks afterwards, so that updating takes seconds:
+
+> **There's a new version of Trove. Do you want to update?**
+> ☐ Always automatically update Trove
+
+| Choice | Then |
+|---|---|
+| **Update** | The installer shows its progress and asks nothing. Trove goes on syncing, and its window opens again if it was open |
+| **Not now** | The question comes back after a week, or with the next version. The window has an **Update** button meanwhile |
+| **Always** ticked | This and later updates install without a question, while the window is closed and no transfer is running, or after a day at most. The box is also at the bottom of the window, to change it later |
+
+- **Nobody is interrupted** during a presentation, a game or a film on the whole screen. The question waits.
+- **What is offered.** The latest release on GitHub that is not marked as a pre-release, once its `windows.update` file is there. The release workflow adds that file last.
+- **What is trusted.** `windows.update` names the version, the installer and its SHA-256, and is signed with Ed25519. The app holds the public key. It refuses a wrong signature, a file that differs, and a version that is not newer. It checks the file again right before running it.
+- **If it fails**, the installer starts the old version again, and Trove tries again the next day. `%LOCALAPPDATA%\Trove\update.log` has the reasons.
+- **What GitHub learns.** An address that asks for the latest version. Nothing about the computer, the user or the server is sent.
+
+**The key.** The private half is the repository secret `UPDATE_KEY`: an Ed25519 key as PKCS #8 in base64. The public half is `KEY` in `crates/client/src/update.rs`. Without the secret, a release is still published, but its workflow ends with an error and the app does not offer it.

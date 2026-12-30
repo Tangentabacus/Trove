@@ -1,7 +1,7 @@
 //! The disk, on Unix. Every path is opened one directory at a time from the folder's own handle, and
 //! links are never followed, so nothing planted in a folder can lead out of it.
 
-use crate::fs::{FileKind, Fs, Listed, Meta, Stat, split};
+use crate::fs::{Cloud, FileKind, Fs, Listed, Meta, Stat, split};
 use rustix::{
     fd::OwnedFd,
     fs::{self as rfs, AtFlags, Mode, OFlags, RenameFlags, Timespec, Timestamps},
@@ -44,6 +44,15 @@ impl RealFs {
     }
     pub fn set_readers(&self, n: usize) {
         self.readers.store(n.max(1), Ordering::Relaxed);
+    }
+
+    // On-demand files are only there on Windows so far (docs/client.md §7).
+    pub fn set_on_demand(&self, _: bool) {}
+    pub fn fill(&self, _: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    pub fn freeable(&self) -> Vec<(i64, u64, String)> {
+        vec![]
     }
 
     fn open_dir(&self, path: &str) -> io::Result<OwnedFd> {
@@ -94,7 +103,7 @@ fn meta_at(dir: impl AsFd, name: &str) -> rustix::io::Result<Meta> {
     }
     let kind = kind(FileType::from_raw_mode(s.stx_mode as _));
     let stat = Stat { size: s.stx_size, mtime_ns: ns(s.stx_mtime), change_ns: ns(s.stx_ctime), file_id };
-    Ok(Meta { kind, stat })
+    Ok(Meta { kind, stat, cloud: Cloud::default() })
 }
 #[cfg(not(target_os = "linux"))]
 fn meta_at(dir: impl AsFd, name: &str) -> rustix::io::Result<Meta> {
@@ -123,7 +132,7 @@ fn meta_plain(dir: impl AsFd, name: &str) -> rustix::io::Result<Meta> {
         change_ns: ns(s.st_ctime as i64, s.st_ctime_nsec as i64),
         file_id,
     };
-    Ok(Meta { kind: kind(rfs::FileType::from_raw_mode(s.st_mode as _)), stat })
+    Ok(Meta { kind: kind(rfs::FileType::from_raw_mode(s.st_mode as _)), stat, cloud: Cloud::default() })
 }
 
 fn raw_names(d: &OwnedFd) -> io::Result<Vec<Result<String, String>>> {

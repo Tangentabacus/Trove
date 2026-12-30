@@ -5,8 +5,8 @@
 
 use crate::{
     Issue, Result,
-    apply::{self, Outcome, Source},
-    fs::{Fs, STAGING, Stat, join},
+    apply::{self, From, Get, Outcome},
+    fs::{Fs, STAGING, Stat, join, split},
     plan::plan,
     record::{fix, record},
     scan::{Diff, Marks, Options, Seen, scan},
@@ -72,6 +72,7 @@ pub struct Saved {
     pub st: MemState,
     pub position: Position,
     pub pending: BTreeSet<EntryId>,
+    contents: HashMap<Hash, Content>,
     outbox: Option<Outbox>,
 }
 
@@ -93,6 +94,9 @@ impl State for Saved {
     }
     fn remote(&self, id: &str) -> Result<Option<Remote>> {
         self.st.remote(id)
+    }
+    fn content(&self, hash: &Hash) -> Result<Option<Content>> {
+        Ok(self.contents.get(hash).cloned())
     }
     fn put_base(&mut self, b: Base) -> Result<()> {
         self.st.put_base(b)
@@ -129,6 +133,9 @@ impl Store for Saved {
         Ok(())
     }
     fn put_change(&mut self, c: Change) -> Result<()> {
+        if let (Some(h), Some(size), Some(blocks)) = (c.content_hash, c.size, &c.blocks) {
+            self.contents.insert(h, Content { hash: h, size, blocks: blocks.clone() });
+        }
         self.st.remote.insert(c.entry_id.clone(), remote_of(c));
         Ok(())
     }
@@ -160,6 +167,36 @@ pub struct Found {
     pub again: Marks,
     /// Files that are still being written.
     pub unsettled: Vec<String>,
+    /// For [`Client::tend`].
+    pub tend: Vec<EntryId>,
+    /// Files that were changed while part of them is online only. They have to be complete to be read.
+    pub incomplete: Vec<String>,
+    /// Files that are online only and belong to nothing. See [`Diff::stale`].
+    pub stale: Vec<String>,
+}
+
+/// A content that an entry needs.
+pub struct Want<'a> {
+    pub entry: &'a Remote,
+    pub hash: &'a Hash,
+    /// Where it has to be, in staging.
+    pub part: String,
+    /// The file that it will replace.
+    pub old: Option<&'a From>,
+    /// If it is known. Only on-demand folders need it.
+    pub size: Option<u64>,
+    /// Where a new file will go, in an on-demand folder.
+    pub to: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Tended {
+    /// All is well, or it is not for now.
+    Done,
+    /// Another program has it open.
+    Busy,
+    /// The user wants this file here, and it is not yet. Its size comes with it.
+    Fill(String, u64),
 }
 
 #[derive(Default)]
@@ -173,6 +210,8 @@ pub struct Applied {
     pub failed: Vec<(EntryId, Issue)>,
     /// What happened to which files, for people to read.
     pub news: Vec<(&'static str, String)>,
+    /// Entries that are as the server has them, and whether they are new here. For [`Client::tend`].
+    pub settled: Vec<(EntryId, bool)>,
 }
 
 pub struct Client<F: Fs, S: Store = Saved> {
@@ -254,6 +293,9 @@ impl<F: Fs, S: Store> Client<F, S> {
             issues: std::mem::take(&mut diff.issues),
             again: std::mem::take(&mut diff.retry),
             unsettled: std::mem::take(&mut diff.unsettled),
+            tend: std::mem::take(&mut diff.tend),
+            incomplete: std::mem::take(&mut diff.incomplete),
+            stale: std::mem::take(&mut diff.stale),
         };
         if diff.is_clean() {
             return Ok(found);
@@ -324,12 +366,12 @@ impl<F: Fs, S: Store> Client<F, S> {
     }
 
     /// Applies what is ready. `skip` leaves out entries that cannot be done yet. `fetch` puts a content
-    /// into staging and says whether it could.
+    /// into staging, or says why not.
     pub fn apply(
         &mut self,
         now_ms: i64,
         mut skip: impl FnMut(&str) -> bool,
-        mut fetch: impl FnMut(&F, &Hash, &str) -> bool,
+        mut fetch: impl FnMut(&F, &Want) -> Get,
     ) -> Result<Applied> {
         let at = self.saved.position()?;
         if self.saved.outbox()?.is_some() || seq(&at.cursor) < at.need {
@@ -338,9 +380,13 @@ impl<F: Fs, S: Store> Client<F, S> {
         let (fs, st) = (&self.fs, &mut self.saved);
         let mut pending = st.pending()?;
         pending.retain(|id| !skip(id));
-        let sel = apply::select(fs, st, pending, |hash| {
+        let demand = fs.on_demand();
+        let sel = apply::select(fs, st, pending, |entry, old, hash| {
             let part = join(STAGING, &format!("{hash}.part"));
-            Ok(fetch(fs, hash, &part).then_some(Source::Take(part)))
+            let size = if demand { st.content(hash)?.map(|c| c.size) } else { None };
+            let dir = if demand && old.is_none() { st.base_path(entry.parent.as_deref())? } else { None };
+            let to = dir.map(|d| join(&d, &entry.name));
+            Ok(fetch(fs, &Want { entry, hash, part, old, size, to }))
         })?;
         for id in &sel.settled {
             st.del_pending(id)?;
@@ -354,15 +400,23 @@ impl<F: Fs, S: Store> Client<F, S> {
             wanted: sel.wanted,
             failed: vec![],
             news: vec![],
+            settled: vec![],
         };
+        if demand {
+            out.settled.extend(sel.settled.iter().map(|id| (id.clone(), false)));
+        }
         for (id, path) in sel.unstorable {
             let why = "This computer cannot store a file with this name";
             out.failed.push((id, Issue::new("name_unsupported", &path, why)));
         }
         for Outcome { action, result, retired, strayed } in apply::execute(fs, sel.actions) {
-            let precious = retired.is_some() && st.precious(&action.id)?;
+            let here = |r: &apply::Retired| !matches!(fs.stat(&r.path), Ok(Some(m)) if m.cloud.online);
+            let precious = retired.as_ref().is_some_and(here) && st.precious(&action.id)?;
             match result {
                 Ok(b) => {
+                    if demand && b.is_some() {
+                        out.settled.push((action.id.clone(), action.from.is_none()));
+                    }
                     match b {
                         Some(b) => st.put_base(b)?,
                         None => st.del_base(&action.id)?,
@@ -397,6 +451,7 @@ impl<F: Fs, S: Store> Client<F, S> {
                 // The file may have become impossible to delete. It is in staging, and goes at the next start.
                 let kept = precious && {
                     let _ = fs.mkdir(KEPT);
+                    fs.unmark(&r.path);
                     fs.rename(&r.path, &format!("{KEPT}/{now_ms}-{}-{name}", action.id)).is_ok()
                 };
                 if !kept {
@@ -405,6 +460,48 @@ impl<F: Fs, S: Store> Client<F, S> {
             }
         }
         Ok(out)
+    }
+
+    /// Tells the system about an item in an on-demand folder: that the server has it, so that its space may be
+    /// freed. Also does what the user asked for it. The mark is what every later freeing relies on, so it goes
+    /// only on what is exactly as the server has it.
+    pub fn tend(&mut self, id: &str, new: bool) -> Result<Tended> {
+        let (fs, st) = (&self.fs, &mut self.saved);
+        let (Some(b), Some(r)) = (st.base(id)?, st.remote(id)?) else { return Ok(Tended::Done) };
+        if r.deleted || r.content != b.content || st.precious(id)? {
+            return Ok(Tended::Done);
+        }
+        let Some(path) = st.base_path(Some(id))? else { return Ok(Tended::Done) };
+        let Ok(Some(m)) = fs.stat(&path) else { return Ok(Tended::Done) };
+        let is_dir = b.kind.is_dir();
+        // Something else is there now, or it was changed. A scan finds out.
+        if is_dir != (m.kind == crate::fs::FileKind::Dir) || (!is_dir && !m.stat.unchanged(&b.stat)) {
+            return Ok(Tended::Done);
+        }
+        let mut c = m.cloud;
+        let above = || matches!(fs.stat(split(&path).0), Ok(Some(m)) if m.cloud.keep);
+        let keep = (new || !c.marked) && !c.keep && !c.free && above();
+        let mut stat = None;
+        let done = (|| -> std::io::Result<()> {
+            if !c.marked || !c.in_sync || keep {
+                stat = Some(fs.mark(&path, &m.stat, b.content.as_ref(), keep)?);
+                c.keep |= keep;
+            }
+            if c.free {
+                stat = Some(fs.free(&path)?);
+            }
+            Ok(())
+        })();
+        if let Some(stat) = stat.filter(|_| !is_dir) {
+            st.put_base(Base { stat, ..b })?;
+        }
+        match done {
+            Err(e) if e.kind() == std::io::ErrorKind::ResourceBusy => Ok(Tended::Busy),
+            // It stays an ordinary file, which is not wrong. The next full comparison tries again.
+            Err(_) => Ok(Tended::Done),
+            Ok(()) if !is_dir && c.keep && c.online => Ok(Tended::Fill(path, m.stat.size)),
+            Ok(()) => Ok(Tended::Done),
+        }
     }
 
     /// For someone who may only read: puts back what was changed here, and keeps the change beside it
@@ -418,6 +515,9 @@ impl<F: Fs, S: Store> Client<F, S> {
             issues: std::mem::take(&mut diff.issues),
             again: std::mem::take(&mut diff.retry),
             unsettled: std::mem::take(&mut diff.unsettled),
+            tend: std::mem::take(&mut diff.tend),
+            incomplete: std::mem::take(&mut diff.incomplete),
+            stale: std::mem::take(&mut diff.stale),
         };
         let why = "You can read this folder but not change it, so this stays on this computer only";
         for n in &diff.new {
@@ -428,7 +528,7 @@ impl<F: Fs, S: Store> Client<F, S> {
         for m in &diff.modified {
             // Under a new name it is a file that was added here.
             let path = &diff.seen[&m.id].path;
-            let (dir, name) = crate::fs::split(path);
+            let (dir, name) = split(path);
             let taken: BTreeSet<String> =
                 self.fs.names(dir)?.iter().map(|n| trove_core::name::key(n)).collect();
             let free = trove_core::name::free_conflict(name, false, |c| {

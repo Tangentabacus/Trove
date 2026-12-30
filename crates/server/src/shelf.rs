@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 use trove_core::{hash::Hash, id::EntryId, proto::Op};
 use trove_engine::{
     Issue,
-    apply::{self, Action, From, Outcome, Retired, Source, To},
+    apply::{self, Action, From, Get, Outcome, Retired, Source, To},
     fs::{Fs, STAGING, Stat, VERSIONS, join},
     plan::plan,
     record::{fix, record},
@@ -331,7 +331,9 @@ impl<F: Fs> Shelf<F> {
         let mut sel = {
             let c = db.reader();
             let st = LibState { c: &c, folder: &fid };
-            let mut sel = apply::select(&self.fs, &st, due(), |hash| Ok(source(&self.fs, &c, &fid, hash)?))?;
+            let mut sel = apply::select(&self.fs, &st, due(), |_, _, hash| {
+                Ok(source(&self.fs, &c, &fid, hash)?.map_or(Get::Missing, Get::Here))
+            })?;
             sel.actions.extend(healing(&self.fs, &c, &fid, &self.later)?);
             sel
         };
