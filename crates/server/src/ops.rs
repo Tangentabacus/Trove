@@ -509,7 +509,7 @@ ops! {
     get_entry GET "/api/v1/folders/{folder_id}/entries/{entry_id}", "viewer", Read, yes, API,
         "One file or directory.", "The entry with its path.", [FOLDER, ENTRY], R(files::get_entry);
     list_versions GET "/api/v1/folders/{folder_id}/entries/{entry_id}/versions", "viewer", Read, yes, API,
-        "Old versions of a file that can be restored.", "items, newest first.", [FOLDER, ENTRY], R(files::list_versions);
+        "The versions of a file, with their numbers: the current one, and the old ones that can be restored.", "current, and items, newest first.", [FOLDER, ENTRY], R(files::list_versions);
     create_content_link POST "/api/v1/folders/{folder_id}/entries/{entry_id}/link", "viewer", Read, yes, API,
         "Make an address that opens this one file in a browser for 1 hour, without a key. For a directory, or several entries together, it gives a zip.", "url and expires_at.",
         [FOLDER, ENTRY, b("version_id", Text, "An old version instead of the current one"),

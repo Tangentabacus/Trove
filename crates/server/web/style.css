@@ -195,3 +195,7 @@ li { margin-bottom: .3rem; }
 @media (max-width: 760px) { .choosing { top: 3.4rem; } }
 .view > .view { display: flex; flex-direction: column; min-height: 0; }
 .choosing > .button { display: none; }
+dialog.broad { width: min(46rem, calc(100vw - 1.5rem)); }
+.version { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; padding: .7rem 0; border-top: 1px solid var(--line); }
+.version:first-child { border-top: 0; }
+.version > .grow { min-width: 15rem; }

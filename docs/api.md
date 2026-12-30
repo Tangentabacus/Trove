@@ -166,9 +166,10 @@ For people, scripts and agents. All but `open_link` also accept the ID of a shar
 - `open_link` serves inline only the safe types in [platforms.md §3](platforms.md#3-browser), sandboxed; anything else is a download. PDFs are the exception to the sandbox, because browsers do not show them in one; scripts are still blocked.
 - `create_directory` takes `path`, and creates missing parents. If the directory is there already, it is returned.
 - `upload_file` takes the raw bytes as the body and the location as `?path=`, creating missing directories. To replace a file, pass its current hash as `base_content`. Without it, or if the file has changed since, the rules for `create` in [protocol.md §6.3](protocol.md#63-commit-rules) apply with the current time as `mtime`, so the old content is kept as a conflict copy.
+- `list_versions` gives `current` (null for a deleted file) and `items`, the old ones, newest first. Each has its `number`, `saved_at`, `key_label` and `device_name` of who made it, `size`, and `restored_from` with a number if it was brought back. Numbers count the contents a file has had and never change. They skip versions that are gone ([storage.md §5](storage.md#5-old-versions-and-trash)).
 - `move_entry` takes `parent_id`, `name` or both. If the name is taken, it answers `name_taken`.
 - `delete_entry` on a directory that is not empty needs `recursive=true`, and then logs one event per entry.
-- `restore_entry` brings back a deleted entry, and for a directory everything deleted with it. "With it" means within the two minutes before, because a device can need several batches. With `version_id` it makes an old version current. If the original name is taken, a conflict name is used. After retention it answers `gone`.
+- `restore_entry` brings back a deleted entry, and for a directory everything deleted with it. "With it" means within the two minutes before, because a device can need several batches. With `version_id` it makes an old version current, as a new version, and what was current becomes an old one. If the original name is taken, a conflict name is used. After retention it answers `gone`.
 - `purge_entry` permanently removes a deleted entry's content before retention ends.
 
 For sync clients, as specified in [protocol.md](protocol.md):
@@ -205,7 +206,7 @@ Filters, paging and visibility are in [events.md](events.md#4-who-sees-what).
 |---|---|---|
 | `server_name` | `Trove` | Shown to users and on the network |
 | `address` | from setup | The name or address other computers use, with a port if it is not 8443. Pairing links carry it, and the certificate covers it |
-| `retention_days` | 30 | How long old versions and deleted files are kept; 1 to 3650 |
+| `retention_days` | 30 | How long old versions and deleted files are kept; 1 to 3650. Versions saved close together [thin out earlier](storage.md#5-old-versions-and-trash) |
 | `event_retention_days` | null | Null keeps events forever; otherwise at least 30 |
 | `min_free_bytes` | 10 GB, or 5% of a disk under 200 GB | Below this much free space, purge the oldest versions, then refuse uploads |
 | `scrub_interval_days` | 30 | How often every file is verified |

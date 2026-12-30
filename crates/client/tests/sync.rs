@@ -536,3 +536,29 @@ async fn a_server_that_is_too_old() {
     let f = ask("GET", "/api/v2/self").await.unwrap();
     assert!(f.code() == "unsupported_version" && f.is_connection());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_stay() {
+    let w = World::new().await;
+    let secret = w.key("Sam's laptop", "editor").await.token;
+    let mut c = Computer::new(&w, &secret).await;
+    c.settled().await;
+    let all = |a, b, c| json!({"storage_sense": a, "notifications": b, "keep_awake": c});
+    assert_eq!(c.status()["settings"], all(true, true, true));
+    for name in ["storage_sense", "notifications"] {
+        c.ask(json!({"do": "set", "name": name, "on": false})).await;
+    }
+    assert_eq!(c.status()["settings"], all(false, false, true));
+    assert_eq!(c.ask(json!({"do": "health"})).await["notify"], false);
+    assert_eq!(c.try_ask(json!({"do": "set", "name": "colour", "on": true})).await.unwrap_err().0, "invalid");
+    assert_eq!(c.try_ask(json!({"do": "set", "name": "keep_awake"})).await.unwrap_err().0, "invalid");
+    // The folder was opened again for that, and goes on.
+    fs::write(c.at("after.txt"), "after").unwrap();
+    has(&w.files().join("after.txt"), b"after", || c.status()).await;
+    c.stop().await;
+    c.start();
+    assert_eq!(c.status()["settings"], all(false, false, true));
+    // Another server does not change what the user wants here.
+    c.ask(json!({"do": "disconnect"})).await;
+    assert_eq!(c.status()["settings"], all(false, false, true));
+}
