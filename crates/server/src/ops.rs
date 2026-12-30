@@ -5,6 +5,7 @@ use crate::{
     alerts,
     app::App,
     auth::{Caller, Who},
+    away,
     backup::api as backup,
     db::Tx,
     error::{ApiError, Result},
@@ -394,6 +395,15 @@ ops! {
          b("tls_names", Texts, "Extra names and addresses for the certificate"),
          b("trusted_proxies", Texts, "Addresses whose forwarded headers are believed"),
          b("mdns", Flag, "Announce the server on the local network")], W(status::update_config);
+    get_away GET "/api/v1/away", "admin", Read, no, API,
+        "Whether computers can reach the server away from home, through its own Tailscale.",
+        "state (off, starting, sign_in, approve, on or unavailable), on, why_not, address, name, account, expires_at, sign_in_url and trouble.",
+        [], R(away::get_away);
+    update_away PATCH "/api/v1/away", "admin", High, no, "config.updated",
+        "Turn access away from home on or off, or ask for a new sign_in_url. Whoever opens that address takes the server into their Tailscale network.",
+        "The same as get_away.",
+        [b("on", Flag, "Whether the server joins the owner's Tailscale network. Turning it off also signs it out there"),
+         b("sign_in", Flag, "Ask Tailscale for an address to sign in at again")], Raw(away::update_away);
     create_snapshot POST "/api/v1/snapshot", "admin", Low, yes, "server.snapshot",
         "Write a backup snapshot of the database now. One is also written every night.", "bytes and ms.",
         [], Raw(status::create_snapshot);

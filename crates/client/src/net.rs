@@ -1,6 +1,11 @@
 //! Talking to the server. Calls block the thread they are made on.
 
-use crate::{Result, config, lock, trust::Judge};
+use crate::{
+    Result,
+    away::{Road, Tunnel, is_private, private},
+    config, lock,
+    trust::Judge,
+};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::{Request, body::Incoming};
@@ -9,6 +14,7 @@ use hyper_util::{
     client::legacy::{Client, connect::HttpConnector},
     rt::{TokioExecutor, TokioTimer},
 };
+use rustls::pki_types::ServerName;
 use serde_json::Value;
 use std::{
     fmt,
@@ -69,7 +75,7 @@ impl fmt::Display for Fail {
 }
 impl std::error::Error for Fail {}
 
-type Http = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
+type Http = Client<HttpsConnector<Road>, Full<Bytes>>;
 
 pub struct Net {
     rt: Arc<tokio::runtime::Runtime>,
@@ -99,7 +105,16 @@ impl Net {
         judge: Arc<Judge>,
         addresses: Vec<String>,
         token: &str,
+        tunnel: Tunnel,
     ) -> Net {
+        // A certificate for the server's name is as good on the way through the private network.
+        let name =
+            addresses.iter().find(|a| !is_private(a)).and_then(|a| Some(a.rsplit_once(':')?.0.to_string()));
+        let named = move |uri: &hyper::Uri| {
+            let host = uri.host().unwrap_or("");
+            let host = name.as_deref().filter(|_| private(host).is_some()).unwrap_or(host);
+            ServerName::try_from(host.trim_matches(['[', ']']).to_string())
+        };
         let mut tcp = HttpConnector::new();
         tcp.enforce_http(false);
         tcp.set_nodelay(true);
@@ -107,8 +122,9 @@ impl Net {
         let tls = HttpsConnectorBuilder::new()
             .with_tls_config(judge.config())
             .https_only()
+            .with_server_name_resolver(named)
             .enable_all_versions()
-            .wrap_connector(tcp);
+            .wrap_connector(Road { tcp, tunnel });
         let http = Client::builder(TokioExecutor::new())
             .pool_timer(TokioTimer::new())
             .timer(TokioTimer::new())
@@ -130,7 +146,13 @@ impl Net {
         }
     }
     pub fn of(rt: Arc<tokio::runtime::Runtime>, s: &config::Server) -> Net {
-        Net::new(rt, Judge::new(s.trust.clone()), s.addresses.clone(), &s.token)
+        Net::through(rt, s, Tunnel::default())
+    }
+    /// The same, also through the private network.
+    pub fn through(rt: Arc<tokio::runtime::Runtime>, s: &config::Server, tunnel: Tunnel) -> Net {
+        let mut all = s.addresses.clone();
+        all.extend(s.away.iter().filter(|a| !s.addresses.contains(a)).cloned());
+        Net::new(rt, Judge::new(s.trust.clone()), all, &s.token, tunnel)
     }
     pub fn runtime(&self) -> &Arc<tokio::runtime::Runtime> {
         &self.rt
@@ -141,6 +163,26 @@ impl Net {
     /// The addresses, if another one is in front now.
     pub fn moved(&self) -> Option<Vec<String>> {
         self.moved.swap(false, Ordering::Relaxed).then(|| lock(&self.addresses).clone())
+    }
+    /// Puts an address in front, because it is known to work.
+    pub fn prefer(&self, address: &str) {
+        let mut a = lock(&self.addresses);
+        if a.first().is_some_and(|f| f != address) {
+            a.retain(|a| a != address);
+            a.insert(0, address.into());
+            self.moved.store(true, Ordering::Relaxed);
+        }
+    }
+    /// The server has another address in the private network, or none any more.
+    pub fn set_away(&self, address: Option<&str>) {
+        let mut a = lock(&self.addresses);
+        // A computer that was connected through it may know no other.
+        if a.iter().any(|a| !is_private(a)) {
+            a.retain(|a| !is_private(a));
+        }
+        if let Some(n) = address.filter(|n| !a.iter().any(|a| a == n)) {
+            a.push(n.into());
+        }
     }
     fn try_next(&self, failed: &str) {
         let mut a = lock(&self.addresses);

@@ -62,7 +62,7 @@ impl World {
     fn release(&self, version: &str, installer: &[u8]) -> Update {
         let sha256 = hex(ring::digest::digest(&ring::digest::SHA256, installer).as_ref());
         let file = format!("Trove-Setup-{version}.exe");
-        let u = Update { version: version.into(), file, size: installer.len() as u64, sha256 };
+        let u = Update { version: version.into(), file, size: installer.len() as u64, sha256, engine: None };
         let about = serde_json::to_string(&u).unwrap();
         let sig = hex(self.key.sign(about.as_bytes()).as_ref());
         self.put("/latest/download/windows.update", format!("{sig}\n{about}\n").as_bytes());
@@ -191,6 +191,7 @@ fn a_real_release_can_be_fetched() {
         file: "gh_2.0.0_checksums.txt".into(),
         size: 1_376,
         sha256: "bf5afb62abb8ff0158bf1bc1c96e0f91e6b6fed5ae0d961b9a6967d391561471".into(),
+        engine: None,
     };
     github.fetch(&u, &w.home).unwrap();
 }

@@ -8,7 +8,11 @@
 //! 4. [`record`] writes the answers into `base`.
 //! 5. [`apply`] brings the disk to the state of the index.
 
+#[cfg(windows)]
+#[path = "access_windows.rs"]
+pub mod access;
 pub mod apply;
+pub mod away;
 pub mod client;
 pub mod fs;
 pub mod memfs;

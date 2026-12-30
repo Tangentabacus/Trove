@@ -123,7 +123,7 @@ Older versions that are only in `.trove` are not copied. The backup builds its o
 
 - **When:** at night, and once started when the last one is more than 30 hours old, or on "Back up now". After a failure it tries again every hour. A change of place takes effect at once.
 - **Only what changed** is copied, found by comparing the index with `backup/places.db`, a small database that says what the backup holds. A renamed or moved file is moved in the backup and not sent again.
-- **At any moment the backup can be restored.** A file that has to go is moved to `Older` and never overwritten. Moves are written down in the backup before they are done, so a run that broke off can still be read.
+- **At any moment the backup can be restored.** A file that has to go is moved to `Older` and never overwritten. Moves are written down in the backup before they are done, and the list of what is where arrives before the database that needs it. So a run that broke off can still be read.
 - **A disk that is not there is never mistaken for an empty one.** Without `backup.json` with the right ID, nothing is written. Otherwise a copy would fill the directory that the disk is usually mounted on. A backup of another server is never touched.
 - **A missing library is not a deletion.** The backup keeps what it has of a folder that is unavailable. A file that is damaged on the server, cannot be read or keeps changing also keeps its last good copy, and the page lists it.
 - **When the place is full**, the oldest `Older` go first. If that is not enough, the backup fails with a problem that people are told about.
@@ -145,6 +145,8 @@ This checks the pieces and not a whole restore. The restore itself is run in the
 The last two do the same. The database and the certificate come first, and the server starts again with them. Keys and connected computers work from then on. Then each folder whose `.trove/root` is missing is filled from the backup. Its files appear as they arrive, and the mark is written last, so a restore that breaks off goes on after the next start. Folders that are still there keep their files.
 
 **Nothing is deleted from computers because the backup is older than they are.** The index forgets files that the backup did not have, and every device's cursor stops being valid. Devices then reconcile ([protocol.md §8](protocol.md#8-reconcile)) and send what the server lacks. The other side of it: a file deleted since the last backup comes back. Events since then are lost, and so are changes to keys and shares, so a key that was revoked after the last backup has to be revoked again.
+
+**Access from other networks** ([away.md](away.md)) needs a new sign-in on a new machine, because that machine's pass to the private network is not in the backup.
 
 **The old server must not run again** beside the new one. They have the same identity, and computers could not tell them apart.
 

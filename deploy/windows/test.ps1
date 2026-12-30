@@ -1,8 +1,10 @@
 # Tries the installer on this computer, against a real server that runs in WSL, and takes pictures.
-#   test.ps1 -Setup Trove-Setup-1.2.3.exe -Server trove-server-1.2.3-linux-x86_64 -Updates dir [-Pictures dir]
+#   test.ps1 -Setup Trove-Setup-1.2.3.exe -Server trove-server-1.2.3-linux-x86_64 -Updates dir
+#     -Away trove-away-1.2.3-linux-x86_64 -Testnet testnet [-Pictures dir]
+# The last one stands in for Tailscale's service (away/testnet), built for Linux.
 # The updates are laid out as on GitHub, with version 99.0.0 as the latest, and their public key is in the file "key".
 # Only for throwaway machines: it installs Trove, syncs folders of this user, and removes Trove again.
-param([Parameter(Mandatory)] $Setup, [Parameter(Mandatory)] $Server, [Parameter(Mandatory)] $Updates, $Pictures = 'pictures')
+param([Parameter(Mandatory)] $Setup, [Parameter(Mandatory)] $Server, [Parameter(Mandatory)] $Updates, [Parameter(Mandatory)] $Away, [Parameter(Mandatory)] $Testnet, $Pictures = 'pictures')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 New-Item -ItemType Directory -Force $Pictures | Out-Null
@@ -21,6 +23,7 @@ function Picture($name) {
     [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
     $i.Save("$Pictures\$name.png")
 }
+# A file has no name for a moment while Trove replaces it, so a condition that reads one must bear that it is missing.
 function Until($what, $seconds, [scriptblock] $true_) {
     $end = (Get-Date).AddSeconds($seconds)
     while (-not (& $true_)) {
@@ -89,9 +92,14 @@ function Move-Root($from, $name) {
 function There($path) { wsl -u root -- cat "/root/trove/files/$path" 2>$null | Out-String }
 
 Say 'Starting a server'
-$linux = (wsl -u root -- wslpath -a ((Resolve-Path $Server).Path -replace '\\', '/')).Trim()
-wsl -u root -- sh -c "mkdir -p /root/trove && cp '$linux' /root/trove-server && chmod +x /root/trove-server"
-$serve = Start-Process wsl -PassThru -WindowStyle Hidden -ArgumentList '-u root -- env TROVE_DATA=/root/trove TROVE_SETUP_CODE=windows-test TROVE_LISTEN=0.0.0.0:18443 /root/trove-server'
+wsl -u root -- mkdir -p /root/trove
+foreach ($program in @($Server, 'trove-server'), @($Away, 'trove-away'), @($Testnet, 'testnet')) {
+    $linux = (wsl -u root -- wslpath -a ((Resolve-Path $program[0]).Path -replace '\\', '/')).Trim()
+    wsl -u root -- sh -c "cp '$linux' /root/$($program[1]) && chmod +x /root/$($program[1])"
+}
+$tailscale = 'http://127.0.0.1:18460'
+$relay = Start-Process wsl -PassThru -WindowStyle Hidden -ArgumentList '-u root -- /root/testnet 127.0.0.1:18460'
+$serve = Start-Process wsl -PassThru -WindowStyle Hidden -ArgumentList '-u root -- env TROVE_DATA=/root/trove TROVE_SETUP_CODE=windows-test TROVE_LISTEN=0.0.0.0:18443 TROVE_AWAY_CONTROL=http://127.0.0.1:18460 /root/trove-server'
 for ($n = 0; $n -lt 60; $n++) { curl.exe -ksf "$at/api/v1/health" -o NUL; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 1 }
 $made = Api POST setup @{ code = 'windows-test'; label = 'Sam'; address = 'localhost'; folder = @{ name = 'Files' } }
 $key = $made.secret
@@ -194,6 +202,20 @@ Start-Sleep 1
 Picture '7-syncing'
 $hash = (Get-FileHash "$files\film.mov").Hash
 Until 'the large file arrived whole' 180 { (wsl -u root -- sh -c 'sha256sum /root/trove/files/Files/film.mov 2>/dev/null').Split(' ')[0] -eq $hash }
+# One byte changes on the server. Only its block comes down, and the rest is taken from the file that is here.
+function Sent { (wsl -u root -- sh -c 'cat /sys/class/net/*/statistics/tx_bytes' | Measure-Object -Sum).Sum }
+Start-Sleep 5
+$was = (Get-Item "$files\film.mov").LastWriteTimeUtc
+$sent = Sent
+if ($sent -lt 200MB) { throw 'The bytes that the server sent cannot be counted' }
+wsl -u root -- sh -c 'printf x | dd of=/root/trove/files/Files/film.mov bs=1 seek=100000000 conv=notrunc 2>/dev/null'
+$new = (wsl -u root -- sh -c 'sha256sum /root/trove/files/Files/film.mov').Split(' ')[0]
+Until 'a change to the large file arrived' 180 { $f = Get-Item "$files\film.mov" -ErrorAction SilentlyContinue; $f -and $f.LastWriteTimeUtc -ne $was }
+if ((Get-FileHash "$files\film.mov").Hash -ne $new) { throw 'It is not the file that the server has' }
+$sent = (Sent) - $sent
+Write-Host "The server sent $([math]::Round($sent / 1MB, 1)) MB of 200 MB"
+if ($sent -gt 60MB) { throw 'The whole file was downloaded again' }
+$hash = $new
 # The server gets a newer version of a file that is open here. It has to wait, and nothing else does.
 Set-Content "$files\open.txt" 'old' -NoNewline
 Until 'the file is there' 60 { (There 'Files/open.txt') -match 'old' }
@@ -205,7 +227,7 @@ Until 'other files still arrive' 60 { Test-Path "$files\other.txt" }
 Set-Content "$files\mine.txt" 'from here' -NoNewline
 Until 'and still leave' 60 { (There 'Files/mine.txt') -match 'from here' }
 $open.Close()
-Until 'the newer version followed once the file was closed' 150 { (Get-Content "$files\open.txt" -Raw) -match 'newer' }
+Until 'the newer version followed once the file was closed' 150 { (Get-Content "$files\open.txt" -Raw -ErrorAction SilentlyContinue) -match 'newer' }
 $lock.Close()
 Until 'the locked file followed once it was free' 120 { (There 'Files/locked.txt') -match 'locked' }
 
@@ -214,7 +236,7 @@ Say 'Changes on the server'
 Get-Process Trove | ForEach-Object CloseMainWindow | Out-Null
 Until 'the window is closed' 20 { -not (Get-Process Trove | Where-Object MainWindowTitle) }
 wsl -u root -- sh -c "cd /root/trove/files/Files && echo changed there > Report.txt && rm -r many && echo x > 'aux.txt'"
-Until 'a change arrived' 90 { (Get-Content "$files\Report.txt" -Raw) -match 'changed there' }
+Until 'a change arrived' 90 { (Get-Content "$files\Report.txt" -Raw -ErrorAction SilentlyContinue) -match 'changed there' }
 Until 'a deletion arrived' 90 { -not (Test-Path "$files\many") }
 Until 'everything is up to date' 120 { $s = Status; $s -and -not ($s.folders | Where-Object state -ne 'ok') }
 $odd = (Status).folders.issues
@@ -384,6 +406,37 @@ if ((wsl -u root -- sh -c 'ls /root/trove/files/Videos | wc -l').Trim() -ne '6')
 [IO.File]::WriteAllLines("$env:TEMP\disk.txt", @("select vdisk file=`"$vhd`"", 'detach vdisk'))
 diskpart /s "$env:TEMP\disk.txt" | Out-Null
 
+Say 'Away from home'
+function Confirm-SignIn($url) { curl.exe -sSf --get --data-urlencode "url=$url" "$tailscale/confirm"; if ($LASTEXITCODE) { throw "Nobody asked to sign in at $url" } }
+$env:TROVE_AWAY_CONTROL = $tailscale
+Api PATCH away @{ on = $true } | Out-Null
+Until 'the server has to sign in' 30 { (Api GET away).sign_in_url }
+Confirm-SignIn (Api GET away).sign_in_url
+Until 'the server is connected' 30 { (Api GET away).state -eq 'on' }
+Restart-With $null
+Until 'the computer hears of it' 30 { (Status).away.address }
+Start-Process "$app\Trove.exe"
+Start-Sleep 4
+Picture '7-away-offered'
+$signin = Trove ask '{\"do\":\"away_sign_in\"}' | ConvertFrom-Json
+Confirm-SignIn $signin.url
+Until 'it will work away from home' 60 { (Status).away.works -eq $true }
+Picture '7-away-works'
+# Nothing answers at the ordinary address, as on any other network.
+Restart-With { param($c) $c.server.addresses = @('localhost:18449') }
+if (-not (Status).away.used) { throw 'It did not take the way through Tailscale' }
+Set-Content "$files\from afar.txt" 'from afar' -NoNewline
+Until 'a file goes up from afar' 60 { (There 'Files/from afar.txt') -match 'from afar' }
+wsl -u root -- sh -c "head -c 30000000 /dev/urandom > '/root/trove/files/Files/to afar.bin'"
+Until 'a file comes down from afar' 90 { (Test-Path "$files\to afar.bin") -and (Get-Item "$files\to afar.bin").Length -eq 30000000 }
+$there = (wsl -u root -- sha256sum '/root/trove/files/Files/to afar.bin').Split(' ')[0]
+if ((Get-FileHash "$files\to afar.bin").Hash -ne $there) { throw 'It came down differently' }
+Get-Process trove-away | Select-Object Name, @{ n = 'MB'; e = { [int]($_.WorkingSet64 / 1MB) } } | Format-Table | Out-String | Write-Host
+Restart-With { param($c) $c.server.addresses = @('localhost:18443') }
+if ((Get-Process trove-away).Count -gt 1) { throw 'An old trove-away still runs' }
+Trove ask '{\"do\":\"away\",\"on\":false}' | Out-Null
+Until 'it is off' 20 { -not (Get-Process trove-away -ErrorAction SilentlyContinue) }
+
 Say 'It comes back by itself'
 taskkill /F /IM Trove.exe | Out-Null
 taskkill /F /IM trove-engine.exe | Out-Null
@@ -398,6 +451,77 @@ Set-Content "$files\after.txt" 'after the update' -NoNewline
 Until 'it still syncs' 60 { (There 'Files/after.txt') -match 'after the update' }
 $memory = Get-Process Trove, trove-engine | Select-Object Name, @{ n = 'MB'; e = { [int]($_.WorkingSet64 / 1MB) } }, @{ n = 'CPU seconds'; e = { [math]::Round($_.CPU, 1) } }
 $memory | Format-Table | Out-String | Write-Host
+
+Say 'One folder for everyone on this computer'
+$team = 'C:\Trove\Team'
+$teamId = (Api POST folders @{ name = 'Team' }).folder_id
+wsl -u root -- sh -c "echo minutes of the meeting > /root/trove/files/Team/minutes.txt && echo to be freed > /root/trove/files/Team/free.txt"
+$pc = Api POST keys @{ label = 'Reception'; access = @(@{ folder_id = $teamId; role = 'editor' }) }
+function Everyone($what) { Trove everyone ($what | ConvertTo-Json -Depth 5 -Compress) | Out-Null }
+function Shared { try { Trove everyone status | ConvertFrom-Json } catch { $null } }
+$admin = $key; $key = $pc.secret; $link = (Api POST handoff @{ kind = 'sync' }).link; $key = $admin
+Everyone @{ do = 'share'; folder_id = $teamId; path = $team; link = $link }
+Until 'its files are listed' 60 { Test-Path "$team\minutes.txt" }
+$service = Get-CimInstance Win32_Service -Filter "Name='TroveShared'"
+Write-Host "The service runs as $($service.StartName) from $($service.PathName)"
+$pw = ConvertTo-SecureString ('Pr0be!' + [Guid]::NewGuid().ToString('N')) -AsPlainText -Force
+foreach ($u in 'anna', 'ben') { New-LocalUser $u -Password $pw | Out-Null; Add-LocalGroupMember Users $u -ErrorAction SilentlyContinue }
+New-Item -ItemType Directory -Force C:\as | Out-Null
+icacls C:\as /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+# Runs something as another user of this computer, and returns what it says.
+function As($user, $script) {
+    $n = "C:\as\$([Guid]::NewGuid().ToString('N'))"
+    [IO.File]::WriteAllText("$n.ps1", "`$home_ = [Environment]::GetFolderPath('UserProfile')`n& { $script } *>&1 | Out-String -Width 300 | Set-Content $n.txt -Encoding utf8")
+    $p = Start-Process powershell.exe -Credential ([Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$user", $pw)) -LoadUserProfile -PassThru -WorkingDirectory C:\as -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $n.ps1"
+    if (-not $p.WaitForExit(90000)) { throw "What $user does takes too long: $script" }
+    $said = "$(Get-Content "$n.txt" -Raw -ErrorAction SilentlyContinue)".Trim()
+    Write-Host "${user}: $script`n    $said"
+    $said
+}
+function Expect($what, $said, $match) { if ($said -notmatch $match) { throw "$what, but got: $said" }; Say $what }
+if (-not (Online "$team\minutes.txt")) { throw 'It was downloaded although nobody opened it' }
+Expect 'Anna opens a file that is online only' (As anna "Get-Content $team\minutes.txt") 'minutes of the meeting'
+Expect 'Ben opens the same one' (As ben "Get-Content $team\minutes.txt") 'minutes of the meeting'
+As anna "New-Item -ItemType Directory $team\Plans | Out-Null; Set-Content $team\Plans\plan.txt anna -NoNewline" | Out-Null
+Until 'what Anna made is on the server' 60 { (There 'Team/Plans/plan.txt') -match 'anna' }
+As ben "Add-Content $team\Plans\plan.txt ' and ben' -NoNewline" | Out-Null
+Until 'and so is what Ben added' 60 { (There 'Team/Plans/plan.txt') -match 'anna and ben' }
+As anna "New-Item -ItemType Directory `$home_\Mine | Out-Null; Set-Content `$home_\Mine\photo.txt 'a photo' -NoNewline; Move-Item `$home_\Mine $team\Mine; icacls $team\Mine\photo.txt" | Out-Null
+Until 'what Anna moved out of a private folder is on the server' 60 { (There 'Team/Mine/photo.txt') -match 'a photo' }
+Expect 'Ben can open and change it' (As ben "Add-Content $team\Mine\photo.txt ' of ben' -NoNewline; Get-Content $team\Mine\photo.txt") 'a photo of ben'
+Until 'that arrives too' 60 { (There 'Team/Mine/photo.txt') -match 'a photo of ben' }
+Expect 'Nobody else sees into what Trove keeps' (As ben "Get-ChildItem $team\.trove -Force; Get-Content '$env:ProgramFiles\Trove\data\config.json'; 'end'") '(?s)denied.*denied.*end'
+Expect 'Nor takes the folder away' (As ben "Rename-Item $team Other; Test-Path $team") '(?s)(denied|in use).*True'
+As ben "attrib +U -P $team\free.txt; attrib +P -U $team\minutes.txt" | Out-Null
+Until 'Ben frees a file for everyone' 60 { Online "$team\free.txt" }
+Expect 'and Explorer has its status icon for Ben' (As ben "`$d = (New-Object -ComObject Shell.Application).Namespace('$team'); `$d.ParseName('free.txt').ExtendedProperty('System.FilePlaceholderStatus'); 'end'") '(?s)8.*end'
+# Somebody's link must not make the administrator change permissions where it leads.
+New-Item -ItemType Directory C:\as\Target\Inside | Out-Null
+New-Item -ItemType Junction C:\as\Way -Target C:\as\Target | Out-Null
+$before = (Get-Acl C:\as\Target\Inside).Sddl
+$said = try { Everyone @{ do = 'share'; folder_id = $teamId; path = 'C:\as\Way\Inside' }; 'it was taken' } catch { "$_" }
+$said += try { Everyone @{ do = 'share'; folder_id = $teamId; path = 'C:\as\Way\New' }; 'it was taken' } catch { "$_" }
+if ((Get-Acl C:\as\Target\Inside).Sddl -ne $before -or (Test-Path C:\as\Target\New)) { throw "A link led to a change elsewhere: $said" }
+Expect 'A place behind a link is refused and stays as it was' $said '(?s)leads somewhere else.*not an ordinary folder'
+if (@((Api GET devices).items | Where-Object { $_.shared -and -not $_.revoked_at }).Count -ne 1) { throw 'The server should see one shared computer' }
+$file = "$env:ProgramFiles\Trove\control"
+$look = "`$p, `$s = (Get-Content '$file' -Raw).Trim() -split ' '; `$t = [Net.Sockets.TcpClient]::new('127.0.0.1', `$p); `$r = [IO.StreamReader]::new(`$t.GetStream()); `$w = [IO.StreamWriter]::new(`$t.GetStream()); `$w.AutoFlush = `$true; [void]`$r.ReadLine(); `$w.WriteLine(`$s); `$w.WriteLine('{0}'); `$r.ReadLine()"
+Expect 'Ben sees how it goes' (As ben ($look -f '{""do"":""health""}'.Replace('""', '"'))) '"ok"'
+Expect 'but gets no way into the server' (As ben ($look -f '{""do"":""invite""}'.Replace('""', '"'))) 'forbidden'
+Get-Process Trove | ForEach-Object CloseMainWindow | Out-Null
+Start-Process 'trove:show'
+Start-Sleep 5
+Picture '8-everyone'
+$old = (Get-CimInstance Win32_Service -Filter "Name='TroveShared'").ProcessId
+Stop-Process -Id $old -Force
+As anna "Set-Content $team\later.txt later -NoNewline" | Out-Null
+Until 'the service comes back by itself' 60 { (There 'Team/later.txt') -match 'later' }
+$access = "folders/$teamId/access/$($pc.key_id)"
+Api PUT $access @{ role = 'viewer' } | Out-Null
+Until 'whoever may only look there may only look here' 60 { (icacls "$team\later.txt") -join ' ' -match 'Users:(\(I\))?\(RX\)' }
+Expect 'so Ben cannot change it' (As ben "Set-Content $team\later.txt changed; Get-Content $team\later.txt") '(?s)denied.*later'
+Api PUT $access @{ role = 'editor' } | Out-Null
+Until 'and now Ben can again' 60 { (icacls "$team\later.txt") -join ' ' -match 'Users:(\(I\))?\(M\)' }
 
 Say 'An installer that cannot finish'
 $held = [IO.File]::Open("$app\Trove.exe", 'Open', 'Read', 'Read')
@@ -439,6 +563,9 @@ function Tick($name) {
 function Restart-App { Get-Process Trove -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1; Start-Process "$app\Trove.exe" -ArgumentList '--background' }
 $web = Start-Process python -PassThru -WindowStyle Hidden -ArgumentList "-m http.server 18080 --bind 127.0.0.1 --directory `"$((Resolve-Path $Updates).Path)`""
 $env:TROVE_UPDATES = "http://127.0.0.1:18080 $((Get-Content "$Updates\key" -Raw).Trim())"
+# The service hears of the test's updates in the same way.
+New-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\TroveShared -Name Environment -PropertyType MultiString -Value "TROVE_UPDATES=$env:TROVE_UPDATES" -Force | Out-Null
+Restart-Service TroveShared
 Restart-App
 Until 'the update is downloaded' 90 { (Test-Path $log) -and (Get-Content $log -Raw) -match '99\.0\.0 is ready to install' }
 Start-Sleep 3
@@ -460,6 +587,13 @@ Until 'the next update needs no click' 180 { try { (Status).version -eq '99.0.0'
 Set-Content "$files\updated.txt" 'after two updates' -NoNewline
 Until 'it still syncs' 60 { (There 'Files/updated.txt') -match 'after two updates' }
 Get-Content $log | Write-Host
+Until 'the service for everyone updated itself' 180 { (Shared).version -eq '99.0.0' }
+As anna "Set-Content $team\newer.txt newer -NoNewline" | Out-Null
+Until 'and still syncs' 60 { (There 'Team/newer.txt') -match 'newer' }
+Everyone @{ do = 'remove_folder'; folder_id = $teamId }
+if (Get-Service TroveShared -ErrorAction SilentlyContinue) { throw 'The service stays although it has nothing to do' }
+if (Test-Path "$env:ProgramFiles\Trove") { Get-ChildItem "$env:ProgramFiles\Trove" -Recurse | Out-String | Write-Host; throw 'The service left something behind' }
+if (-not (Test-Path "$team\newer.txt") -or (There 'Team/newer.txt') -notmatch 'newer') { throw 'Files went with it' }
 Stop-Process -Id $web.Id -ErrorAction SilentlyContinue
 
 Say 'A link opens the window'
@@ -470,13 +604,13 @@ Picture '9-link'
 Say 'Removing it'
 Run "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES'
 Until 'the program is gone' 60 { -not (Test-Path $engine) }
-if (Get-Process Trove, trove-engine -ErrorAction SilentlyContinue) { throw 'It still runs' }
+if (Get-Process Trove, trove-engine, trove-away -ErrorAction SilentlyContinue) { throw 'It still runs' }
 $task = Get-ScheduledTask -TaskPath '\Trove\' -ErrorAction SilentlyContinue
 if ($task) { throw 'The scheduled task is still there' }
 if (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Trove -ErrorAction SilentlyContinue) { throw 'It would still start' }
 if ((Get-FileHash "$files\film.mov").Hash -ne $hash) { throw 'Files are gone' }
 if (Sidebar) { throw 'It is still in the sidebar' }
 if ((There 'Files/after.txt') -notmatch 'after the update') { throw 'Files went from the server' }
-Stop-Process -Id $serve.Id -ErrorAction SilentlyContinue
+Stop-Process -Id $serve.Id, $relay.Id -ErrorAction SilentlyContinue
 Say 'All good'
 exit 0

@@ -18,6 +18,8 @@ A problem is something that is wrong now. The server looks for them once a minut
 | `backup_failed` | The last backup did not finish. It is tried again every hour | no | 3 hours |
 | `restore_stopped` | Files cannot be brought back from the backup at the moment | yes | 10 minutes |
 | `device_silent` | A computer has not been heard from for `silent_after_days` | no | 1 hour |
+| `away_sign_in` | Access away from home is on, and the server is not signed in to Tailscale | no | 1 hour |
+| `away_ends` | The server's sign-in to Tailscale ends within two weeks | no | at once |
 | `alerts_lost` | Alerts by email or phone do not arrive | no | at once, by the other way |
 
 Single files that cannot sync are not problems in this sense. They are shown on the overview page and in the app.

@@ -7,6 +7,8 @@ const W = require('path').join(require('os').tmpdir(), 'trove-browser-test');
 const D = W + '/data';
 const shot = async (p, n) => p.screenshot({ path: `${W}/${n}.png` });
 const WINDOWS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+// Stands in for Tailscale's service (docs/away.md §7).
+const TAILSCALE = 'http://127.0.0.1:8498';
 let failed = 0;
 (async () => {
   fs.rmSync(W, { recursive: true, force: true });
@@ -15,9 +17,10 @@ let failed = 0;
   fs.writeFileSync(D + '/files/Existing/Sub/b.md', '# b');
   fs.mkdirSync(W + '/second');
   const srv = spawn(process.argv[2] ?? 'target/debug/trove-server', [], {
-    env: { ...process.env, TROVE_DATA: D, TROVE_LISTEN: '127.0.0.1:8499', TROVE_SETUP_CODE: 'test-code-1234', TROVE_BACKUP: W + '/second' },
+    env: { ...process.env, TROVE_DATA: D, TROVE_LISTEN: '127.0.0.1:8499', TROVE_SETUP_CODE: 'test-code-1234', TROVE_AWAY_CONTROL: TAILSCALE, TROVE_BACKUP: W + '/second' },
     stdio: ['ignore', fs.openSync(`${W}/log`, 'w'), fs.openSync(`${W}/log2`, 'w')],
   });
+  const testnet = process.env.TROVE_AWAY_TESTNET && spawn(process.env.TROVE_AWAY_TESTNET, ['127.0.0.1:8498'], { stdio: 'ignore' });
   let b, next2;
   try {
     await new Promise(r => setTimeout(r, 2500));
@@ -684,7 +687,7 @@ let failed = 0;
     await step('alerts', async () => {
       const got = [];
       const ntfy = require('http').createServer((q, r) => { let b = ''; q.on('data', d => { b += d; }); q.on('end', () => { got.push(JSON.parse(b)); r.end('{}'); }); });
-      await new Promise(r => ntfy.listen(8498, '127.0.0.1', r));
+      await new Promise(r => ntfy.listen(8497, '127.0.0.1', r));
       await p.click('.side a:has(span:text-is("Settings"))');
       const row = t => p.locator('.card:has(h2:text-is("Alerts")) .row.between', { has: p.locator(`b:text-is("${t}")`) });
       if (/null|undefined/.test(await p.locator('main').innerText())) throw Error('something is missing');
@@ -693,7 +696,7 @@ let failed = 0;
       if (!/^trove-[a-z2-90]{14}$/.test(topic)) throw Error(topic);
       await shot(p, 'alerts-phone');
       await p.click('dialog summary');
-      await p.fill('dialog [name=url]', `http://127.0.0.1:8498/${topic}`);
+      await p.fill('dialog [name=url]', `http://127.0.0.1:8497/${topic}`);
       await p.click('dialog button[type=submit]');
       await p.waitForSelector('.toast:has-text("It should reach your phone")');
       if (got[0]?.topic !== topic) throw Error(JSON.stringify(got));
@@ -749,6 +752,22 @@ let failed = 0;
       await p.waitForSelector('dialog .bad:has-text("cannot be reached")', { timeout: 30000 });
       await p.keyboard.press('Escape');
     });
+    await step('away from home', async () => {
+      if (!testnet) return console.log('   left out: TROVE_AWAY_TESTNET is not set');
+      await p.click('.side a:has(span:text-is("Settings"))');
+      await shot(p, 'away-off');
+      await p.click('#away button:text-is("Turn on")');
+      const url = await p.getAttribute('#away a:text-is("Sign in to Tailscale")', 'href', { timeout: 20000 });
+      await shot(p, 'away-sign-in');
+      const r = await fetch(`${TAILSCALE}/confirm?url=${encodeURIComponent(url)}`);
+      if (!r.ok) throw Error('nobody asked for ' + url);
+      await p.waitForSelector('#away :text("can be reached from anywhere")', { timeout: 30000 });
+      await p.locator('#away').scrollIntoViewIfNeeded();
+      await shot(p, 'away-on');
+      await p.click('#away button:text-is("Turn off")');
+      await p.click('dialog button:text-is("Turn off")');
+      await p.waitForSelector('#away button:text-is("Turn on")', { timeout: 20000 });
+    });
     await step('sign out', async () => {
       await p.click('.side a:has(span:text-is("Settings"))');
       await p.click('button:has-text("Sign out")');
@@ -801,6 +820,7 @@ let failed = 0;
     await b?.close();
     srv.kill('SIGTERM');
     next2?.kill('SIGTERM');
+    testnet?.kill?.();
     process.exitCode = failed ? 1 : 0;
   }
 })();

@@ -10,7 +10,7 @@ use crate::{
     lock,
     net::{Fail, Net},
     store::Sql,
-    transfer::{Moving, Progress, Wire, part},
+    transfer::{Moving, Old, Progress, Wire, part},
     watch::{News, Watcher},
 };
 use bytes::Bytes;
@@ -438,7 +438,12 @@ impl Worker {
         if self.open.as_ref().is_some_and(|o| now < o.look_at) {
             return Ok(true);
         }
-        let place = realfs::identity(&dir).unwrap_or((0, 0));
+        // For everybody on a computer it has to be the very directory that was chosen: one that somebody put in
+        // its place, or a link, could lead the service to files that are none of its business.
+        let place = realfs::identity(&dir)
+            .ok()
+            .filter(|p| self.folder.everyone.as_ref().is_none_or(|e| e.place == *p))
+            .unwrap_or((0, 0));
         let ours = owner(&dir).is_some_and(|(f, d)| f == self.folder.folder_id && d.is_some());
         if !ours || place == (0, 0) {
             if self.open.is_some() {
@@ -460,8 +465,13 @@ impl Worker {
         Ok(true)
     }
 
-    fn start(&self, dir: &Path, place: (u64, u64)) -> Result<Open> {
-        let real = Arc::new(RealFs::open(dir)?);
+    fn start(&mut self, dir: &Path, place: (u64, u64)) -> Result<Open> {
+        let mut real = RealFs::open(dir)?;
+        if real.place()? != place {
+            return Err("the folder was replaced just now".into());
+        }
+        self.open_up(&mut real)?;
+        let real = Arc::new(real);
         real.set_readers(2);
         let _ = real.mkdir(STAGING);
         let mut store = Sql::open(&self.shared.state_file(&self.folder.folder_id))?;
@@ -531,6 +541,29 @@ impl Worker {
         })
     }
 
+    /// Gives a folder for everybody on this computer the permissions that go with the key's role.
+    fn open_up(&mut self, real: &mut RealFs) -> Result<()> {
+        let role = self.role();
+        let Some(e) = &mut self.folder.everyone else { return Ok(()) };
+        if let Some(r) = role {
+            let change = r != "viewer";
+            e.done &= e.change == change;
+            e.change = change;
+        }
+        real.share(e.change)?;
+        if !e.done {
+            real.open_up_all(&self.stop)?;
+            e.done = true;
+        }
+        let new = Some(e.clone());
+        self.shared.save(|c| {
+            c.folders
+                .iter_mut()
+                .filter(|f| f.folder_id == self.folder.folder_id)
+                .for_each(|f| f.everyone.clone_from(&new));
+        })
+    }
+
     /// Makes the folder an on-demand folder, if this system can do that (docs/client.md §7).
     fn on_demand(&self, dir: &Path, store: &mut Sql, disk: &Arc<Disk>) -> Result<Option<Demand>> {
         let (was, id) = (store.was_on_demand()?, &self.folder.folder_id);
@@ -589,6 +622,12 @@ impl Worker {
             return Ok(());
         }
         let Some(role) = self.role() else { return Ok(()) };
+        if self.folder.everyone.as_ref().is_some_and(|e| e.change != (role != "viewer")) {
+            self.log("what people may do here has changed");
+            self.close();
+            self.open_at = Instant::now();
+            return Ok(());
+        }
         let now = Instant::now();
         let o = self.open.as_mut().expect("it was just looked at");
         o.wire.retry(false);
@@ -928,16 +967,19 @@ impl Worker {
                 let Some(r) = o.client.saved.remote(&id)? else { continue };
                 let dir = o.client.saved.base_path(r.parent.as_deref())?;
                 let path = join(dir.as_deref().unwrap_or(""), &r.name);
-                let here = dir.is_some()
-                    && o.client.saved.base(&id)?.is_none()
-                    && matches!(o.wire.disk.stat(&path), Ok(Some(_)));
+                let base = o.client.saved.base(&id)?;
+                let here = dir.is_some() && base.is_none() && matches!(o.wire.disk.stat(&path), Ok(Some(_)));
                 if here {
                     a.look.dirs.insert(r.parent);
                     let i = Issue::new("file_busy", &path, "Waiting until the file that is here was read");
                     o.later.insert(id, (0, now + 30_000, i));
                 } else if let Some(c) = o.client.saved.content(&h)? {
+                    let old = match base.and_then(|b| b.content) {
+                        Some(b) => o.client.saved.content(&b)?.zip(o.client.saved.base_path(Some(&id))?),
+                        None => None,
+                    };
                     o.waiting.insert(id, h);
-                    ask.push((c, path));
+                    ask.push((c, path, old.map(|(content, path)| Old { path, content })));
                 }
             }
             Ok((a, ask, trouble))
@@ -947,15 +989,20 @@ impl Worker {
             self.log(format_args!("downloading files, because they cannot be online only: {e}"));
         }
         let o = self.open.as_mut().expect("it is open");
-        for (c, path) in ask {
+        for (c, path, old) in ask {
             if o.wire.has(&c.hash) {
                 o.waiting.retain(|_, h| *h != c.hash);
             } else {
-                o.wire.ask(c, &path);
+                o.wire.ask(c, &path, old);
             }
         }
         let still: HashSet<Hash> = o.waiting.values().copied().collect();
-        o.wire.keep_downloads(&still);
+        for h in o.wire.keep_downloads(&still) {
+            // A newer version took its place. Of a file that changes often, the leftovers would fill the disk.
+            if !o.client.saved.on_server(&h)? {
+                let _ = o.wire.disk.remove(&join(STAGING, &format!("{h}.tmp")));
+            }
+        }
         let failed: HashSet<&EntryId> = a.failed.iter().map(|f| &f.0).collect();
         o.later.retain(|id, l| l.1 > now || failed.contains(id));
         for (id, i) in a.failed {

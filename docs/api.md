@@ -63,6 +63,8 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `get_status` | `GET /api/v1/status` | audit.read | read | yes | `api.called` |
 | `get_config` | `GET /api/v1/config` | audit.read | read | yes | `api.called` |
 | `update_config` | `PATCH /api/v1/config` | config.write | high | yes | `config.updated` |
+| `get_away` | `GET /api/v1/away` | admin | read | no | `api.called` |
+| `update_away` | `PATCH /api/v1/away` | admin | high | no | `config.updated` |
 | `create_snapshot` | `POST /api/v1/snapshot` | admin | low | yes | `server.snapshot` |
 | `get_alerts` | `GET /api/v1/alerts` | admin | read | yes | `api.called` |
 | `update_alerts` | `PATCH /api/v1/alerts` | admin | high | no | `config.updated` |
@@ -78,7 +80,9 @@ The dashboard, the client and official tools must always send it. Scripts may le
 - `get_health` returns `{"status": "ok" | "setup_required", "version", "api": ["v1"]}`.
 - `check_setup` takes `code`. It returns the checks with their results, the places files could live with their free space, and a suggested value for every answer `run_setup` takes.
 - `run_setup` takes `code`, `label`, and optionally `server_name`, `address`, `library`, `folder` (a new name, or a `directory` to adopt), `retention_days` and `min_free_bytes`. Anything left out gets the suggested value. It returns the same as `create_key`.
-- `get_status` returns uptime, disk use and free space, counts of keys, devices, folders and files, space used by old versions, the last snapshot and scrub, damaged files, missing folders, silent devices, open issues, `problems` ([alerts.md §1](alerts.md#1-problems)), and the number of `denied` and `failed` events in the last 24 hours.
+- `get_status` returns uptime, disk use and free space, counts of keys, devices, folders and files, space used by old versions, the last snapshot and scrub, damaged files, missing folders, silent devices, open issues, the number of `denied` and `failed` events in the last 24 hours, `problems` ([alerts.md §1](alerts.md#1-problems)), and `away` with its `state` and `expires_at`.
+- `get_away` tells how access from other networks goes ([away.md](away.md)): `on`, `state` (`off`, `unavailable`, `starting`, `sign_in`, `approve` or `on`), `why_not`, `address`, `name`, `account`, `expires_at`, `sign_in_url` and `trouble`.
+- `update_away` takes `on`, and `sign_in` to ask for a new `sign_in_url`. It returns the same as `get_away`. Neither is offered to agents, because whoever opens the sign-in link takes the server into their own network.
 - `update_config` is `high` because shortening a retention period destroys data.
 - `get_alerts`, `update_alerts` and `test_alerts` are described in [alerts.md](alerts.md).
 - `get_backup` returns `target` and `where` it is in words, `keep_days`, when the last backup was tried and finished, its `error`, how many files it holds, the last `check`, the `progress` of what is running, and `choices`: the disks and shares that could be used. It never returns the secret key. `get_status` has the same under `backup`, without the choices.
@@ -108,7 +112,7 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `revoke_device` | `DELETE /api/v1/devices/{device_id}` | any | high | yes | `device.revoked` |
 | `create_handoff` | `POST /api/v1/handoff` | any | low | no | `api.called` |
 
-- `get_self` returns the key's ID, label and scopes, its folders with roles, and the calling device.
+- `get_self` returns the key's ID, label and scopes, its folders with roles, the calling device, and `away`: the `address` for other networks, or null.
 - `create_key` takes `label`, `scopes` (default none) and `access`, a list of `{folder_id, role}`. It returns the key, its `secret` and a `pairing_link`. This, `roll_key` and `claim_key` are the only times a secret is shown.
 - `request_key`, `claim_key` and the other three are the way back for somebody who lost their key ([keys.md §3](keys.md#3-lifecycle-of-a-key)). `request_key` takes `name` and returns a `token` and a `code`. `claim_key` takes the `token` and returns `state`: `waiting`, or `approved` with the new `secret`. `approve_key_request` takes `key_id` and the `code`, which `list_key_requests` never shows.
 - `update_key` takes `label` and `scopes`.
@@ -225,7 +229,7 @@ Filters, paging and visibility are in [events.md](events.md#4-who-sees-what).
 | `trusted_proxies` | `[]` | Addresses whose forwarded headers are believed |
 | `mdns` | true | Announce the server on the local network |
 
-Changes apply at once. A few things are needed before the API is up, so they are environment variables: `TROVE_DATA` (`/data`), `TROVE_LISTEN` (`0.0.0.0:8443`), `TROVE_SETUP_CODE`, `TROVE_PLAIN_HTTP` ([keys.md §7](keys.md#7-tls-and-trust)) and `TROVE_BACKUP`, a directory to offer for backups that is not a disk of its own ([storage.md §8](storage.md#8-backup-and-restore)).
+Changes apply at once. A few things are needed before the API is up, so they are environment variables: `TROVE_DATA` (`/data`), `TROVE_LISTEN` (`0.0.0.0:8443`), `TROVE_SETUP_CODE`, `TROVE_PLAIN_HTTP` ([keys.md §7](keys.md#7-tls-and-trust)), `TROVE_BACKUP`, a directory to offer for backups that is not a disk of its own ([storage.md §8](storage.md#8-backup-and-restore)), and those in [away.md §6](away.md#6-settings-and-limits).
 
 ## 8. Error codes
 

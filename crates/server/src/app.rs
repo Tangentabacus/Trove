@@ -3,6 +3,7 @@
 use crate::{
     alerts::Alerts,
     auth::{Limiter, Seen},
+    away::Away,
     config::Config,
     db::{Db, Effects},
     error::{ApiError, Code, Result},
@@ -31,6 +32,8 @@ pub enum Hint {
     Wanted(String),
     /// A key's roles or folders changed, or a device or key ended.
     Access,
+    /// The address for computers away from home is another one.
+    Away,
     Shutdown,
 }
 
@@ -105,6 +108,7 @@ pub struct App {
     pub backup: crate::backup::Desk,
     /// The server has to start again, with the database that a restore has fetched.
     pub restart: tokio::sync::Notify,
+    pub away: Away,
 }
 
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -164,6 +168,7 @@ impl App {
             stopping: AtomicBool::new(false),
             backup: Default::default(),
             restart: tokio::sync::Notify::new(),
+            away: Away::default(),
         }))
     }
 

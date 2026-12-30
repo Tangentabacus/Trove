@@ -17,6 +17,7 @@ const MINUTE: i64 = 60_000;
 const PATIENCE: i64 = 20_000;
 /// A file that is in use is no problem before then.
 const IN_USE: i64 = 10 * MINUTE;
+const FROM_HERE: &str = "Set up access from here";
 /// Single files that are shown, before the rest is only counted.
 const MOST: usize = 50;
 
@@ -33,6 +34,7 @@ pub struct Facts<'a> {
     pub network: bool,
     pub folders: Vec<Folder<'a>>,
     pub ignored: &'a BTreeSet<String>,
+    pub away: Away,
     /// Bytes per second.
     pub speed: u64,
     /// When a file last arrived or left, in ms.
@@ -43,6 +45,17 @@ pub struct Server<'a> {
     pub address: &'a str,
     /// Whether it is known by its own key, so that it can be found again at another address.
     pub pinned: bool,
+}
+/// The way to the server from other networks (docs/away.md).
+#[derive(Clone, Copy, Default)]
+pub struct Away {
+    /// The server has one, and this computer could use it.
+    pub there: bool,
+    pub on: bool,
+    /// Somebody has to sign in to Tailscale.
+    pub sign_in: bool,
+    /// When that will be so, in ms since 1970, or 0.
+    pub expires: i64,
 }
 pub struct Folder<'a> {
     pub id: &'a str,
@@ -149,6 +162,64 @@ pub fn look(f: &Facts, since: &mut Since) -> Value {
     v
 }
 
+/// Joins how it goes for the user with how it goes for everybody on the computer. What a button asks of the
+/// other engine is marked with `everyone`.
+pub fn combine(mine: Value, theirs: &Value) -> Value {
+    let rank = |v: &Value| match v["state"].as_str().unwrap_or("") {
+        "attention" => 5,
+        "connecting" => 4,
+        "syncing" => 3,
+        "ok" => 2,
+        "empty" => 1,
+        _ => 0,
+    };
+    let list = |v: &Value| v["problems"].as_array().cloned().unwrap_or_default();
+    // Whoever pauses wants to hear nothing.
+    if mine["state"] == "paused" || rank(theirs) == 0 {
+        return mine;
+    }
+    let mut problems = list(&mine);
+    let known: Vec<Value> = problems.iter().map(|p| p["id"].clone()).collect();
+    // A server that is gone is gone for both.
+    problems.extend(list(theirs).into_iter().filter(|p| !known.contains(&p["id"])).map(for_everyone));
+    let more = [&mine, theirs].iter().filter_map(|v| v["more"].as_u64()).sum::<u64>() as usize;
+    let ignored = [&mine, theirs].iter().filter_map(|v| v["ignored"].as_u64()).sum::<u64>();
+    let mut v = if rank(theirs) > rank(&mine) { theirs.clone() } else { mine.clone() };
+    v["notify"] = mine["notify"].clone();
+    let n = problems.len() + more;
+    if n > 1 {
+        v["title"] = format!("{} need your attention", count(n, "thing")).into();
+        v["line"] = v["title"].clone();
+    }
+    v["problem_count"] = json!(n);
+    v["more"] = json!(more);
+    v["ignored"] = json!(ignored);
+    v["problems"] = problems.into();
+    v
+}
+
+fn for_everyone(mut p: Value) -> Value {
+    let mark = |v: &mut Value| {
+        if v.is_object() {
+            v["everyone"] = true.into();
+        }
+    };
+    if matches!(p["id"].as_str(), Some("unauthorized" | "stranger")) {
+        // The user's own connection can bring the shared one back.
+        p["actions"] = json!([ask("Connect again", json!({"do": "pair"}))]);
+        p["title"] = "The folders for everyone have to be connected again".into();
+    }
+    for a in p["actions"].as_array_mut().into_iter().flatten() {
+        mark(&mut a["ask"]);
+        mark(a);
+    }
+    for v in p["versions"].as_array_mut().into_iter().flatten() {
+        mark(&mut v["keep"]);
+        mark(&mut v["show"]);
+    }
+    p
+}
+
 fn work_out(f: &Facts, since: &mut Since) -> Value {
     let answer = |state: &str, title: &str, detail: &str, line: &str| json!({"state": state, "title": title, "detail": detail, "line": line, "problems": [], "problem_count": 0, "ignored": 0});
     let Some(server) = &f.server else {
@@ -172,6 +243,7 @@ fn work_out(f: &Facts, since: &mut Since) -> Value {
     let mut settled = 0;
     let mut waiting: Vec<String> = Vec::new();
     let mut connecting = false;
+    problems.extend(away(f, since));
     if !f.online {
         let gone = since.age("offline", f.now);
         match connection(f, server, gone) {
@@ -280,12 +352,46 @@ fn work_out(f: &Facts, since: &mut Since) -> Value {
     v
 }
 
+fn away(f: &Facts, since: &mut Since) -> Option<Problem> {
+    let a = f.away;
+    let actions = |label| {
+        vec![
+            ask(label, json!({"do": "away_sign_in"})),
+            ask("Turn it off here", json!({"do": "away", "on": false})),
+        ]
+    };
+    // Right after turning it on, somebody is about to sign in.
+    if a.on && a.sign_in && since.age("away", f.now) >= if f.online { IN_USE } else { 3 * PATIENCE } {
+        return Some(Problem {
+            id: "away".into(),
+            title: "Sign in to Tailscale".into(),
+            text: "This computer reaches your server from other networks through Tailscale, which wants you to sign in. Until then, it syncs only where your server is.".into(),
+            actions: actions("Sign in"),
+            alert: true,
+            ..Problem::default()
+        });
+    }
+    let left = a.expires - f.now;
+    (a.on && a.expires > 0 && left < 7 * 24 * 60 * MINUTE).then(|| Problem {
+        id: "away_ends".into(),
+        title: "Tailscale wants you to sign in again soon".into(),
+        text: "The sign-in with which this computer reaches your server from other networks runs out within a week. Renew it now, and nothing is interrupted.".into(),
+        actions: actions("Renew it"),
+        alert: true,
+        ..Problem::default()
+    })
+}
+
 fn connection(f: &Facts, server: &Server, gone: i64) -> Option<Problem> {
     let p = |id: &str, title: &str, text: String, actions: Vec<Value>, alert: bool| {
         Some(Problem { id: id.into(), title: title.into(), text, actions, alert, ..Problem::default() })
     };
     let (code, words) = f.problem;
+    // It can be joined from here too, not only at home.
+    let join = f.away.there && !f.away.on;
     match code {
+        // Another network can have something else at the same address. The other way takes a moment.
+        "stranger" if f.away.on && gone < PATIENCE => None,
         "connecting" if gone < PATIENCE => None,
         "unauthorized" => p(
             "unauthorized",
@@ -298,7 +404,7 @@ fn connection(f: &Facts, server: &Server, gone: i64) -> Option<Problem> {
             "stranger",
             "A different server answers",
             format!("What answers at {} is not the server that this computer was connected to, so Trove sent it nothing. If you set your server up again, connect again. If not, check that you are on your own network.", server.address),
-            vec![again(), view("Connect again", "connect")],
+            if join { vec![view(FROM_HERE, "away"), again(), view("Connect again", "connect")] } else { vec![again(), view("Connect again", "connect")] },
             true,
         ),
         "unsupported_version" => p(
@@ -318,11 +424,17 @@ fn connection(f: &Facts, server: &Server, gone: i64) -> Option<Problem> {
         ),
         "offline" | "connecting" => {
             let moved = if server.pinned { "address" } else { "connect" };
+            let (hint, mut actions) = if join {
+                (" If you are away from home, Trove can reach it through Tailscale.", vec![view(FROM_HERE, "away")])
+            } else {
+                ("", vec![])
+            };
+            actions.extend([again(), view("Its address has changed", moved)]);
             p(
                 "offline",
                 "Your server cannot be reached",
-                format!("{} does not answer at {}. Check that it is switched on, and that this computer is on the right network. You can go on working, and Trove catches up by itself.", server.name, server.address),
-                vec![again(), view("Its address has changed", moved)],
+                format!("{} does not answer at {}. Check that it is switched on, and that this computer is on the right network. You can go on working, and Trove catches up by itself.{hint}", server.name, server.address),
+                actions,
                 gone >= IN_USE,
             )
         }
@@ -615,6 +727,7 @@ mod tests {
             network: true,
             folders: vec![folder],
             ignored,
+            away: Away::default(),
             speed: 0,
             moved_at: -60_000,
         }
@@ -643,6 +756,72 @@ mod tests {
         assert_eq!((&h["state"], &h["until"]), (&json!("paused"), &json!(5)));
         let h = look(&Facts { server: None, ..facts(1, &v, &none) }, &mut since);
         assert_eq!(h["state"], "setup");
+    }
+
+    #[test]
+    fn mine_and_everyones() {
+        let state = |s: &str, problems: Value| json!({"state": s, "title": s, "line": s, "problems": problems, "problem_count": 1, "more": 0, "ignored": 1, "notify": false});
+        let p = |id: &str| json!({"id": id, "title": id, "actions": [{"label": "x", "ask": {"do": "sync"}}], "versions": [{"keep": {"do": "settle"}}]});
+        let none = || json!([]);
+        assert_eq!(combine(state("ok", none()), &Value::Null), state("ok", none()));
+        assert_eq!(combine(state("ok", none()), &state("syncing", none()))["state"], "syncing");
+        assert_eq!(combine(state("setup", none()), &state("ok", none()))["state"], "ok");
+        assert_eq!(combine(state("paused", none()), &state("attention", json!([p("a")])))["state"], "paused");
+        let v = combine(state("ok", none()), &state("attention", json!([p("a")])));
+        assert_eq!(
+            (&v["state"], &v["title"], &v["ignored"]),
+            (&json!("attention"), &json!("attention"), &json!(2))
+        );
+        assert_eq!(v["problems"][0]["actions"][0]["ask"], json!({"do": "sync", "everyone": true}));
+        assert_eq!(v["problems"][0]["versions"][0]["keep"]["everyone"], true);
+        // The server is gone for both, and that is one problem.
+        let both = combine(
+            state("attention", json!([p("offline")])),
+            &state("attention", json!([p("offline"), p("b")])),
+        );
+        assert_eq!(
+            (both["problems"].as_array().unwrap().len(), &both["title"]),
+            (2, &json!("2 things need your attention"))
+        );
+        assert!(both["problems"][0]["actions"][0]["ask"]["everyone"].is_null());
+        let lost = combine(state("ok", none()), &state("attention", json!([p("unauthorized")])));
+        assert_eq!(lost["problems"][0]["actions"][0]["ask"], json!({"do": "pair", "everyone": true}));
+    }
+
+    #[test]
+    fn away_from_home() {
+        let (none, mut since) = (BTreeSet::new(), Since::default());
+        let v = View { state: "ok", ..View::default() };
+        let at = |now, away| Facts { away, ..facts(now, &v, &none) };
+        let ids = |h: &Value| -> Vec<String> {
+            h["problems"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap().into()).collect()
+        };
+        // Somebody who has just turned it on gets time to sign in.
+        let new = Away { there: true, on: true, sign_in: true, expires: 0 };
+        assert!(ids(&look(&at(0, new), &mut since)).is_empty());
+        assert_eq!(ids(&look(&at(IN_USE, new), &mut since)), ["away"]);
+        let soon = |days: i64| Away { sign_in: false, expires: IN_USE + days * 24 * 60 * MINUTE, ..new };
+        assert_eq!(ids(&look(&at(IN_USE, soon(6)), &mut since)), ["away_ends"]);
+        assert!(ids(&look(&at(IN_USE, soon(8)), &mut since)).is_empty());
+        // The offer to join from where the computer is, first and only if it has not joined.
+        let gone = |away, code| {
+            let mut since = Since::default();
+            let mut look =
+                |now| look(&Facts { online: false, problem: (code, ""), ..at(now, away) }, &mut since);
+            (look(0), look(30_000)).1["problems"][0]["actions"][0]["label"].clone()
+        };
+        let there = Away { there: true, ..Away::default() };
+        for code in ["offline", "stranger"] {
+            assert_eq!(gone(there, code), FROM_HERE);
+            assert_eq!(gone(soon(90), code), "Try again");
+            assert_eq!(gone(Away::default(), code), "Try again");
+        }
+        // Something else has the server's address on another network, for the moment it takes to notice.
+        let h = |away| {
+            look(&Facts { online: false, problem: ("stranger", ""), ..at(0, away) }, &mut Since::default())
+        };
+        assert!(ids(&h(soon(90))).is_empty());
+        assert_eq!(ids(&h(there)), ["stranger"]);
     }
 
     #[test]
