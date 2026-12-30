@@ -251,22 +251,40 @@ pub fn run_backup(call: &Call, c: &Connection) -> Result<Value> {
     Ok(json!({"started": true}))
 }
 
-/// A finished backup that somebody wants to restore from. An encrypted one is not unlocked yet.
-fn found(app: &App, f: &Form) -> Result<(Target, Place, Mark)> {
+/// The finished backups at the place that somebody wants to restore from. Encrypted ones are not unlocked yet.
+fn all_found(app: &App, f: &Form) -> Result<(Target, Vec<(Place, Mark)>)> {
     let target = app.db.read(|c| target(app, c, f))?;
-    let mut best: Option<(Place, Mark)> = None;
+    let mut all = Vec::new();
     for encrypted in [false, true].into_iter().filter(|e| f.encrypted.is_none_or(|f| f == *e)) {
         let place = Place::open(&target, &f.secret_key, encrypted).map_err(|e| bad(&e))?;
-        // Of an encrypted and an ordinary one, the last is meant.
-        if let Some(m) = mark(&place).map_err(|e| bad(&e))?.filter(|m| m.finished_at.is_some())
-            && best.as_ref().is_none_or(|b| b.1.finished_at < m.finished_at)
-        {
-            best = Some((place, m));
+        if let Some(m) = mark(&place).map_err(|e| bad(&e))?.filter(|m| m.finished_at.is_some()) {
+            all.push((place, m));
         }
     }
-    let (place, m) =
-        best.ok_or_else(|| ApiError::invalid(format!("There is no finished backup at {}", target.words())))?;
+    if all.is_empty() {
+        return Err(ApiError::invalid(format!("There is no finished backup at {}", target.words())));
+    }
+    Ok((target, all))
+}
+
+/// The one that is meant. Never guessed: whoever can write to the place can put an ordinary backup with a
+/// later date beside an encrypted one.
+fn found(app: &App, f: &Form) -> Result<(Target, Place, Mark)> {
+    let (target, mut all) = all_found(app, f)?;
+    if all.len() > 1 {
+        return Err(ApiError::invalid(
+            "There is an encrypted backup and one that is not. Say which with encrypted",
+        ));
+    }
+    let (place, m) = all.remove(0);
     Ok((target, place, m))
+}
+
+fn offer(m: &Mark, encrypted: bool) -> Value {
+    json!({
+        "encrypted": encrypted, "server_name": m.server_name,
+        "finished_at": m.finished_at, "files": m.files, "bytes": m.bytes,
+    })
 }
 
 fn unlock(place: &mut Place, m: &Mark, password: &str) -> Result<Option<Held>> {
@@ -291,15 +309,21 @@ pub fn check_restore(call: Call, body: Body) -> Later<Response> {
                     let t = Target::Directory { path: v["path"].as_str().unwrap_or_default().into() };
                     let m = Place::open(&t, "", encrypted).and_then(|p| mark(&p)).ok().flatten();
                     if let Some(m) = m.filter(|m| m.finished_at.is_some()) {
-                        list.push(json!({
-                            "path": v["path"], "encrypted": encrypted, "server_name": m.server_name,
-                            "finished_at": m.finished_at, "files": m.files, "bytes": m.bytes,
-                        }));
+                        let mut o = offer(&m, encrypted);
+                        o["path"] = v["path"].clone();
+                        list.push(o);
                     }
                 }
+                // The last one first. A copy from before the encryption can lie beside it.
+                list.sort_by(|a, b| b["finished_at"].as_str().cmp(&a["finished_at"].as_str()));
                 return Ok(json!({"found": list}));
             }
-            let (_, mut place, m) = found(&call.app, &f)?;
+            let (_, mut all) = all_found(&call.app, &f)?;
+            if all.len() > 1 {
+                let list: Vec<Value> = all.iter().map(|(p, m)| offer(m, p.encrypted)).collect();
+                return Ok(json!({"found": list}));
+            }
+            let (mut place, m) = all.remove(0);
             if place.encrypted && f.password.is_empty() {
                 return Ok(json!({"server_name": m.server_name, "finished_at": m.finished_at, "encrypted": true, "locked": true}));
             }

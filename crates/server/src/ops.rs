@@ -337,7 +337,7 @@ const SECRET_KEY: Param =
 const ENCRYPTED: Param = b(
     "encrypted",
     Type::Flag,
-    "Which one is meant, if the place has an encrypted backup and an ordinary one; default the last",
+    "Which one is meant. Needed if the place has an encrypted backup and an ordinary one",
 );
 const PASSWORD: Param = b("password", Type::Text, "The password, if the backup is encrypted");
 const API: &str = "api.called";
