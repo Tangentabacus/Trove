@@ -30,12 +30,19 @@ docker rm -f trove
 You need Windows 10 (version 1809 or later) or Windows 11. You do not need to be an administrator.
 
 1. Download `Trove-Setup` from the [latest release](https://github.com/Tangentabacus/Trove/releases/latest) and run it. It is not signed yet, so Windows may say that it protected your PC. Choose **More info**, then **Run anyway**.
-2. Open your server in a browser, choose **Computers**, then **Connect a computer**, and copy the link.
-3. Paste the link into Trove and tick the folders you want on this computer. You can add Desktop, Documents and Pictures too.
+2. Trove asks for the address of your server, for example `192.168.1.20:8443`, and opens it in your browser. Sign in there with your key and press **Connect this computer**.
+3. Back in Trove, tick the folders you want on this computer. You can add Desktop, Documents and Pictures too.
 
 Trove then runs in the background and starts by itself when you sign in. The icon next to the clock shows how it is doing.
 
 **To update**, run the newer installer over the old one. **To remove it**, use Windows' list of installed apps. Your files stay either way.
+
+## Keys and computers
+
+- **A key is a person.** You sign in with it, and it decides which folders you may open.
+- **A computer has its own pass**, which it gets when you connect it. If you lose a laptop, cut off that laptop under **Keys and computers**. Your key and your other computers go on as before.
+- **Lost your key?** Choose **I lost my key** where you sign in. The person who runs the server gives you a new one, after you have read them the code on your screen.
+- **Running the server?** Make an **emergency key** and lock it away. If every admin key is gone, `docker exec trove /trove-server new-admin-key` makes a new one.
 
 ## Good to know
 

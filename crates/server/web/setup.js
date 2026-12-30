@@ -1,5 +1,5 @@
 // The first visit: a few questions, all of them already answered.
-import { api, h, button, words, field, size, count, qr, newKey } from '/lib.js';
+import { api, h, button, words, field, size, count, newKey } from '/lib.js';
 
 export function setup(root, finished) {
   let code = '', found, answers = {}, made;
@@ -95,18 +95,84 @@ export function setup(root, finished) {
     key();
   } }, first);
 
-  const key = async () => {
-    const code = await qr(made.pairing_link).catch(() => null);
-    page(6, 'Your key', [
-      newKey(made, 'This is how you sign in, here and on your computers. It is shown only now, so save it somewhere safe, such as a password manager.'),
-      h('details', { class: 'spaced' }, h('summary', 'Connect a computer with a QR code'), code, h('p.small.soft', 'In Trove on the computer, scan this or paste the pairing link from the downloaded file. You can also do this later.')),
-      h('label.row', h('input', { type: 'checkbox', required: true }), 'I have saved the key'),
-    ], { text: 'Open Trove', run: () => finished(made.secret) });
-  };
+  const key = () => page(6, 'Your key', [
+    newKey(made, 'This key is you. You sign in with it, now and on other computers. It is shown only this once, so save it somewhere safe, such as a password manager.'),
+    h('p.small.soft.spaced', 'Computers that sync do not keep your key. Each gets a pass of its own when you connect it, which is the next step.'),
+    h('label.row', h('input', { type: 'checkbox', required: true }), 'I have saved the key'),
+  ], { text: 'Continue', run: () => {
+    if (!location.hash.startsWith('#/connect')) history.replaceState(null, '', '#/connect');
+    return finished(made.secret);
+  } });
   hello();
 }
 
-export function signIn(root, finished) {
+// Somebody who lost their key asks for a new one. This browser remembers the request until it is answered.
+const asked = {
+  get now() { try { return JSON.parse(localStorage.getItem('trove-request')); } catch { return null; } },
+  set now(v) { v ? localStorage.setItem('trove-request', JSON.stringify(v)) : localStorage.removeItem('trove-request'); },
+};
+const alone = f => navigator.locks ? navigator.locks.request('trove-request', f) : f();
+function lost(root, finished) {
+  const back = () => signIn(root, finished, true);
+  const show = (...parts) => root.replaceChildren(h('div.center', h('div.panel', h('img.logo', { src: '/icon.svg', alt: '' }), parts)));
+  const ask = () => {
+    const error = h('p.bad', { role: 'alert', hidden: true });
+    show(h('h1', 'I lost my key'), h('p', 'The person who runs this server can give you a new one. Your files and your connected computers stay as they are.'),
+      h('form', {
+        onsubmit: async e => {
+          e.preventDefault();
+          const name = e.target.elements.name.value;
+          try {
+            asked.now = { ...await api('POST', 'key-requests', { name }, { token: '', tries: 1 }), name };
+            wait();
+          } catch (x) { error.textContent = words(x); error.hidden = false; }
+        },
+      }, field('Your name', h('input', { name: 'name', required: true, maxlength: '100', autocomplete: 'name' })), error,
+      h('div.actions', button('Back', back), h('button.button.main', { type: 'submit' }, 'Ask for a new key'))),
+      h('details.spaced', h('summary', 'I run this server, and nobody has an admin key'),
+        h('p.small', 'On the machine that runs it, enter this. It prints a new admin key, and nothing else changes:'), h('pre', 'docker exec trove /trove-server new-admin-key'),
+        h('p.small.soft', 'Without Docker: trove-server new-admin-key. Then sign in with it and choose “Replace the key” for the one that was lost.')));
+    root.querySelector('input').focus();
+  };
+  const wait = async () => {
+    const r = asked.now;
+    show(h('h1', 'Read this code to your admin'), h('p', `The person who runs this server sees that ${r.name} asked for a new key. Call them or go to them, and read them this code:`),
+      h('div.code', { 'aria-label': r.code.split('').join(' ') }, `${r.code.slice(0, 3)} ${r.code.slice(3)}`),
+      h('p', 'Your new key then appears here. You can close this page and come back to it in this browser.'),
+      h('p.small.soft', 'Give the code only to somebody you know runs this server. It is how they can tell that it is you.'),
+      h('div.actions', button('I found my key', back), button('Forget this request', () => { asked.now = null; back(); })));
+    const page = root.firstChild;
+    while (page.isConnected) {
+      try {
+        // Collecting twice would end the first new key, so only one tab at a time may ask, and only once.
+        const v = await alone(async () => {
+          if (asked.now?.token !== r.token) return null;
+          const v = await api('POST', 'key-requests/claim', { token: r.token }, { token: '', tries: 1 });
+          if (v.state === 'approved') asked.now = null;
+          return v;
+        });
+        if (!v) {
+          if (page.isConnected) show(h('h1', 'This goes on in another tab'), h('p', 'The request was answered or ended in another tab of this browser. If your new key is there, save it there.'), h('div.actions', button('Back to signing in', back)));
+          return;
+        }
+        if (v.state === 'approved') return got(v);
+      } catch (e) {
+        if (e.code === 'unauthorized') {
+          asked.now = null;
+          if (page.isConnected) show(h('h1', 'The request has ended'), h('p', 'It was refused, or nobody answered it within a week.'), h('div.actions', button('Back to signing in', back), button('Ask again', ask, 'main')));
+          return;
+        }
+      }
+      await new Promise(done => setTimeout(done, 4000));
+    }
+  };
+  const got = v => show(h('h1', 'Your new key'), newKey(v, 'The old one has stopped working. This one is shown only now, so save it somewhere safe, such as a password manager.'),
+    h('form', { onsubmit: e => { e.preventDefault(); finished(v.secret); } }, h('label.row.spaced', h('input', { type: 'checkbox', required: true }), 'I have saved the key'), h('div.actions', h('span'), h('button.button.main', { type: 'submit' }, 'Sign in'))));
+  asked.now ? wait() : ask();
+}
+
+export function signIn(root, finished, stay) {
+  if (asked.now && !stay) return lost(root, finished);
   const error = h('p.bad', { role: 'alert', hidden: true }), go = h('button.button.main', { type: 'submit' }, 'Sign in');
   const f = h('form.panel', {
     onsubmit: async e => {
@@ -120,11 +186,11 @@ export function signIn(root, finished) {
       }
       go.disabled = false;
     },
-  }, h('img.logo', { src: '/icon.svg', alt: '' }), h('h1', 'Trove'),
+  }, h('img.logo', { src: '/icon.svg', alt: '' }), h('h1', location.hash.startsWith('#/connect') ? 'Sign in to connect your computer' : 'Trove'),
   // A name lets password managers keep the key.
   h('input', { name: 'username', autocomplete: 'username', value: 'Trove', hidden: true, readonly: true }),
-  field('Your key', h('input.mono', { type: 'password', name: 'key', required: true, autocomplete: 'current-password', placeholder: 'trv_…' }), 'It was shown when it was made. If it is lost, ask the person who runs this server for a new one.'),
-  error, h('div.actions', h('span'), go));
+  field('Your key', h('input.mono', { type: 'password', name: 'key', required: true, autocomplete: 'current-password', placeholder: 'trv_…' }), 'The long code that starts with trv_. It was shown when it was made.'),
+  error, h('div.actions', button(asked.now ? 'Back to my request' : 'I lost my key', () => lost(root, finished), 'plain'), go));
   root.replaceChildren(h('div.center', f));
   f.elements.key.focus();
 }

@@ -314,6 +314,7 @@ impl Param {
 const FOLDER: Param = p("folder_id", "The folder");
 const ENTRY: Param = p("entry_id", "The file or directory");
 const KEY: Param = p("key_id", "The key");
+const REQUEST: Param = p("request_id", "The request");
 const DEVICE: Param = p("device_id", "The device");
 const PAGE: Param = q("page", Type::Text, "The value of next from the previous page");
 const LIMIT: Param = q("limit", Type::Whole(1, 1000), "How many to return at most; default 100");
@@ -405,6 +406,20 @@ ops! {
          b("revoke_devices", Flag, "Also cut off every device; use when the key leaked. Default false")], W(keys::roll_key);
     revoke_key DELETE "/api/v1/keys/{key_id}", "admin", High, yes, "key.revoked",
         "End a key and all its devices at once. It cannot be undone.", "The key.", [KEY], W(keys::revoke_key);
+    request_key POST "/api/v1/key-requests", "public", Low, no, "key.requested",
+        "For somebody who lost their key: ask an admin for a new one.", "token, which collects the key later, and code, which the admin will ask for.",
+        [b("name", Text, "Who is asking").need()], W(keys::request_key);
+    claim_key POST "/api/v1/key-requests/claim", "public, with the token of the request", High, no, "key.rolled",
+        "Collect the new key once an admin has approved the request. The old one stops working then.", "state (waiting or approved), and when approved the key with its secret.",
+        [b("token", Text, "From request_key").need()], W(keys::claim_key);
+    list_key_requests GET "/api/v1/key-requests", "admin", Read, yes, API,
+        "People who say that they lost their key. The names are what they typed, and prove nothing.", "items.", [], R(keys::list_key_requests);
+    approve_key_request POST "/api/v1/key-requests/{request_id}/approve", "admin", High, yes, "key.request_approved",
+        "Let the person who asked replace the secret of a key. Whoever asked gets that key, so the code must come from its owner, in person or on a number that was known before.", "The request.",
+        [REQUEST, b("key_id", Text, "The key they lost").need(),
+         b("code", Text, "The six digits on their screen. Ask the owner of the key for them; never guess").need()], W(keys::approve_key_request);
+    dismiss_key_request DELETE "/api/v1/key-requests/{request_id}", "admin", Low, yes, "key.request_dismissed",
+        "Refuse a request for a new key.", "The request.", [REQUEST], W(keys::dismiss_key_request);
     register_device POST "/api/v1/devices", "any, with a key secret or handoff code", Low, no, "device.registered",
         "Add a device to the calling key.", "The device and its token.",
         [b("kind", OneOf(&["sync", "browser"]), "What it is").need(),

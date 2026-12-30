@@ -82,6 +82,11 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `update_key` | `PATCH /api/v1/keys/{key_id}` | admin | high | yes | `key.updated` |
 | `roll_key` | `POST /api/v1/keys/{key_id}/roll` | admin | high | yes | `key.rolled` |
 | `revoke_key` | `DELETE /api/v1/keys/{key_id}` | admin | high | yes | `key.revoked` |
+| `request_key` | `POST /api/v1/key-requests` | public | low | no | `key.requested` |
+| `claim_key` | `POST /api/v1/key-requests/claim` | public, with the token of the request | high | no | `key.rolled` |
+| `list_key_requests` | `GET /api/v1/key-requests` | admin | read | yes | `api.called` |
+| `approve_key_request` | `POST /api/v1/key-requests/{request_id}/approve` | admin | high | yes | `key.request_approved` |
+| `dismiss_key_request` | `DELETE /api/v1/key-requests/{request_id}` | admin | low | yes | `key.request_dismissed` |
 | `register_device` | `POST /api/v1/devices` | any, with a key secret or handoff code | low | no | `device.registered` |
 | `list_devices` | `GET /api/v1/devices` | any | read | yes | `api.called` |
 | `get_device` | `GET /api/v1/devices/{device_id}` | any | read | yes | `api.called` |
@@ -90,7 +95,8 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `create_handoff` | `POST /api/v1/handoff` | any | low | no | `api.called` |
 
 - `get_self` returns the key's ID, label and scopes, its folders with roles, and the calling device.
-- `create_key` takes `label`, `scopes` (default none) and `access`, a list of `{folder_id, role}`. It returns the key, its `secret` and a `pairing_link`. This and `roll_key` are the only times the secret is shown.
+- `create_key` takes `label`, `scopes` (default none) and `access`, a list of `{folder_id, role}`. It returns the key, its `secret` and a `pairing_link`. This, `roll_key` and `claim_key` are the only times a secret is shown.
+- `request_key`, `claim_key` and the other three are the way back for somebody who lost their key ([keys.md §3](keys.md#3-lifecycle-of-a-key)). `request_key` takes `name` and returns a `token` and a `code`. `claim_key` takes the `token` and returns `state`: `waiting`, or `approved` with the new `secret`. `approve_key_request` takes `key_id` and the `code`, which `list_key_requests` never shows.
 - `update_key` takes `label` and `scopes`.
 - `create_handoff` takes `kind` (`browser` or `sync`) and returns a one-time link ([keys.md §4](keys.md#4-lifecycle-of-a-device)).
 - `revoke_device` takes `keep_added` (default false): whether devices added through this one survive.

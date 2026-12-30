@@ -244,6 +244,57 @@ async fn keys_and_devices() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_lost_key_comes_back() {
+    let mut w = World::new().await;
+    let vera = w.key("Vera", "viewer").await;
+    let id = vera.get("/api/v1/self").await["key_id"].as_str().unwrap().to_string();
+    let laptop = vera.post("/api/v1/devices", json!({"kind": "sync", "name": "vera-laptop"})).await;
+    let laptop = laptop["token"].as_str().unwrap().to_string();
+    let nobody = w.admin.with("");
+    let r = nobody.post("/api/v1/key-requests", json!({"name": "Vera"})).await;
+    let (request, token) = (r["request_id"].as_str().unwrap(), json!({"token": r["token"]}));
+    let approve = format!("/api/v1/key-requests/{request}/approve");
+    let claim = "/api/v1/key-requests/claim";
+    assert_eq!(nobody.post(claim, token.clone()).await, json!({"state": "waiting"}));
+
+    // Only an admin sees it, and never the code. A wrong code gets nowhere.
+    assert_eq!(vera.call("GET", "/api/v1/key-requests", Value::Null).await.code(), "forbidden");
+    let list = w.admin.get("/api/v1/key-requests").await;
+    assert_eq!(list["items"][0]["name"], "Vera");
+    assert!(list["items"][0].get("code").is_none() && list["items"][0].get("token").is_none());
+    let code = r["code"].as_str().unwrap();
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    let ask = json!({"key_id": id, "code": wrong});
+    assert_eq!(w.admin.call("POST", &approve, ask).await.code(), "invalid_request");
+    let spaced = json!({"key_id": id, "code": format!("{} {}", &code[..3], &code[3..])});
+    assert_eq!(vera.call("POST", &approve, spaced.clone()).await.code(), "forbidden");
+
+    // It waits through a restart. Until the new key is collected, the old one works.
+    w.restart().await;
+    let (nobody, vera) = (w.admin.with(""), w.admin.with(&vera.token));
+    w.admin.post(&approve, spaced.clone()).await;
+    assert_eq!(w.admin.call("POST", &approve, spaced).await.code(), "not_found");
+    vera.get("/api/v1/self").await;
+    let v = nobody.post(claim, token.clone()).await;
+    assert_eq!((&v["state"], &v["key_id"]), (&json!("approved"), &json!(id)));
+    let new = w.admin.with(v["secret"].as_str().unwrap());
+    assert_eq!(new.get("/api/v1/self").await["label"], "Vera");
+    assert_eq!(vera.call("GET", "/api/v1/self", Value::Null).await.code(), "unauthorized");
+    w.admin.with(&laptop).get("/api/v1/self").await;
+
+    // A refused one is over, and nobody can pile them up.
+    let r = nobody.post("/api/v1/key-requests", json!({"name": "Mallory"})).await;
+    w.admin.delete(&format!("/api/v1/key-requests/{}", r["request_id"].as_str().unwrap())).await;
+    let over = nobody.call("POST", claim, json!({"token": r["token"]})).await;
+    assert_eq!(over.code(), "unauthorized");
+    let mut last = String::new();
+    for _ in 0..6 {
+        last = nobody.call("POST", "/api/v1/key-requests", json!({"name": "Mallory"})).await.code();
+    }
+    assert_eq!(last, "rate_limited");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn guessing_is_slowed_down() {
     let w = World::new().await;
     let bad = w.admin.with("trv_000g40r40m30e209185gr38e1w8124gk8rr8");

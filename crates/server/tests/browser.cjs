@@ -6,6 +6,7 @@ const { spawn, execSync } = require('child_process');
 const W = require('path').join(require('os').tmpdir(), 'trove-browser-test');
 const D = W + '/data';
 const shot = async (p, n) => p.screenshot({ path: `${W}/${n}.png` });
+const WINDOWS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 let failed = 0;
 (async () => {
   fs.rmSync(W, { recursive: true, force: true });
@@ -20,7 +21,7 @@ let failed = 0;
   try {
     await new Promise(r => setTimeout(r, 2500));
     b = await chromium.launch({ args: ['--no-proxy-server'] });
-    const c = await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1200, height: 800 }, acceptDownloads: true });
+    const c = await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1200, height: 800 }, acceptDownloads: true, userAgent: WINDOWS });
     const p = await c.newPage();
     p.setDefaultTimeout(5000);
     p.on('console', m => {
@@ -71,6 +72,10 @@ let failed = 0;
       await p.check('input[type=checkbox]');
       await next();
       await p.waitForSelector('.side');
+      // Connecting a computer comes next.
+      await p.waitForSelector('button:has-text("Connect this computer")');
+      await shot(p, 'connect-first');
+      await p.click('main a:has-text("Back to my files")');
       await p.waitForSelector('.empty');
     });
     await shot(p, 'empty');
@@ -258,8 +263,7 @@ let failed = 0;
     });
     for (const [t, w] of [
       ['Overview', '.cards'],
-      ['Computers', '.card'],
-      ['Keys', '.card'],
+      ['Keys and computers', '.device'],
       ['Activity', '.event'],
       ['Settings', 'form.card'],
     ])
@@ -275,7 +279,7 @@ let failed = 0;
       await p.waitForSelector('.toast:has-text("Saved")');
     });
     await step('new key', async () => {
-      await p.click('.side a:has(span:text-is("Keys"))');
+      await p.click('.side a:has(span:text-is("Keys and computers"))');
       await p.click('button:has-text("New key")');
       await p.fill('dialog [name=label]', 'Vera');
       await p.selectOption('dialog select >> nth=0', 'viewer');
@@ -287,12 +291,91 @@ let failed = 0;
       await p.click('dialog button:has-text("It is saved")');
       await p.waitForSelector('.card:has-text("Vera")');
     });
+    await step('emergency key', async () => {
+      await p.click('main button:has-text("Make an emergency key")');
+      await p.waitForSelector('dialog .secret');
+      await p.click('dialog button:has-text("It is saved")');
+      await p.waitForSelector('.card:has-text("Emergency")');
+      await p.waitForSelector('main button:has-text("Make an emergency key")', { state: 'detached' });
+    });
+    const call = (token, method, path, body) => p.evaluate(async ([token, method, path, body]) => {
+      const r = await fetch(`/api/v1/${path}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+      return { status: r.status, ...await r.json() };
+    }, [token, method, path, body]);
+    let laptop;
     await step('connect', async () => {
-      await p.click('.side a:has(span:text-is("Computers"))');
-      await p.click('button:has-text("Connect a computer")');
-      await p.waitForSelector('dialog canvas');
+      await p.click('main a:has-text("Connect a computer")');
+      await p.click('button:has-text("Make a link")');
+      const link = (await p.textContent('.secret')).trim();
+      if (!/^trove:\/\/.*key=trh_/.test(link)) throw Error(link);
       await shot(p, 'connect');
-      await p.click('dialog button:text-is("Done")');
+      laptop = await call(link.split('key=')[1], 'POST', 'devices', { kind: 'sync', name: 'sam-laptop', platform: 'Windows 11' });
+      await p.waitForSelector('.note:has-text("sam-laptop is connected")');
+    });
+    await step('connect from the app', async () => {
+      const q = await c.newPage();
+      q.setDefaultTimeout(5000);
+      await q.goto('https://localhost:8499/#/connect/Sam%27s%20PC');
+      await q.waitForSelector('h1:has-text("Sign in to connect")');
+      await shot(q, 'connect-sign-in');
+      await q.fill('[name=key]', secret);
+      await q.click('button[type=submit]');
+      await q.waitForSelector('h1:text-is("Connect Sam\'s PC")');
+      await shot(q, 'connect-app');
+      // The browser has nothing that opens trove: here, so the link is looked for on its way.
+      const asked = q.waitForResponse(r => r.url().endsWith('/handoff'));
+      await q.click('button:has-text("Connect this computer")');
+      if (!(await (await asked).json()).link.startsWith('trove://')) throw Error('no link');
+      await q.waitForSelector('text=Nothing happened?');
+      await q.goto('about:blank');
+      await q.close();
+    });
+    await step('keys and computers', async () => {
+      await p.click('.side a:has(span:text-is("Keys and computers"))');
+      await p.waitForSelector('.card:has-text("You") .device:has-text("sam-laptop")');
+      await p.waitForTimeout(300);
+      await p.screenshot({ path: `${W}/keys.png`, fullPage: true });
+    });
+    await step('lost key', async () => {
+      const c3 = await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 800 } });
+      let q = await c3.newPage();
+      q.setDefaultTimeout(8000);
+      q.on('pageerror', e => console.log('LOST', e.message));
+      await q.goto('https://localhost:8499/');
+      await q.click('button:has-text("I lost my key")');
+      await shot(q, 'lost-ask');
+      await q.fill('[name=name]', 'vera');
+      await q.click('button[type=submit]');
+      const code = (await q.textContent('.code')).replace(/\D/g, '');
+      await shot(q, 'lost-code');
+      // It is still there after coming back.
+      await q.reload();
+      await q.waitForSelector('.code');
+      const other = await c3.newPage();
+      await other.goto('https://localhost:8499/');
+      await other.waitForSelector('.code');
+      await p.reload();
+      await p.waitForSelector('.side .tag:text-is("1")');
+      await shot(p, 'lost-request');
+      await p.click('main button:has-text("Give a new key")');
+      await p.fill('dialog [name=code]', code === '111111' ? '222222' : '111111');
+      await p.click('dialog button[type=submit]');
+      await p.waitForSelector('dialog .bad:not([hidden])');
+      await p.fill('dialog [name=code]', code);
+      await shot(p, 'lost-approve');
+      await p.click('dialog button[type=submit]');
+      // Two tabs wait for the same key. One gets it, and the other must not end it by asking again.
+      const seen = await Promise.race([q, other].map(t => t.waitForSelector('.secret').then(() => t)));
+      const rest = seen === q ? other : q;
+      await rest.waitForSelector('h1:text-is("This goes on in another tab")');
+      q = seen;
+      await shot(q, 'lost-new');
+      if ((await call(vera, 'GET', 'self')).status !== 401) throw Error('the old key still works');
+      vera = (await q.textContent('.secret')).trim();
+      await q.check('input[type=checkbox]');
+      await q.click('button:has-text("Sign in")');
+      await q.waitForSelector('.item');
+      await c3.close();
     });
     await step('viewer phone', async () => {
       const c2 = await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true, colorScheme: 'dark' });
@@ -312,7 +395,7 @@ let failed = 0;
       await q.click('[aria-label=Menu]');
       await q.waitForTimeout(400);
       await shot(q, 'p-menu');
-      await q.click('.side a:has(span:text-is("Computers"))');
+      await q.click('.side a:has(span:text-is("Keys and computers"))');
       await q.waitForSelector('main .card');
       const o = await q.evaluate(() => document.documentElement.scrollWidth);
       if (o > 390) throw Error('too wide ' + o);
@@ -323,6 +406,8 @@ let failed = 0;
       await p.click('.side a:has(span:text-is("Settings"))');
       await p.click('button:has-text("Sign out")');
       await p.waitForSelector('[name=key]');
+      const r = await call(laptop.token, 'GET', 'self');
+      if (r.status !== 200) throw Error('signing out cut off a computer');
     });
   } catch (e) {
     failed++;

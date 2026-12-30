@@ -1,11 +1,11 @@
 // Starts the page: setup, signing in, and moving between views.
 import { api, h, icon, button, session, onSignedOut, toast, words, all } from '/lib.js';
 import { filesView, addFolder } from '/files.js';
-import { overview, devices, people, activity, settings } from '/admin.js';
+import { overview, connect, people, activity, settings } from '/admin.js';
 import { setup, signIn } from '/setup.js';
 
 const root = document.getElementById('app');
-let me, folders = [], days = 30;
+let me, folders = [], days = 30, requests = 0;
 const live = { head: null, reload: () => start() };
 
 // What this browser is called in the list of devices.
@@ -37,6 +37,7 @@ async function start() {
     me = await api('GET', 'self');
     folders = (await all('folders')).map(f => ({ ...f, admin: me.scopes.includes('admin') }));
     if (sees('audit.read')) days = (await api('GET', 'config').catch(() => null))?.retention_days ?? 30;
+    requests = me.scopes.includes('admin') ? (await all('key-requests').catch(() => [])).length : 0;
     folders.forEach(f => { f.retention = days; });
   } catch (e) {
     if (!session.token && e.status === 401) return start();
@@ -55,13 +56,13 @@ function frame() {
   const side = h('nav.side', { 'aria-label': 'Main' });
   const close = () => { side.classList.remove('open'); document.querySelector('.veil')?.remove(); };
   const open = () => { side.classList.add('open'); side.after(h('div.veil', { onclick: close })); };
-  const to = (hash, pic, text) => h('a', { href: hash, onclick: close }, icon(pic), h('span.cut', text));
+  const to = (hash, pic, text, n) => h('a', { href: hash, onclick: close }, icon(pic), h('span.cut', text), n > 0 && h('span.tag.warn', { title: 'Asked for a new key' }, n));
   const brand = () => h('a.brand', { href: '#/' }, h('img', { src: '/icon.svg', alt: '' }), h('span.cut', me.server_name));
   side.append(...[
     brand(), h('h3', 'Folders'), ...folders.filter(f => f.role).map(f => to(`#/files/${f.folder_id}`, 'folder', f.name)),
     sees('folders.create') && button([icon('plus'), 'Add a folder'], () => addFolder(me, start), 'plain'),
     folders.some(f => f.role) && to('#/trash', 'trash', 'Deleted files'),
-    h('h3', 'Trove'), sees('audit.read') && to('#/server', 'heart', 'Overview'), to('#/computers', 'laptop', 'Computers'), sees('audit.read') && to('#/keys', 'key', 'Keys'),
+    h('h3', 'Trove'), sees('audit.read') && to('#/server', 'heart', 'Overview'), to('#/keys', 'laptop', 'Keys and computers', requests),
     to('#/activity', 'list', 'Activity'), to('#/settings', 'gear', 'Settings'),
   ].filter(Boolean));
   root.replaceChildren(h('div.shell', h('header.topbar', button(icon('menu'), open, 'plain', { 'aria-label': 'Menu' }), brand()), side, main));
@@ -94,8 +95,8 @@ async function show() {
       if (!folder) main.append(h('h1', 'Deleted files'), h('p', 'Of which folder?'), h('div.list', usable.map(f => h('div.item', icon('folder', 'folder'), h('a.name', { href: `#/trash/${f.folder_id}` }, f.name)))));
       else await filesView(main, usable.find(f => f.folder_id === folder), undefined, { trash: true, live });
     } else if (view === 'server') await overview(main, me);
-    else if (view === 'computers') await devices(main, me);
-    else if (view === 'keys') await people(main, me, folders);
+    else if (view === 'connect') await connect(main, me, folder && decodeURIComponent(folder).slice(0, 60));
+    else if (view === 'keys' || view === 'computers') await people(main, me, folders);
     else if (view === 'activity') await activity(main, me, folders, params);
     else if (view === 'settings') await settings(main, me);
     else if (usable.length) location.replace(`#/files/${usable[0].folder_id}`);
