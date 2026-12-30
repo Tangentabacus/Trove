@@ -137,6 +137,12 @@ pub fn get_folder(call: &Call, c: &Connection) -> Result<Value> {
     Ok(v)
 }
 
+/// Whether a directory holds Trove's own data or is part of it, under whatever path it was mounted.
+fn private(app: &App, dir: &Path) -> bool {
+    mounts::holds(dir, &app.data)
+        || (mounts::holds(&app.data, dir) && !mounts::holds(&app.data.join("files"), dir))
+}
+
 /// Where a directory really is, if a folder may be there.
 fn allowed(app: &App, c: &Connection, dir: &Path) -> Result<PathBuf> {
     let no = |why: &str| Err(ApiError::invalid(format!("{} cannot be used: {why}", dir.display())));
@@ -163,8 +169,12 @@ fn allowed(app: &App, c: &Connection, dir: &Path) -> Result<PathBuf> {
     if real.components().any(|p| p.as_os_str() == ".trove") {
         return no("it belongs to Trove itself");
     }
-    if mounts::holds(&real, &app.data) {
-        return no("Trove's own data is in it. Choose a directory beside that, or a single share");
+    if private(app, &real) {
+        return no("Trove's own data is there. Choose a directory beside that, or a single share");
+    }
+    let first = fs::canonicalize(roots(app, c)?.remove(0));
+    if first.is_ok_and(|r| r.starts_with(&real) || mounts::holds(&real, &r)) {
+        return no("new folders are made in it, so it cannot be a folder itself");
     }
     for f in live(c)? {
         let other = PathBuf::from(&f.directory);
@@ -342,7 +352,7 @@ pub fn unsynced(app: &App, c: &Connection) -> Result<Vec<Value>> {
     all.extend(mounts::given(app).into_iter().filter(|m| !roots.iter().any(|r| r.starts_with(m))));
     let mut out: Vec<Value> = Vec::new();
     for p in all.into_iter().filter(|p| !taken.iter().any(|f| Path::new(&f.directory).starts_with(p))) {
-        let Some(text) = p.to_str().filter(|_| !mounts::holds(&p, &app.data)) else { continue };
+        let Some(text) = p.to_str().filter(|_| !private(app, &p)) else { continue };
         if out.iter().any(|v| v["directory"] == text) {
             continue;
         }
