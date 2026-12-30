@@ -427,6 +427,10 @@ pub fn log_call(call: &Call) {
     if call.who.is_some() && call.op.logged() {
         let mut shown = call.args.clone();
         shown.retain(|k, _| !matches!(k.as_str(), "code" | "content"));
+        // What was asked for, because the caller can read this and may not know the folder.
+        if let Some(s) = &call.scope {
+            shown.insert("folder_id".into(), s.id.clone().into());
+        }
         let msg = format!("{} called {}{}", call.actor.label(), call.op.name, call.actor.from());
         call.app.log_event(
             &call.actor,
@@ -463,7 +467,20 @@ pub fn write(
                 return Ok((v, status, true));
             }
         }
-        let v = f(call, tx)?;
+        // An upload can take hours. The share may have been taken away since, or its file renamed or changed.
+        let fresh = match &call.scope {
+            Some(s) => Some(Call {
+                scope: Some(shares::enter(tx.c, call.op, &key, &s.id)?),
+                app: app.clone(),
+                op: call.op,
+                who: call.who.clone(),
+                actor: call.actor.clone(),
+                args: call.args.clone(),
+                now: call.now,
+            }),
+            None => None,
+        };
+        let v = f(fresh.as_ref().unwrap_or(call), tx)?;
         if let (Some(i), Some(h)) = (&idem, &hash) {
             remember(tx.c, &key, i, h, 200, &v, call.now)?;
         }

@@ -57,6 +57,8 @@ onSignedOut(() => { hints?.abort(); clearTimeout(due); known = null; start(); })
 
 const sees = scope => me.scopes.includes('admin') || me.scopes.includes(scope);
 const readable = () => folders.filter(f => f.role || f.admin);
+// What can have deleted files in it. A single shared file cannot.
+const binned = () => [...readable(), ...shares.filter(s => s.type === 'dir')];
 let main;
 function frame() {
   main = h('main');
@@ -71,7 +73,7 @@ function frame() {
     sees('folders.create') && button([icon('plus'), 'Add a folder'], () => addFolder(me, start), 'plain'),
     others.length > 0 && h('h3', 'Other people’s folders'), ...list(others),
     shares.length > 0 && to('#/shared', 'people', 'Shared with me'),
-    readable().length > 0 && to('#/trash', 'trash', 'Deleted files'),
+    binned().length > 0 && to('#/trash', 'trash', 'Deleted files'),
     h('h3', 'Trove'), sees('audit.read') && to('#/server', 'heart', 'Overview'), to('#/keys', 'laptop', 'Keys and computers', requests),
     to('#/activity', 'list', 'Activity'), to('#/settings', 'gear', 'Settings'),
   ].filter(Boolean));
@@ -136,8 +138,9 @@ async function show() {
       if (f) await filesView(main, f, entry, { live });
       else main.append(h('p', 'That folder is not there, or you may not see it.'));
     } else if (view === 'trash') {
-      if (!folder && usable.length === 1) return void location.replace(`#/trash/${usable[0].folder_id}`);
-      if (!folder) main.append(h('h1', 'Deleted files'), h('p', 'Of which folder?'), h('div.list', usable.map(f => h('div.item', icon('folder', 'folder'), h('a.name', { href: `#/trash/${f.folder_id}` }, f.name)))));
+      const some = binned();
+      if (!folder && some.length === 1) return void location.replace(`#/trash/${some[0].folder_id}`);
+      if (!folder) main.append(h('h1', 'Deleted files'), h('p', 'Of which folder?'), h('div.list', some.map(f => h('div.item', icon('folder', 'folder'), h('a.name', { href: `#/trash/${f.folder_id}` }, f.name), f.share && h('span.small.soft', `shared by ${f.shared_by}`)))));
       else await filesView(main, open.find(f => f.folder_id === folder), undefined, { trash: true, live });
     } else if (view === 'shared') { sharedView(main, shares);
     } else if (view === 'server') await overview(main, me);
