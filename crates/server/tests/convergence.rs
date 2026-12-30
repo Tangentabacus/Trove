@@ -486,6 +486,11 @@ impl Sim {
                     },
                 )?;
                 self.failed[i] = applied.failed;
+                if !c.fs.crashed() {
+                    // Written down, and only then the old files go.
+                    saved = c.saved.clone();
+                    c.clear(applied.old);
+                }
                 for (id, new) in applied.settled {
                     if !lossy || rng.chance(0.8) {
                         let t = c.tend(&id, new)?;

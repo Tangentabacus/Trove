@@ -700,13 +700,14 @@ pub fn put_back<F: Fs>(fs: &F, spot: &str, to: &str) -> Option<String> {
 
 /// After a crash, puts back or retires whatever was left in staging. Call before the first scan.
 ///
-/// `known` says whether a content is accounted for elsewhere, and takes the file if so. The entries
+/// `known` says whether a content is accounted for elsewhere, and takes the file if so. Its last argument is
+/// whether the round was written down, so that only taking the file was left to do. The entries
 /// returned must be forgotten in `base`: their file was in between two places, and forgetting makes it
 /// arrive again, where a missing file would look like a deletion.
 pub fn recover<F: Fs, S: State>(
     fs: &F,
     st: &S,
-    mut known: impl FnMut(&str, &str, &Hash) -> Result<bool>,
+    mut known: impl FnMut(&str, &str, &Hash, bool) -> Result<bool>,
 ) -> Result<Vec<EntryId>> {
     let mut asides = Vec::new();
     for n in fs.names(STAGING)? {
@@ -739,7 +740,14 @@ pub fn recover<F: Fs, S: State>(
     for (id, path) in asides {
         let name = st.base(&id)?.map_or_else(|| format!("recovered-{id}"), |b| b.name);
         let is_file = matches!(fs.stat(&path)?, Some(m) if m.kind == FileKind::File);
-        if is_file && known(&id, &path, &hash_of(fs, &path)?)? {
+        // The file that took its place is the one that `base` has.
+        let done = match (st.base(&id)?, st.base_path(Some(&id))?) {
+            (Some(b), Some(p)) => matches!(fs.stat(&p), Ok(Some(m)) if is_clean(&b, m.kind, &m.stat)),
+            _ => false,
+        };
+        if is_file && done {
+            known(&id, &path, &hash_of(fs, &path)?, true)?;
+        } else if is_file && known(&id, &path, &hash_of(fs, &path)?, false)? {
             forget.push(id);
         } else {
             put_back(fs, &path, &name);

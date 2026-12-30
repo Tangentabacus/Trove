@@ -225,6 +225,8 @@ pub struct Applied {
     pub news: Vec<(&'static str, String)>,
     /// Entries that are as the server has them, and whether they are new here. For [`Client::tend`].
     pub settled: Vec<(EntryId, bool)>,
+    /// Old files in staging, for [`Client::clear`].
+    pub old: Vec<String>,
 }
 
 /// What did not get through with a batch.
@@ -262,9 +264,9 @@ impl<F: Fs, S: Store> Client<F, S> {
     /// Puts the disk in order after a start, clean or not.
     pub fn restart(&mut self) -> Result<()> {
         let (st, fs) = (&self.saved, &self.fs);
-        let forget = apply::recover(fs, st, |id, path, hash| {
+        let forget = apply::recover(fs, st, |id, path, hash, done| {
             // The server has every content that `remote` or `base` ever named.
-            let known = st.on_server(hash)? || st.base(id)?.is_some_and(|b| b.content == Some(*hash));
+            let known = done || st.on_server(hash)? || st.base(id)?.is_some_and(|b| b.content == Some(*hash));
             if known {
                 fs.remove(path)?;
             }
@@ -512,6 +514,15 @@ impl<F: Fs, S: Store> Client<F, S> {
         Ok(Some(Pushed { refused, missing: rec.missing, held: rec.held }))
     }
 
+    /// Deletes the old files of a round, once what [`Client::apply`] changed in `saved` is safely written down.
+    /// Until then they show, after a crash, that it was not the user who replaced or deleted something.
+    pub fn clear(&self, old: Vec<String>) {
+        for p in old {
+            // It may have become impossible to delete. It is in staging, and goes at the next start.
+            let _ = self.fs.remove(&p);
+        }
+    }
+
     /// Applies what is ready. `skip` leaves out entries that cannot be done yet. `fetch` puts a content
     /// into staging, or says why not.
     pub fn apply(
@@ -550,6 +561,7 @@ impl<F: Fs, S: Store> Client<F, S> {
             failed: vec![],
             news: vec![],
             settled: vec![],
+            old: vec![],
         };
         if demand {
             out.settled.extend(sel.settled.iter().map(|id| (id.clone(), false)));
@@ -598,14 +610,13 @@ impl<F: Fs, S: Store> Client<F, S> {
             }
             if let Some(r) = retired {
                 let name = action.from.as_ref().map_or("file", |f| &f.base.name);
-                // The file may have become impossible to delete. It is in staging, and goes at the next start.
                 let kept = precious && {
                     let _ = fs.mkdir(KEPT);
                     fs.unmark(&r.path);
                     fs.rename(&r.path, &format!("{KEPT}/{now_ms}-{}-{name}", action.id)).is_ok()
                 };
                 if !kept {
-                    let _ = fs.remove(&r.path);
+                    out.old.push(r.path);
                 }
             }
         }

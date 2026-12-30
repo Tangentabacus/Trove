@@ -1157,7 +1157,8 @@ impl Worker {
             }
             Ok((a, ask, trouble))
         })?;
-        let (a, ask, trouble) = applied;
+        let (mut a, ask, trouble) = applied;
+        self.open.as_ref().expect("it is open").client.clear(std::mem::take(&mut a.old));
         if let Some(e) = trouble {
             self.log(format_args!("downloading files, because they cannot be online only: {e}"));
         }

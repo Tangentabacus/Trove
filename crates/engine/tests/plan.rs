@@ -6,7 +6,7 @@ use trove_core::{
     proto::{Kind, Op},
 };
 use trove_engine::{
-    apply::{Get, select},
+    apply::{Get, Source, select},
     client::{Client, Saved},
     fs::{Fs, Stat},
     memfs::MemFs,
@@ -126,6 +126,51 @@ fn nothing_is_placed_in_a_directory_that_is_not_there() {
     assert_eq!(sel.actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["free"]);
     assert!(sel.look.dirs.contains(&None), "the place of the missing directory is looked at");
     assert_eq!(sel.forget, ["orphan"], "it arrives again");
+}
+
+/// The power goes while another file takes the name of one that leaves, before that is written down or right
+/// after. Neither may look like something the user did.
+#[test]
+fn a_power_cut_during_a_round_is_not_an_edit() {
+    for written in [false, true] {
+        for identity in [false, true] {
+            let mut c = Client::new(MemFs::new(identity), Saved::default());
+            c.fs.write("a", b"one", 1000).unwrap();
+            let one = Base {
+                stat: c.fs.stat("a").unwrap().unwrap().stat,
+                ..base("1", None, "a", Some(hash("one")))
+            };
+            c.saved.put_base(one.clone()).unwrap();
+            c.saved.st.remote.insert("1".into(), Remote { deleted: true, ..remote(&one) });
+            c.saved.st.remote.insert("2".into(), remote(&base("2", None, "a", Some(hash("two")))));
+            c.saved.pending.extend(["1".to_string(), "2".to_string()]);
+            let mut saved = c.saved.clone();
+            let applied = c
+                .apply(
+                    2000,
+                    |_| false,
+                    |fs, w| {
+                        fs.write(&w.part, b"two", 0).unwrap();
+                        Get::Here(Source::Take(w.part.clone()))
+                    },
+                )
+                .unwrap();
+            assert_eq!(applied.old.len(), 1);
+            if written {
+                saved = c.saved.clone();
+            }
+
+            c.saved = saved;
+            c.restart().unwrap();
+            let opt = Options { settle_ms: 0, ..Options::new(10_000) };
+            c.prepare(&Marks::everything(), &opt, 1000, |_, _| false, |_, _, _| true).unwrap();
+            let ops = c.outgoing().unwrap().map_or(vec![], |b| b.ops);
+            let bad = ops.iter().any(|o| matches!(o, Op::Modify { .. } | Op::Move { .. }));
+            assert!(!bad, "written {written}, identity {identity}: {ops:?}");
+            assert_eq!(c.fs.tree(), [("a".to_string(), Some(b"two".to_vec()))]);
+            assert!(c.fs.names(".trove/staging").unwrap().is_empty());
+        }
+    }
 }
 
 /// A file that is online only, of a content that nobody has any more, under a deleted entry of another content.
