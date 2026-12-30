@@ -311,8 +311,10 @@ impl<F: Fs, S: Store> Client<F, S> {
     fn stir(&mut self, id: &str) -> Result<()> {
         let back = !self.saved.hidden(id)?;
         let mut todo = vec![id.to_string()];
+        // Between two pages of news, directories can be inside each other.
+        let mut done = HashSet::new();
         while let Some(id) = todo.pop() {
-            if back && self.saved.skipped().is_some_and(|s| s.contains(&id)) {
+            if !done.insert(id.clone()) || back && self.saved.skipped().is_some_and(|s| s.contains(&id)) {
                 continue;
             }
             // After a crash, `base` can have files that were just taken off this disk. From now on their
@@ -320,7 +322,7 @@ impl<F: Fs, S: Store> Client<F, S> {
             if back && self.saved.base(&id)?.is_some() {
                 let path = self.saved.base_path(Some(&id))?;
                 if path.is_none_or(|p| matches!(self.fs.stat(&p), Ok(None))) {
-                    self.saved.del_base(&id)?;
+                    self.forget(&id)?;
                 }
             }
             self.saved.add_pending(&id)?;
@@ -364,12 +366,23 @@ impl<F: Fs, S: Store> Client<F, S> {
         for id in std::mem::take(&mut diff.gone) {
             if self.saved.hidden(&id)? { left.push(id) } else { gone.push(id) }
         }
-        for id in left {
-            self.saved.del_base(&id)?;
-            self.saved.add_pending(&id)?;
-        }
         diff.gone = gone;
-        Ok(())
+        // Inner ones first. A directory stays in `base` for as long as something in it does, such as a file
+        // that was moved elsewhere and is not sent yet.
+        loop {
+            let before = left.len();
+            for id in std::mem::take(&mut left) {
+                if self.saved.base_child_count(Some(&id))? > 0 {
+                    left.push(id);
+                    continue;
+                }
+                self.saved.del_base(&id)?;
+                self.saved.add_pending(&id)?;
+            }
+            if left.len() == before {
+                return Ok(());
+            }
+        }
     }
 
     /// Scans, plans a batch and saves it, unless one is still waiting for its answer. `stuck` holds back
@@ -464,6 +477,14 @@ impl<F: Fs, S: Store> Client<F, S> {
         for id in fix(fs, st, &diff, rec.fixes, |path, _| Ok(fs.remove(path)?))? {
             st.del_base(&id)?;
             st.add_pending(&id)?;
+        }
+        for id in &rec.touched {
+            // The directory was forgotten after this was sent, because it is not on this disk any more.
+            if let Some(Base { parent: Some(p), .. }) = self.saved.base(id)?
+                && self.saved.base(&p)?.is_none()
+            {
+                self.forget(id)?;
+            }
         }
         Ok(Some((rec.issues.into_iter().map(|(_, i)| i).collect(), rec.missing)))
     }
