@@ -4,7 +4,7 @@
 //! it. Everything here is worked out from what the engine knows, so it can be tested without a window.
 
 use crate::{
-    folder::{Pair, View},
+    folder::{Pair, Question, View},
     transfer::SERVER_FULL,
 };
 use serde_json::{Value, json};
@@ -277,6 +277,7 @@ fn work_out(f: &Facts, since: &mut Since) -> Value {
     }
     for d in &f.folders {
         problems.extend(stopped(d));
+        problems.extend(d.view.questions.iter().map(|q| question(d, q)));
         let (few, rest) = conflicts(d);
         problems.extend(few);
         more += rest;
@@ -508,6 +509,43 @@ fn stopped(d: &Folder) -> Option<Problem> {
     let id = format!("stopped|{}|{}", d.id, v.cause);
     // The last kind usually passes by itself.
     Some(Problem { id, title, text, actions, alert: !matches!(v.cause, "error" | ""), ..Problem::default() })
+}
+
+/// Changes that the server holds back until the user says whether they are meant.
+fn question(d: &Folder, q: &Question) -> Problem {
+    let n = count(q.files, "file");
+    let (title, text, no, yes) = match q.kind.as_str() {
+        "damaged" => (
+            format!("{n} in {} became unreadable at once", d.name),
+            "That is what ransomware does to files. Trove stopped passing it on, so the good files are still on your server and your other computers. If you did not do this yourself, switch this computer off and have it checked before you put the files back. If you did, for example by encrypting them, keep the changes.",
+            "Put the files back",
+            "Keep the changes",
+        ),
+        "deleted" => (
+            format!("Did you mean to delete {n} from {}?", d.name),
+            "They were deleted on this computer all at once. Your server and your other computers still have them.",
+            "Put them back",
+            "Delete them everywhere",
+        ),
+        _ => (
+            format!("Did you mean to change {n} in {}?", d.name),
+            "They were changed on this computer all at once. Your server and your other computers still have them as they were.",
+            "Put the files back",
+            "Keep the changes",
+        ),
+    };
+    let answer =
+        |allow: bool| json!({"do": "answer", "folder_id": d.id, "hold_id": q.hold_id, "allow": allow});
+    Problem {
+        id: format!("held|{}", q.hold_id),
+        title,
+        text: text.into(),
+        paths: q.paths.clone(),
+        count: q.files,
+        actions: vec![ask(no, answer(false)), ask(yes, answer(true))],
+        alert: true,
+        ..Problem::default()
+    }
 }
 
 fn last(path: &str) -> &str {
@@ -945,13 +983,17 @@ mod tests {
                 })
                 .collect(),
         );
+        v.questions = ["damaged", "deleted", "changed"]
+            .map(|k| Question { hold_id: k.into(), kind: k.into(), files: 1200, paths: vec![] })
+            .into();
         (v.state, v.cause) = ("stopped", "missing");
         let none = BTreeSet::new();
         let h = look(&facts(0, &v, &none), &mut since);
         let all = h["problems"].as_array().unwrap();
-        assert_eq!((all.len(), &h["title"]), (11, &json!("11 things need your attention")));
+        assert_eq!((all.len(), &h["title"]), (14, &json!("14 things need your attention")));
+        assert_eq!(all[2]["title"], "Did you mean to delete 1,200 files from Files?");
         let ids: BTreeSet<&str> = all.iter().map(|p| p["id"].as_str().unwrap()).collect();
-        assert_eq!(ids.len(), 11);
+        assert_eq!(ids.len(), 14);
         for p in all {
             assert!(!p["actions"].as_array().unwrap().is_empty(), "{p:#}");
             assert!(

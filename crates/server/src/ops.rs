@@ -9,9 +9,9 @@ use crate::{
     db::Tx,
     error::{ApiError, Result},
     event::Actor,
-    events, files, folders, guide,
+    events, files, folders, guard, guide,
     http::{Body, Response},
-    keys, mcp, setup, shares, status, stream, transfer,
+    keys, mcp, rewind, setup, shares, status, stream, transfer,
 };
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -485,6 +485,24 @@ ops! {
     remove_folder DELETE "/api/v1/folders/{folder_id}", "owner or admin", High, yes, "folder.removed",
         "Stop syncing a folder. All files stay where they are, on the server and on every device.", "The folder.",
         [FOLDER], W(folders::remove_folder);
+    list_holds GET "/api/v1/holds", "any", Read, yes, API,
+        "Mass changes by a computer that look like an accident or an attack and wait for an answer. Your own computers', and those in folders you own; all of them for an admin.",
+        "items, each with kind: damaged (files became unreadable, as ransomware does it), changed or deleted.", [], R(guard::list_holds);
+    answer_hold POST "/api/v1/holds/{hold_id}/answer", "any", High, yes, "folder.answered",
+        "Say what becomes of a held mass change. allow lets it through. undo puts the files back, also on that computer. Whoever used the computer has to say which it is; never guess.",
+        "files, how many it is about.",
+        [p("hold_id", "The held change"), b("answer", OneOf(&["allow", "undo"]), "allow or undo").need()], W(guard::answer_hold);
+    preview_rewind GET "/api/v1/folders/{folder_id}/rewind", "editor", Read, yes, API,
+        "What rewind_folder would do for a given time.",
+        "Numbers of files: changed, deleted and moved since then, which would go back; added since then; older, for which only a version from before that time is left; and not_recoverable.",
+        [FOLDER, q("at", Time, "The time to go back to").need(), q("entry_id", Text, "Only this directory; default is the whole folder")],
+        R(rewind::preview_rewind);
+    rewind_folder POST "/api/v1/folders/{folder_id}/rewind", "editor", High, yes, "folder.rewound",
+        "Put a whole folder, or one directory, back to how it was at a time. What is replaced stays available as an older version.",
+        "The same as preview_rewind, and undo_at, the time to go back to if this was a mistake.",
+        [FOLDER, b("at", Time, "The time to go back to").need(), b("entry_id", Text, "Only this directory; default is the whole folder"),
+         b("remove_added", Flag, "Also move files that were added since then to the trash; default false")],
+        W(rewind::rewind_folder);
     list_access GET "/api/v1/folders/{folder_id}/access", "owner or audit.read", Read, yes, API,
         "Which keys have which role on a folder.", "items.", [FOLDER], R(folders::list_access);
     set_access PUT "/api/v1/folders/{folder_id}/access/{key_id}", "owner or admin", High, yes, "access.set",

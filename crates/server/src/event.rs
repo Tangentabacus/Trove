@@ -25,6 +25,12 @@ pub const TYPES: &[(&str, &str)] = &[
     ("folder.removed", "A folder is no longer synced; its files stay"),
     ("folder.missing", "A folder's directory or disk is not there, so it has stopped"),
     ("folder.found", "A missing folder is back"),
+    (
+        "folder.held",
+        "A computer changed or deleted very many files at once, so that part waits for an answer",
+    ),
+    ("folder.answered", "Somebody said what is to become of the held changes"),
+    ("folder.rewound", "A folder or directory was put back to how it was at an earlier time"),
     ("access.set", "A role was granted or changed"),
     ("access.removed", "A role was taken away"),
     ("share.set", "A file or directory was shared with a key, or that was changed"),

@@ -35,7 +35,7 @@ use trove_core::{
 use trove_engine::{
     Issue,
     apply::{Get, Source},
-    client::{Api, Client, KEPT, Store, Tended, Want, untouched},
+    client::{Api, Client, KEPT, Pushed, Store, Tended, Want, untouched},
     fs::{Fs, STAGING, join, split},
     realfs::{self, RealFs},
     scan::{Marks, Options},
@@ -97,6 +97,16 @@ pub struct Pair {
     pub files: bool,
 }
 
+/// A mass change by this computer that waits until somebody says whether it is meant.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Question {
+    pub hold_id: String,
+    /// `damaged`, `changed` or `deleted`.
+    pub kind: String,
+    pub files: usize,
+    pub paths: Vec<String>,
+}
+
 /// What to show of a folder.
 #[derive(Clone, Debug, Default)]
 pub struct View {
@@ -107,6 +117,7 @@ pub struct View {
     pub cause: &'static str,
     pub issues: Vec<Issue>,
     pub conflicts: Arc<Vec<Pair>>,
+    pub questions: Vec<Question>,
     pub progress: Progress,
     pub moving: Vec<Moving>,
     /// Large files that are being read before they can be compared or sent.
@@ -230,6 +241,9 @@ struct Open {
     later: HashMap<EntryId, (u32, i64, Issue)>,
     /// The same for changes that could not be sent, by path.
     refused: HashMap<String, (u32, i64, Issue)>,
+    /// Entries whose change the server holds back, and what it wants to know.
+    held: HashSet<EntryId>,
+    questions: Vec<Question>,
     found: BTreeMap<String, Issue>,
     /// Files that another program had locked: how often, and when to look again. Nothing tells when that ends.
     locked: HashMap<String, (u32, Instant)>,
@@ -523,6 +537,8 @@ impl Worker {
             waiting: HashMap::new(),
             later: HashMap::new(),
             refused: HashMap::new(),
+            held: HashSet::new(),
+            questions: vec![],
             found: BTreeMap::new(),
             locked: HashMap::new(),
             restless: HashMap::new(),
@@ -716,9 +732,45 @@ impl Worker {
                 o.pull_at = Instant::now() + Duration::from_secs(15);
                 self.trouble_with(&f);
             }
-            None => {}
+            None => self.ask_about_held(),
         }
         Ok(())
+    }
+
+    /// Finds out what the server wants to know about changes that it holds back. When it has its answer,
+    /// they are sent again, and it does with them what the answer was.
+    fn ask_about_held(&mut self) {
+        let o = self.open.as_mut().expect("it is open");
+        if o.held.is_empty() {
+            return;
+        }
+        let device = self.shared.device();
+        let Ok(v) = self.net.call("GET", "/api/v1/holds", &Value::Null) else { return };
+        let ours = |i: &&Value| {
+            i["folder_id"] == self.folder.folder_id.as_str() && i["device_id"].as_str() == device.as_deref()
+        };
+        let before = o.questions.len();
+        o.questions = v["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(ours)
+            .map(|i| Question {
+                hold_id: i["hold_id"].as_str().unwrap_or("").into(),
+                kind: i["kind"].as_str().unwrap_or("").into(),
+                files: i["files"].as_u64().unwrap_or(0) as usize,
+                paths: i["paths"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| Some(p.as_str()?.trim_start_matches('/').to_string()))
+                    .collect(),
+            })
+            .collect();
+        if o.questions.is_empty() || o.questions.len() < before {
+            o.held.clear();
+            o.compare_at = Instant::now();
+        }
     }
 
     fn trouble_with(&self, f: &Fail) {
@@ -734,17 +786,27 @@ impl Worker {
         let (done, fail) = self.within(|o, line| o.client.push(line))?;
         let o = self.open.as_mut().expect("it is open");
         let now = Instant::now();
-        if let Some((issues, missing)) = done {
+        if let Some(Pushed { refused, missing, held }) = done {
             o.strikes = 0;
             o.most = (o.most * 2).min(MOST);
             for h in &missing {
                 o.wire.forget_upload(h);
             }
-            for i in issues {
+            let again: HashSet<&str> = refused.iter().map(|i| i.path.as_str()).collect();
+            for op in sent.iter().flat_map(|s| &s.batch.ops) {
+                let path = sent.as_ref().and_then(|s| Some(s.seen.get(op.entry_id())?.path.as_str()));
+                // It got through this time.
+                if !again.contains(path.unwrap_or("")) {
+                    o.refused.remove(path.unwrap_or(""));
+                }
+            }
+            for i in refused {
                 let n = o.refused.get(&i.path).map_or(0, |r| r.0);
                 o.refused.insert(i.path.clone(), (n + 1, now_ms() + backoff(n), i));
             }
-            for op in sent.iter().flat_map(|s| &s.batch.ops) {
+            o.held.extend(held.iter().cloned());
+            let held: HashSet<EntryId> = held.into_iter().collect();
+            for op in sent.iter().flat_map(|s| &s.batch.ops).filter(|op| !held.contains(op.entry_id())) {
                 let path = sent.as_ref().and_then(|s| Some(s.seen.get(op.entry_id())?.path.as_str()));
                 if let (Some(p), false) = (path, o.refused.contains_key(path.unwrap_or(""))) {
                     if let Some(d) = op.data().filter(|d| !missing.contains(&d.content_hash)) {
@@ -843,8 +905,12 @@ impl Worker {
             let found = if viewer {
                 o.client.revert(&marks, &opt)?
             } else {
-                let (wire, refused) = (o.wire.clone(), &o.refused);
-                let stuck = |_: &Op, path: &str| refused.get(path).is_some_and(|r| r.1 > now);
+                let (wire, refused, held) = (o.wire.clone(), &o.refused, &o.held);
+                let stuck = |op: &Op, path: &str| {
+                    // What a held file is called may change meanwhile, but not what is in it or that it is there.
+                    let mass = matches!(op, Op::Modify { .. } | Op::Delete { .. });
+                    (mass && held.contains(op.entry_id())) || refused.get(path).is_some_and(|r| r.1 > now)
+                };
                 let upload = |_: &Arc<Disk>, c: &_, path: &str| wire.offer(c, path);
                 o.client.prepare(&marks, &opt, o.most, stuck, upload)?
             };
@@ -1081,6 +1147,7 @@ impl Worker {
         if let Some(o) = &self.open {
             v.issues = o.issues();
             v.conflicts = o.conflicts.clone();
+            v.questions = o.questions.clone();
             v.moving = o.wire.moving(5);
             if let Some(path) = o.wire.disk.reading() {
                 v.reading_now = path;

@@ -8,7 +8,7 @@ import { setup, signIn } from '/setup.js';
 
 const root = document.getElementById('app');
 let me, folders = [], shares = [], days = 30, requests = 0;
-const live = { head: null, reload: () => start() };
+const live = { head: null, reload: () => start(), check: () => check() };
 
 // What this browser is called in the list of devices.
 function name() {
@@ -95,8 +95,8 @@ function tell() {
   if (lost) return chip('attention', 'No connection to the server', button('Try again', () => { check(); listen(); }));
   if (uploading()) return chip('syncing', 'Uploading');
   if (!known) return chip('syncing', 'Checking');
-  const n = known.notes.length;
-  if (n) return chip('attention', n === 1 ? 'Something needs your attention' : `${n} things need your attention`, h('a.small', { href: sees('audit.read') ? '#/server' : '#/keys' }, 'Show'));
+  const n = known.notes.length + known.held.length;
+  if (n) return chip('attention', n === 1 ? 'Something needs your attention' : `${n} things need your attention`, h('a.small', { href: known.held.length ? `#/files/${known.held[0].folder_id}` : sees('audit.read') ? '#/server' : '#/keys' }, 'Show'));
   if (known.syncing) return chip('syncing', `${known.syncing === 1 ? 'A computer is' : `${known.syncing} computers are`} syncing`);
   chip('ok', 'Everything is up to date');
 }
@@ -106,6 +106,7 @@ async function check() {
   try {
     known = await health(me);
     lost = false;
+    live.held?.(known.held);
   } catch (e) {
     if (!e.status) lost = true;
   }
@@ -129,7 +130,7 @@ async function show() {
   const mine = ++turn, fresh = h('main');
   main.replaceWith(fresh);
   main = fresh;
-  live.head = null;
+  live.head = live.held = null;
   scrollTo(0, 0);
   const usable = readable(), open = [...usable, ...shares];
   try {

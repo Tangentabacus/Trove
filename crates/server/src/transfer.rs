@@ -7,6 +7,7 @@ use crate::{
     error::{ApiError, Code, Result},
     event::Event,
     files::{entry_json, entry_of, folder_of, make_dirs, split_path, start, together, version, viewable},
+    guard,
     http::{Body, Out, Response, blocking, full, json_reply, percent_encode},
     index::{self, Commit, Entry, available, live_at},
     library::Msg,
@@ -471,10 +472,21 @@ pub fn submit_ops(call: Call, mut body: Body) -> Later<Response> {
         let bytes = body.bytes(40 << 20).await?;
         let answer = blocking(move || {
             let device = call.who().device_id.clone();
+            let batch = crate::sync::parse(&bytes)?;
+            // In the browser, people are asked before they delete or replace anything, and nothing tries again.
+            let mut guard = match call.who().kind.as_str() {
+                "sync" => {
+                    Some(guard::look(&call.app, call.need("folder_id"), &device, &batch.ops, call.now)?)
+                }
+                _ => None,
+            };
             let (answer, fx) = call.app.db.write_at(call.now, call.actor.clone(), |tx| {
                 let f = folder_of(&call, tx.c)?;
-                crate::sync::submit(tx, f, &device, &bytes)
+                crate::sync::submit_guarded(tx, f, &device, &bytes, &batch, &mut guard)
             })?;
+            if let Some(g) = guard {
+                g.done(&call.app);
+            }
             call.app.after(fx);
             Ok(answer)
         })

@@ -11,6 +11,7 @@ A problem is something that is wrong now. The server looks for them once a minut
 | `folder_missing` | The directory or disk of a folder is not there | yes | 10 minutes |
 | `disk_low` | Less space is free than `min_free_bytes`, so uploads are refused | yes | 10 minutes |
 | `files_damaged` | Files on the server's disk are damaged | yes | at once |
+| `change_held` | A computer changed or deleted so many files at once that Trove waits for an answer | yes | at once |
 | `sync_stopped` | A computer has stopped syncing a folder and waits for its user | yes | 1 hour |
 | `snapshot_old` | The nightly copy of the database has failed for 3 days | yes | 1 hour |
 | `device_silent` | A computer has not been heard from for `silent_after_days` | no | 1 hour |

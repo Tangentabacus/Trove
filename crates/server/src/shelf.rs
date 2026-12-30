@@ -516,8 +516,14 @@ pub fn store<F: Fs>(fs: &F, c: &Connection, folder: &str, path: &str, hash: &Has
 
 /// Decides what becomes of a file that left the tree.
 fn retire<F: Fs>(fs: &F, c: &Connection, folder: &Folder, r: &Retired, now: i64) -> Result<()> {
-    let wants: Vec<String> =
-        unplaced(c, &folder.id)?.into_iter().filter(|(_, _, h)| *h == r.content).map(|(id, ..)| id).collect();
+    // Asked for each of what may be very many files, so it has to go by the content.
+    let wants: Vec<String> = c
+        .prepare_cached(
+            "SELECT version_id FROM version INDEXED BY version_content WHERE content_hash=?1 AND placed=0
+             AND entry_id IN (SELECT entry_id FROM entry e WHERE e.entry_id=version.entry_id AND e.folder_id=?2)",
+        )?
+        .query_map(params![r.content.as_bytes(), folder.id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     if let Some((first, rest)) = wants.split_first() {
         for v in rest {
             fs.copy(&r.path, &version_path(v))?;

@@ -57,7 +57,7 @@ Another disk can be chosen, which suits large media libraries. A place that belo
 
 **Two engines never share a location.** `.trove/root` records which device owns it, and an engine refuses a location that belongs to another, or that is inside or around another. If a folder is there for everyone already, the window shows that copy instead of offering another one.
 
-**All users see status.** Whoever has the Trove app sees the shared folders in it, with their problems, and can settle conflicts and odd names. They can do that to the files anyway. What changes the computer for everyone needs an administrator: adding, moving or stopping a folder. When the last one is stopped, the service removes itself. "Trove for everyone on this computer" in Windows' list of apps does the same.
+**All users see status.** Whoever has the Trove app sees the shared folders in it, with their problems, and can settle conflicts, odd names and mass changes. They can do that to the files anyway. What changes the computer for everyone needs an administrator: adding, moving or stopping a folder. When the last one is stopped, the service removes itself. "Trove for everyone on this computer" in Windows' list of apps does the same.
 
 **Attribution.** The log shows the shared computer and its key, not which person changed a file, because the service cannot reliably tell. The service gets the same access as the key of whoever sets it up. To limit it to the team's folders, connect with a key that has only those, such as one labelled with the computer's name. Naming the person needs profiles (v2).
 
@@ -156,6 +156,7 @@ The tray app offers Desktop, Documents and Pictures as checkboxes. **By default 
 | This computer has no network | Open network settings; Try again |
 | The server does not accept this computer, or another one answers | Connect again |
 | A file was changed in two places | Keep this one, for either version; Keep both. The version that goes is in Deleted files on the server. Trove refuses while one of the two is still changing |
+| Many files changed or deleted at once here ([protocol.md §6.5](protocol.md#65-mass-changes)) | Put the files back; Keep the changes, or Delete them everywhere |
 | A name that cannot be used everywhere | Rename to the nearest name that can; Other name |
 | The folder is not where it was | Find it; Download it again; Stop syncing it |
 | The server is so much newer that it no longer understands this app | Update Trove |

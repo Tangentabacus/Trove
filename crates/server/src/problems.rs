@@ -43,6 +43,7 @@ impl Problem {
 pub type Source = fn(&App, &Connection, i64) -> Result<Vec<Problem>>;
 
 pub const SOURCES: &[Source] = &[
+    crate::guard::problems,
     missing_folders,
     full_disks,
     damaged_files,

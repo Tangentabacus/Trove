@@ -125,6 +125,10 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `create_folder` | `POST /api/v1/folders` | folders.create | low | yes | `folder.created`, `access.set` |
 | `update_folder` | `PATCH /api/v1/folders/{folder_id}` | owner or admin | low | yes | `folder.updated` |
 | `remove_folder` | `DELETE /api/v1/folders/{folder_id}` | owner or admin | high | yes | `folder.removed` |
+| `list_holds` | `GET /api/v1/holds` | any | read | yes | `api.called` |
+| `answer_hold` | `POST /api/v1/holds/{hold_id}/answer` | any | high | yes | `folder.answered` |
+| `preview_rewind` | `GET /api/v1/folders/{folder_id}/rewind` | editor | read | yes | `api.called` |
+| `rewind_folder` | `POST /api/v1/folders/{folder_id}/rewind` | editor | high | yes | `folder.rewound` |
 | `list_access` | `GET /api/v1/folders/{folder_id}/access` | owner or audit.read | read | yes | `api.called` |
 | `set_access` | `PUT /api/v1/folders/{folder_id}/access/{key_id}` | owner or admin | high | yes | `access.set` |
 | `remove_access` | `DELETE /api/v1/folders/{folder_id}/access/{key_id}` | owner or admin | high | yes | `access.removed` |
@@ -139,6 +143,9 @@ The dashboard, the client and official tools must always send it. Scripts may le
 - `list_directories` lists directories in the library that are not synced yet.
 - `create_folder` takes `name` and makes the caller its owner. With `directory`, it adopts an existing directory in place. That needs `admin`, because it gives access to files already there.
 - `remove_folder` stops syncing a folder. All files stay where they are, on the server and on every device. Old versions and trash go after `retention_days`. Adding it back means adopting the directory, after which devices join it again.
+- `list_holds` returns the mass changes that wait for an answer ([protocol.md §6.5](protocol.md#65-mass-changes)): `hold_id`, folder, device, `kind` (`damaged`, `changed` or `deleted`), the number of `files` and up to 20 `paths`. A key sees those of its own computers and of the folders it owns, and an admin sees all.
+- `answer_hold` takes `answer`: `undo` puts the files back, and `allow` lets the change through.
+- `rewind_folder` puts a folder back to how it was `at` a time, or with `entry_id` one directory in it ([storage.md §5](storage.md#5-old-versions-and-trash)). Files added since stay, unless `remove_added=true` moves them to the trash. `preview_rewind` takes the same `at` and `entry_id` and changes nothing. Both return the numbers of files `changed`, `deleted`, `moved` and `added` since then, of those that come back `older` than asked, and of those that are `not_recoverable`, with up to 20 paths of these. `rewind_folder` also returns `undo_at`: going back to that time with `remove_added=true` undoes it.
 - `set_access` takes `role`, and `download` (default true). With `download: false` the folder is not among the key's folders any more, so no computer syncs it. It appears in `list_shared` instead.
 - `list_people` returns the ID and name of every other key in use, and nothing else about them.
 - `list_shared` returns what is shared with the caller one by one. The `folder_id` of each item starts with `shr_` ([keys.md §2](keys.md#sharing-one-file-or-directory)).

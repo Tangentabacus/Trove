@@ -1,5 +1,6 @@
 // Everything about the server itself: health, computers, people, activity and settings.
 import { api, all, h, add, icon, sign, button, toast, attempt, dialog, confirm, form, field, menu, query, size, count, moment, ago, newKey, copy, session, save } from '/lib.js';
+import { holds, question } from '/rewind.js';
 
 const title = (main, text, ...more) => { document.title = `${text} – Trove`; add(main, h('div.head', h('h1.grow', text), ...more)); };
 const card = (label, value, more, cls) => h('div.card', h('div.small.soft', label), h(`div.big${cls ? '.' + cls : ''}`, value), more && h('div.small.soft', more));
@@ -7,7 +8,9 @@ const card = (label, value, more, cls) => h('div.card', h('div.small.soft', labe
 // What is wrong, in words, and how many computers are syncing now. `status` is there for people who may see it.
 export async function health(me) {
   const wide = me.scopes.includes('admin') || me.scopes.includes('audit.read');
-  const [s, devices] = await Promise.all([wide ? api('GET', 'status') : null, all('devices')]);
+  const [s, devices, held] = await Promise.all([wide ? api('GET', 'status') : null, all('devices'), holds()]);
+  // Those are asked as questions, with buttons.
+  if (held.length && s) s.problems = s.problems.filter(p => p.kind !== 'change_held');
   const notes = s ? problems(s) : [];
   let syncing = 0;
   const conflicts = new Map(), online = d => Date.now() - new Date(d.last_seen_at) < 120000;
@@ -28,14 +31,14 @@ export async function health(me) {
   for (const [name, c] of conflicts) {
     if (c.size) notes.push(['warn', [`${count(c.size, 'item')} in ${name} ${c.size === 1 ? 'has' : 'have'} two versions, because of changes in two places. Open Trove on a computer that syncs it to choose. `, h('details', h('summary.small', 'Show'), [...c.keys()].map(path => h('p.small', h('span.mono', path))))]]);
   }
-  return { status: s, notes, syncing };
+  return { status: s, notes, syncing, held };
 }
 const two = f => (f.issues ?? []).filter(i => i.issue === 'conflict').map(i => [i.path, i]);
 
 const problems = s => s.problems.map(p => [p.serious ? 'bad' : 'warn', [p.text, p.detail && h('div.small.soft', p.detail)]]);
 
 export async function overview(main, me) {
-  const { status: s, notes } = await health(me);
+  const { status: s, notes, held } = await health(me);
   title(main, s.server_name);
   for (const f of s.indexing_folders) notes.push(['', `Trove is still reading ${f}.`]);
   if (me.scopes.includes('admin')) {
@@ -44,7 +47,8 @@ export async function overview(main, me) {
     if (onlyOne(keys)) notes.push(['warn', ['Only one key can run this server. If it is lost, nobody can help from here. ', h('a', { href: '#/keys' }, 'Make an emergency key')]]);
     if (!alerts.email && !alerts.push) notes.push(['', ['Trove can write to you when something goes wrong. ', h('a', { href: '#/settings' }, 'Set up alerts')]]);
   }
-  add(main, notes.length ? h('div', notes.map(([c, t]) => h(`div.note.said${c ? '.' + c : ''}`, c && sign('attention'), h('div.grow', t)))) : h('div.note.row', sign('ok'), h('p', 'Everything is up to date.')));
+  const asked = q => { const e = question(q, () => e.remove()); return e; };
+  add(main, held.map(asked), notes.length || held.length ? h('div', notes.map(([c, t]) => h(`div.note.said${c ? '.' + c : ''}`, c && sign('attention'), h('div.grow', t)))) : h('div.note.row', sign('ok'), h('p', 'Everything is up to date.')));
   add(main, h('div.cards',
     card('Files', s.counts.files.toLocaleString(), size(s.files_bytes)), card('Computers', s.counts.devices, `${count(s.counts.keys, 'key')}`),
     card('Older versions', size(s.old_versions_bytes), 'removed by themselves in time'),

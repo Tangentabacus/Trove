@@ -214,6 +214,15 @@ pub struct Applied {
     pub settled: Vec<(EntryId, bool)>,
 }
 
+/// What did not get through with a batch.
+pub struct Pushed {
+    pub refused: Vec<Issue>,
+    /// Contents that the server turned out not to have.
+    pub missing: Vec<Hash>,
+    /// Entries whose change is part of a mass change that waits for an answer (docs/protocol.md §6.5).
+    pub held: Vec<EntryId>,
+}
+
 pub struct Client<F: Fs, S: Store = Saved> {
     pub fs: F,
     pub saved: S,
@@ -308,7 +317,10 @@ impl<F: Fs, S: Store> Client<F, S> {
             }
             let Some(d) = op.data() else { return false };
             let c = Content { hash: d.content_hash, size: d.size, blocks: d.blocks.clone() };
-            !*ready.entry(d.content_hash).or_insert_with(|| upload(&self.fs, &c, path))
+            // Several files may have the same content. All of them wait for it, but the answer is one for all.
+            let known = ready.get(&d.content_hash).copied();
+            let now = if known == Some(true) { true } else { upload(&self.fs, &c, path) };
+            !*ready.entry(d.content_hash).or_insert(now)
         })?;
         if ops.len() > most {
             ops.truncate(most);
@@ -341,9 +353,8 @@ impl<F: Fs, S: Store> Client<F, S> {
         self.saved.set_outbox(None)
     }
 
-    /// Sends the batch, if there is one. Returns whether an answer arrived, with items that were refused
-    /// and contents that the server turned out not to have.
-    pub fn push(&mut self, api: &mut impl Api) -> Result<Option<(Vec<Issue>, Vec<Hash>)>> {
+    /// Sends the batch, if there is one. `None` means that no answer arrived.
+    pub fn push(&mut self, api: &mut impl Api) -> Result<Option<Pushed>> {
         let Some(o) = self.saved.outbox()? else { return Ok(None) };
         let Some(answer) = api.submit(&o.batch) else { return Ok(None) };
         self.saved.set_outbox(None)?;
@@ -362,7 +373,8 @@ impl<F: Fs, S: Store> Client<F, S> {
             st.del_base(&id)?;
             st.add_pending(&id)?;
         }
-        Ok(Some((rec.issues.into_iter().map(|(_, i)| i).collect(), rec.missing)))
+        let refused = rec.issues.into_iter().map(|(_, i)| i).collect();
+        Ok(Some(Pushed { refused, missing: rec.missing, held: rec.held }))
     }
 
     /// Applies what is ready. `skip` leaves out entries that cannot be done yet. `fetch` puts a content

@@ -89,6 +89,8 @@ The page the server serves is both the admin dashboard and a complete file manag
 | Create directories, rename, move, delete | `create_directory`, `move_entry`, `delete_entry` |
 | Select several or all, then download, move, delete or restore them. What fails is named, and the others go on | the same, once for each |
 | Restore deleted files and old versions | `restore_entry` |
+| Restore a folder to a date | `preview_rewind`, `rewind_folder` |
+| Answer what to do about a mass change | `list_holds`, `answer_hold` |
 | See what happened to a file | `list_events` |
 
 It is static HTML and JavaScript inside the server program, plus Trove's own hashing code compiled to WebAssembly. Nothing loads from the internet.
