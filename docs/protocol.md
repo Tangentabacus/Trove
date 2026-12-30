@@ -305,8 +305,12 @@ A device can skip any directory of a folder, chosen by `entry_id`, so a rename d
 
 - `remote` still tracks everything. Skipped directories and all below them are treated as absent when applying, so they are removed from this device's disk by the normal apply step, with its checks.
 - An entry removed that way also leaves `base`. The device therefore never mistakes the absence for a deletion by the user.
-- Something moved into a skipped directory leaves this device. Something moved out arrives.
-- A new local item whose name belongs to a skipped entry is not pushed. It becomes a `name_skipped` issue.
+- **Nothing below a skipped directory is ever pushed as a deletion.** An entry that is in `base` and gone from the disk just leaves `base`. This is how it looks when the power fails between removing a file and noting it. When a skip ends, entries still in `base` that are not on the disk leave it as well, for the same reason.
+- What is new or changed in a directory that is being removed is pushed first, and then removed.
+- Something moved into a skipped directory leaves this device. Something moved out arrives, with everything in it.
+- A new local directory whose name belongs to a skipped one is not pushed, nor is anything in it. It becomes a `name_skipped` issue. A new file of that name is pushed, and gets a conflict name like any other (§6.4).
+- What can never be pushed, such as a link or a viewer's own files, keeps its directory on the disk. That directory leaves `base` and becomes a `name_skipped` issue.
+- Deleting a directory that has a skipped one in it deletes the rest. The directory itself stays on the server, because it is not empty there, and comes back.
 - Stopping the skip makes the entries differ from `base` again, and they download.
 
 ### 7.7 Around the loop

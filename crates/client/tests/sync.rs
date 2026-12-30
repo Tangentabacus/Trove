@@ -626,6 +626,24 @@ async fn subfolders_can_be_left_out() {
         assert!(w.files().join(f).exists() && b.at(f).exists(), "{f} is gone");
     }
 
+    // The power fails when the files of a folder are off the disk and nothing has noted that yet. This looks as
+    // if the user had deleted them, and must not delete them anywhere else.
+    a.stop().await;
+    let home = a.dir.0.join("home");
+    let mut config = trove_client::config::Config::load(&home).unwrap();
+    let work = all["subfolders"][1]["id"].as_str().unwrap().to_string();
+    config.folders[0].skip.insert(work.clone());
+    config.save(&home).unwrap();
+    fs::remove_dir_all(a.at("Work")).unwrap();
+    a.start();
+    a.settled().await;
+    b.settled().await;
+    assert_eq!(fs::read(w.files().join("Work/plan.txt")).unwrap(), b"plan 2");
+    assert_eq!(fs::read(b.at("Work/plan.txt")).unwrap(), b"plan 2");
+    a.choose(&[], &["Work"]).await;
+    a.has("Work/plan.txt", b"plan 2").await;
+    a.settled().await;
+
     // A new folder of the same name is the user's own until they decide.
     fs::create_dir(a.at("Videos")).unwrap();
     fs::write(a.at("Videos/own.txt"), "own").unwrap();

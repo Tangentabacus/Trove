@@ -13,6 +13,7 @@ use crate::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use trove_core::{
     hash::Hash,
     id::{self, EntryId},
@@ -210,24 +211,93 @@ pub fn get_entry(call: &Call, c: &Connection) -> Result<Value> {
     Ok(v)
 }
 
+/// One content that a file has had: which one in order, and who brought it when.
+struct Made {
+    number: i64,
+    seq: i64,
+    at: i64,
+    key: String,
+    device: String,
+    restored_from: Option<i64>,
+}
+
+impl Made {
+    fn json(&self) -> Value {
+        json!({
+            "number": self.number, "saved_at": at(Some(self.at)), "key_label": self.key, "device_name": self.device,
+            "restored_from": self.restored_from,
+        })
+    }
+}
+
+/// Every content a file has had, oldest first. Counted from its changes, which are never deleted, so that a
+/// number stays the same when other versions go.
+fn contents(c: &Connection, entry: &str) -> Result<Vec<Made>> {
+    let mut q = c.prepare_cached(
+        "SELECT seq, at, change.kind, content_hash, k.label, d.name FROM change JOIN key k USING (key_id)
+         JOIN device d ON d.device_id=change.device_id WHERE entry_id=?1 ORDER BY seq",
+    )?;
+    let mut rows = q.query([entry])?;
+    let mut out: Vec<Made> = Vec::new();
+    let (mut last, mut seen) = (None, HashMap::new());
+    while let Some(r) = rows.next()? {
+        let hash = index::hash_col(r, 3)?;
+        // Renaming, moving, deleting and bringing back leave the content as it is.
+        if hash.is_none() || hash == last {
+            continue;
+        }
+        last = hash;
+        let number = out.len() as i64 + 1;
+        let before = seen.insert(hash, number);
+        out.push(Made {
+            number,
+            seq: r.get(0)?,
+            at: r.get(1)?,
+            key: r.get(4)?,
+            device: r.get(5)?,
+            restored_from: before.filter(|_| r.get::<_, String>(2).is_ok_and(|k| k == "restore")),
+        });
+    }
+    Ok(out)
+}
+
 pub fn list_versions(call: &Call, c: &Connection) -> Result<Value> {
     let e = entry_of(call, c)?;
     let keep = retention(call);
+    let made = contents(c, &e.id)?;
+    let mut current = Value::Null;
+    let mut shown = HashSet::new();
+    if let Some(m) = made.last().filter(|_| e.deleted_at.is_none()) {
+        current = m.json();
+        current["size"] = e.size.into();
+        current["mtime"] = at(Some(e.mtime));
+        current["content_hash"] = json!(e.content);
+        shown.insert(m.number);
+    }
     let mut q = c.prepare(
-        "SELECT v.version_id, c.size, v.mtime, v.content_hash, v.superseded_at, k.label, d.name FROM version v
-         JOIN content c ON c.content_hash=v.content_hash JOIN key k ON k.key_id=v.key_id JOIN device d ON d.device_id=v.device_id
-         WHERE v.entry_id=?1 ORDER BY v.superseded_at DESC, v.seq DESC",
+        "SELECT v.version_id, c.size, v.mtime, v.content_hash, v.superseded_at, v.seq FROM version v
+         JOIN content c ON c.content_hash=v.content_hash WHERE v.entry_id=?1 ORDER BY v.seq DESC, v.superseded_at DESC",
     )?;
-    let rows = q.query_map([&e.id], |r| {
+    let mut rows = q.query([&e.id])?;
+    let mut items = Vec::new();
+    while let Some(r) = rows.next()? {
+        let seq: i64 = r.get(5)?;
+        let Some(m) = made[..made.partition_point(|m| m.seq <= seq)].last() else { continue };
+        // A file that was deleted and brought back can have the same version twice.
+        if !shown.insert(m.number) {
+            continue;
+        }
         let superseded: i64 = r.get(4)?;
-        Ok(json!({
-            "version_id": r.get::<_, String>(0)?, "size": r.get::<_, i64>(1)?, "mtime": at(Some(r.get(2)?)),
-            "content_hash": index::hash_col(r, 3)?, "superseded_at": at(Some(superseded)),
-            "recoverable_until": at(Some(superseded + keep)), "key_label": r.get::<_, String>(5)?,
-            "device_name": r.get::<_, String>(6)?,
-        }))
-    })?;
-    Ok(json!({"items": rows.collect::<rusqlite::Result<Vec<_>>>()?, "next": null}))
+        let mut v = m.json();
+        v["version_id"] = r.get::<_, String>(0)?.into();
+        v["size"] = r.get::<_, i64>(1)?.into();
+        v["mtime"] = at(Some(r.get(2)?));
+        v["content_hash"] = json!(index::hash_col(r, 3)?);
+        v["superseded_at"] = at(Some(superseded));
+        v["recoverable_until"] = at(Some(superseded + keep));
+        items.push(v);
+    }
+    Ok(json!({"current": current, "items": items, "next": null}))
 }
 
 /// An old version of an entry: its content, size and time.

@@ -151,7 +151,7 @@ export async function upload(folder, parent, items, done) {
     const answer = await dialog(close => [
       h('h2', clash.length === 1 ? 'That file is already here' : `${clash.length} of these files are already here`),
       h('p', names),
-      h('p.soft', 'Replacing keeps the old content under “Older versions”.'),
+      h('p.soft', 'Replacing keeps the old content in the version history.'),
       h('div.actions', button('Cancel', () => close()), button('Skip them', () => close('skip')),
         button('Keep both', () => close('both')), button('Replace', () => close('replace'), 'main')),
     ]);

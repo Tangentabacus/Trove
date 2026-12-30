@@ -848,6 +848,13 @@ impl Worker {
             o.found.clear();
         }
         o.found.retain(|p, _| !dirs.iter().any(|d| d == split(p).0));
+        for i in &found.issues {
+            if i.issue == "name_skipped" {
+                // Nobody looks into it any more.
+                let inside = format!("{}/", i.path);
+                o.found.retain(|p, _| !p.starts_with(&inside));
+            }
+        }
         o.found.extend(found.issues.into_iter().map(|i| (i.path.clone(), i)));
 
         let found_locked = o.found.values().filter(|i| i.issue == "file_busy").map(|i| i.path.clone());

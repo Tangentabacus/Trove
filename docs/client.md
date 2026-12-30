@@ -137,6 +137,7 @@ The tray app offers Desktop, Documents and Pictures as checkboxes. **By default 
 | The server is so much newer that it no longer understands this app | Update Trove |
 | No access any more | Stop syncing it |
 | A disk is full, here or on the server | Free up space, or Open the server |
+| A folder here has the name of a subfolder that is left out | Rename it, which syncs it; Choose subfolders |
 | In use for long, not readable, read only, links | Try again, Show in folder or Ignore, whichever can help |
 
 "Ignore" keeps quiet about one file's problem until the user asks to see it again. Conflicts are found by their name (`conflict copy`) beside the original, so they show on every computer, survive a restart, and are gone everywhere once settled anywhere.
@@ -172,7 +173,7 @@ A silent device is the case that loses data: the person believes they are protec
 | macOS | [File Provider](https://developer.apple.com/documentation/updates/fileprovider.md), which can also take over Desktop and Documents if the user agrees | Where shared folders can live, and signing: Apple requires provisioning for this kind of extension, so the Developer account is probably needed by then |
 | Linux | FUSE, after the candidate | |
 
-**File Explorer.** Windows shows the state of each file in the Status column, and adds "Always keep on this device" and "Free up space" to the right-click menu. The column can be missing the very first time a new folder is opened; it is there after a refresh (F5) or the next time. Registering a folder also puts it into the sidebar, as "Trove - Files". Open and save windows show it as well, and so does every other file manager that shows Windows' own sidebar entries. Those that draw a list of their own need a favourite set by hand.
+**File Explorer.** Windows shows the state of each file in the Status column, and adds "Always keep on this device" and "Free up space" to the right-click menu. Windows sometimes leaves the column out, for example in a window that was open when the folder was added. The engine looks at the Trove folders that Explorer shows, and adds the column where it is missing, once for each folder, so that removing it by hand lasts. Registering a folder also puts it into the sidebar, as "Trove - Files". Open and save windows show it as well, and so does every other file manager that shows Windows' own sidebar entries. Those that draw a list of their own need a favourite set by hand.
 
 **Storage Sense and automatic freeing.** Two mechanisms work together, because Storage Sense is off by default for most providers and works in days, while a disk can fill in an hour.
 
@@ -190,7 +191,7 @@ A silent device is the case that loses data: the person believes they are protec
 - The engine leaves alone what was used in the last 10 minutes, and files under 64 KB.
 - A download that would leave too little space first frees older files. If nothing can be freed, it becomes a `disk_full` issue and everything else continues.
 
-**Skipping subfolders** works everywhere from Phase 2. Any subfolder can be unticked. It stays on the server and other devices, and is removed from this disk only after checking that everything in it has been uploaded.
+**Skipping subfolders** works on every system, with or without on-demand files. **Subfolders** beside a folder in the window lists what the server has in it, with sizes, and any subfolder can be unticked at any depth. It stays on the server and on other computers, and each file is removed from this disk only once the server has it as it is here. New subfolders on the server arrive as usual. The choice is `skip` in `config.json`, by the server's IDs, so that renaming a subfolder does not bring it back. The rules are in [protocol.md §7.6](protocol.md#76-skipped-subfolders).
 
 ## 8. Moving from Nextcloud
 
@@ -219,7 +220,7 @@ This does not work if Nextcloud's server-side encryption was turned on, or if it
 
 ## 10. What is there so far
 
-Version 0.3.0 has the personal engine for Windows, with its window, tray icon and installer, and on-demand files (§7).
+Version 0.4.0 has the personal engine for Windows, with its window, tray icon and installer, and on-demand files (§7).
 
 | Part | How |
 |---|---|
@@ -231,7 +232,7 @@ Version 0.3.0 has the personal engine for Windows, with its window, tray icon an
 Not there yet, and described above as if it were:
 
 - Shared computers (§3): until then, each Windows user connects their own copy.
-- Skipping subfolders (§7), "keep separate for this computer" (§5), bandwidth caps and finding a moved server on the network (§4).
+- Choosing subfolders before a folder is added for the first time (§7), "keep separate for this computer" (§5), bandwidth caps and finding a moved server on the network (§4).
 - macOS and Linux. The engine runs on Linux, where the tests use it, but has no autostart there.
 - Changing one block of a large file fetches the whole file again on the other computers. Sending it transfers only what changed.
 - A signed installer ([platforms.md](platforms.md)).

@@ -302,7 +302,20 @@ Press @{ do = 'set'; name = 'storage_sense'; on = $true }
 if ((Get-FileHash "$files\film.mov").Hash -ne $hash) { throw 'It is not the same file any more' }
 foreach ($f in 'film.mov', 'online only.bin', 'Report.txt') { Write-Host "Explorer says about ${f}: $(Shown "$files\$f")" }
 Explorer $files 'on-demand'
+# Windows Server never adds the Status column when a folder is shown for the first time.
+if ((Get-Content "$files\.trove\columns" -ErrorAction SilentlyContinue) -notcontains "$files|$(Split-Path $files -Leaf)") { throw 'Trove did not add the Status column' }
 if ((wsl -u root -- sh -c 'sha256sum /root/trove/files/Files/film.mov').Split(' ')[0] -ne $hash) { throw 'The server has something else now' }
+
+Say 'A subfolder that is left out'
+$trip = ((Trove ask (@{ do = 'subfolders'; folder_id = $id } | ConvertTo-Json -Compress) | ConvertFrom-Json).subfolders | Where-Object name -eq 'Trip').id
+if (-not $trip) { throw 'The subfolder is not offered' }
+Press @{ do = 'choose_subfolders'; folder_id = $id; leave_out = @($trip) }
+Until 'it leaves this computer' 60 { -not (Test-Path "$files\Trip") }
+Until 'all is well without it' 60 { (Health).state -eq 'ok' }
+if ([int](wsl -u root -- sh -c 'find /root/trove/files/Files/Trip -type f | wc -l') -ne 9) { throw 'Leaving a subfolder out deleted something on the server' }
+Press @{ do = 'choose_subfolders'; folder_id = $id; sync = @($trip) }
+Until 'it is back' 60 { @(Get-ChildItem "$files\Trip" -Recurse -File -ErrorAction SilentlyContinue).Count -eq 9 }
+Get-ChildItem "$files\Trip" -Recurse -File | ForEach-Object { if (-not (Online $_.FullName)) { throw "$($_.FullName) was downloaded" } }
 
 Say 'An on-demand folder that was renamed'
 Stop-Trove

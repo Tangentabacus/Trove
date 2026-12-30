@@ -82,6 +82,8 @@ const
 var
   Download: TDownloadWizardPage;
   Stopped, Installed, AppAside, EngineAside: Boolean;
+  { Where Trove is, known from the first step that needs it. }
+  Dir: String;
 
 function HasWebView: Boolean;
 var
@@ -106,9 +108,8 @@ end;
 { Stops the programs of this user only. The scheduled task goes first, because it would start them again. }
 procedure StopTrove;
 var
-  Dir, Mine: String;
+  Mine: String;
 begin
-  Dir := ExpandConstant('{localappdata}\Programs\Trove');
   if not FileExists(Dir + '\trove-engine.exe') then
     exit;
   Mine := ' /FI "USERNAME eq ' + GetUserNameString + '"';
@@ -122,7 +123,7 @@ end;
 
 function InApp(Name: String): String;
 begin
-  Result := ExpandConstant('{localappdata}\Programs\Trove\') + Name;
+  Result := Dir + '\' + Name;
 end;
 
 { Windows does not replace a program that somebody has open, such as a virus scanner, but it renames it. }
@@ -155,6 +156,7 @@ begin
       SuppressibleMsgBox('Microsoft''s WebView2 could not be installed. Trove will sync, but its window needs WebView2. '
         + 'Run this wizard again when the computer is online.', mbInformation, MB_OK, IDOK);
   end;
+  Dir := WizardDirValue;
   Stopped := True;
   StopTrove;
   AppAside := Aside('Trove.exe');
@@ -181,10 +183,8 @@ end;
 { An update that did not work leaves the old programs, which have to go on. }
 procedure DeinitializeSetup;
 var
-  Dir: String;
   Code: Integer;
 begin
-  Dir := ExpandConstant('{localappdata}\Programs\Trove');
   if not Installed then begin
     if AppAside then
       PutBack('Trove.exe');
@@ -200,6 +200,7 @@ end;
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
   if Step = usUninstall then begin
+    Dir := ExpandConstant('{app}');
     if SuppressibleMsgBox('Should Trove also forget your server and which folders it synced? Your files stay in any case. Files that are online only stay on your server.',
       mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then begin
       Hidden(ExpandConstant('{app}\trove-engine.exe'), 'disconnect');
