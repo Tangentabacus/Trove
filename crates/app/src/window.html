@@ -83,6 +83,15 @@ details summary { cursor: pointer; }
 dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--card); color: inherit; padding: 1.2rem 1.3rem; width: min(30rem, calc(100vw - 2rem)); }
 dialog::backdrop { background: #0007; }
 dialog h2 { margin-top: 0; font-size: 1.15rem; }
+.tree { max-height: min(22rem, 50vh); overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: .3rem .6rem; margin-bottom: .8rem; }
+.tree .tree { max-height: none; overflow: visible; border: 0; padding: 0 0 0 1.5rem; margin: 0; }
+.twig { display: flex; align-items: center; gap: .5rem; min-height: 2rem; }
+.twig label { display: flex; align-items: center; gap: .5rem; flex: 1; min-width: 0; }
+.twig input[type=checkbox] { margin: 0; }
+.fold { width: 1.5rem; height: 1.5rem; flex: none; border: 0; border-radius: 6px; background: none; cursor: pointer; color: var(--soft); }
+.fold:hover { background: var(--hover); }
+.fold::before { content: ""; display: inline-block; width: .45rem; height: .45rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateX(-.1rem) rotate(-45deg); }
+.fold[aria-expanded=true]::before { transform: translateY(-.1rem) rotate(45deg); }
 .actions { display: flex; justify-content: flex-end; gap: .6rem; margin-top: 1.1rem; flex-wrap: wrap; }
 </style>
 <main id="main"></main>
@@ -190,7 +199,7 @@ const start = (s, error) => {
     h('label.field', h('span', 'Address of your Trove server'), address, h('small', 'What you enter in a browser to open it.')),
     nameField(),
     s.folders.filter(f => f.everyone).map(f => h('div.note', h('b', f.name), ' is on this computer for everyone, and you can use it without connecting: ', h('span.path', f.path), ' ', button('Open', () => ask('open_folder', { folder_id: f.folder_id, everyone: true }), 'plain'))),
-    h('div.row', go, s.server && button('Back', () => { view = null; tick(); }), button('I have a link', () => byLink(s), 'plain')));
+    h('div.row', go, (s.server || onlyShared(s)) && button('Back', () => { view = null; tick(); }), button('I have a link', () => byLink(s), 'plain')));
   address.focus();
 };
 const inBrowser = s => {
@@ -319,12 +328,62 @@ const line = (title, value, yes, go) => box(close => {
 });
 
 const stop = async f => { if (await sure(`Stop syncing ${f.name}?`, (f.everyone ? 'This is for everyone who uses this computer, so Windows asks for an administrator. ' : '') + 'Files that are on this computer stay here. Files that are online only leave this computer and stay on the server.', 'Stop syncing', 'danger')) await ask('remove_folder', { folder_id: f.folder_id, ...(f.everyone && { everyone: true }) }); };
+
+// Which subfolders of a folder this computer syncs. The parts of the tree are asked for as they are opened.
+const subfolders = async f => {
+  const load = async parent => (await ask('subfolders', { folder_id: f.folder_id, ...(parent && { parent }) })).subfolders;
+  const top = await load();
+  if (!top.length) return void await tell(`${f.name} has no subfolders`, 'If it was added just now, try again when Trove has heard from the server.');
+  const changed = new Map();
+  const branch = (all, above) => {
+    const updates = [];
+    const rows = all.map(s => {
+      const name = h('span.cut', { title: s.name }, s.name), kids = h('div', { hidden: true }), inner = [];
+      let want = s.sync;
+      const tick = h('input', { type: 'checkbox', onchange: () => { want = tick.checked; if (want === s.sync) changed.delete(s.id); else changed.set(s.id, want); update(); } });
+      // What is in a folder that is left out is left out with it.
+      const update = () => {
+        const on = above.every(a => a.checked);
+        tick.disabled = !on;
+        tick.checked = on && want;
+        name.classList.toggle('soft', !tick.checked);
+        for (const i of inner) i();
+      };
+      const fold = s.more ? h('button.fold', { type: 'button', 'aria-expanded': 'false', 'aria-label': `Show what is in ${s.name}`, onclick: async () => {
+        const open = kids.hidden;
+        if (open && !kids.childNodes.length) {
+          fold.disabled = true;
+          try {
+            const b = branch(await load(s.id), [...above, tick]);
+            inner.push(...b.updates);
+            kids.replaceChildren(b);
+          } catch (e) { return void await tell('That did not work', e.message); } finally { fold.disabled = false; }
+        }
+        kids.hidden = !open;
+        fold.setAttribute('aria-expanded', open);
+      } }) : h('span', { style: 'width:1.5rem;flex:none' });
+      update();
+      updates.push(update);
+      return h('div', h('div.twig', fold, h('label', tick, name), h('span.soft.small', s.files ? size(s.bytes) : 'empty')), kids);
+    });
+    return Object.assign(h('div.tree', rows), { updates });
+  };
+  await box(close => [
+    h('h2', `Subfolders of ${f.name}`),
+    h('p.soft', 'Untick a folder to take it off this computer. It stays on the server and on your other computers. Tick it again, and it comes back.'),
+    branch(top, []),
+    h('div.actions', button('Cancel', () => close()), button('Save', async () => {
+      const pick = on => [...changed].filter(c => c[1] === on).map(c => c[0]);
+      if (changed.size) await ask('choose_subfolders', { folder_id: f.folder_id, leave_out: pick(false), sync: pick(true) });
+      close();
+    }, 'main'))]);
+};
 // What a button of a problem does when it is more than one request.
 const VIEWS = {
   away: () => away(),
   connect: () => connect(status),
   address: a => line('Where is your server now?', status.server?.address ?? '', 'Use this address', address => ask('address', { address, ...(a.everyone && { everyone: true }) })),
-  stop, rename: a => line(`A new name for ${base(a.ask.path)}`, a.ask.name, 'Rename', name => ask(a.ask.do, { ...a.ask, name })),
+  stop, subfolders, rename: a => line(`A new name for ${base(a.ask.path)}`, a.ask.name, 'Rename', name => ask(a.ask.do, { ...a.ask, name })),
   locate: async a => { const path = await ask('choose_folder', { from: status.folders.find(f => f.folder_id === a.folder_id && f.everyone === a.everyone)?.path ?? '', name: a.name }); if (path) await ask('locate', { folder_id: a.folder_id, path, ...(a.everyone && { everyone: true }) }); },
 };
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -365,12 +424,15 @@ const folder = f => {
   const mine = status.health.problems.some(p => p.id.split('|')[1] === f.folder_id || p.id.split('|')[0] === f.folder_id);
   const busy = f.up || f.down || f.reading;
   const [state, text] = f.state === 'paused' ? ['paused', 'Paused'] : mine ? ['attention', f.state === 'stopped' ? 'Not syncing. See above' : 'Needs attention. See above'] : f.state === 'offline' ? ['paused', 'Waiting for the server']
-    : busy ? ['syncing', work(f)] : f.state === 'starting' || (f.state !== 'ok' && status.health.state === 'syncing') ? ['syncing', 'Comparing files'] : ['ok', `${count(f.files, 'file')}, ${size(f.bytes)}`];
+    : busy ? ['syncing', work(f)] : f.state === 'starting' || (f.state !== 'ok' && status.health.state === 'syncing') ? ['syncing', 'Comparing files'] : ['ok', `${count(f.files, 'file')}, ${size(f.bytes)}${f.left_out ? ` · ${count(f.left_out, 'subfolder')} left out` : ''}`];
   return h('div.card', h('div.row', sign(state), h('div.grow', h('b', f.name), f.everyone && h('span.soft.small', ' · for everyone on this computer'), f.role === 'viewer' && h('span.soft.small', ' · read only'), h('div.soft.small.path', f.path), h('div.small.soft', text)),
     button('Open', () => ask('open_folder', { folder_id: f.folder_id, ...(f.everyone && { everyone: true }) }), 'plain'),
+    f.state !== 'stopped' && !f.everyone && button('Subfolders', async () => { await subfolders(f); await tick(); }, 'plain'),
     button('Stop syncing', async () => { await stop(f); await tick(); }, 'plain')));
 };
 
+// Somebody without a connection of their own can still look after the folders that are here for everyone.
+const onlyShared = s => !s.server && s.folders.some(f => f.everyone);
 const overview = s => {
   const key = JSON.stringify(s);
   if (view === 'main' && key === shown) return;
@@ -378,11 +440,11 @@ const overview = s => {
   const alike = b => [...main.querySelectorAll('button')].filter(o => o.textContent === b.textContent), nth = now ? alike(now).indexOf(now) : 0;
   main.replaceChildren(...[
     h('div.card.state', { role: 'status' }, sign(g.state, true), h('div.grow', h('b', g.title), h('div.soft.small', g.until ? `Trove goes on by itself at ${clock(g.until)}` : g.detail)),
-      s.paused ? button('Resume', async () => { await ask('resume'); await tick(); }, 'main')
+      s.server && (s.paused ? button('Resume', async () => { await ask('resume'); await tick(); }, 'main')
         : button('Pause', async () => {
           const m = await box(close => [h('h2', 'Pause syncing'), h('p', 'Trove goes on by itself afterwards.'), h('div.actions', button('Cancel', () => close()), button('For 1 hour', () => close(60)), button('Until tomorrow', () => close(1440)), button('Until I resume', () => close(-1)))]);
           if (m) { await ask('pause', { minutes: m }); await tick(); }
-        })),
+        }))),
     ...g.problems.map(problem),
     g.more > 0 && h('p.soft.small', `and ${count(g.more, 'more problem')}, which show up here when these are settled.`),
     !s.paused && s.moving.length > 0 && h('div.card.events', s.moving.map(moving)),
@@ -392,11 +454,12 @@ const overview = s => {
     s.away?.address && s.away.possible && !s.away.on && !s.away.seen && s.away.works !== true && h('div.note', h('div.row', h('div.grow', h('b', 'Keep syncing away from home'), h('div.small', 'Your server can be reached from anywhere. Setting up this computer takes a minute.')),
       button('Not now', async () => { await ask('away_seen'); await tick(); }, 'plain'), button('Set up', away, 'main'))),
     ...s.folders.map(folder),
-    h('div.row', button('Add a folder', () => choose(false)), button('Check everything now', async () => { await ask('sync'); await tick(); }), button('Settings', () => settings(status)),
+    s.server && h('div.row', button('Add a folder', () => choose(false)), button('Check everything now', async () => { await ask('sync'); await tick(); }), button('Settings', () => settings(status)),
       g.ignored > 0 && button(`Show ${count(g.ignored, 'ignored file')}`, async () => { await ask('ignore_nothing'); await tick(); }, 'plain')),
     ...(s.news.length ? [h('h2', 'Recently'), h('div.card.events', s.news.slice(0, 15).map(n => h('div.event.small', h('span.soft', WHAT[n.what] ?? n.what), h('span.grow', { title: `${n.folder}/${n.path}` }, n.path), h('span.soft', clock(n.at)))))] : []),
     h('h2', 'Server'),
-    h('div.card', h('p', h('b', s.server.name), h('span.soft.small', ` · ${s.server.address}`), s.server.label && h('span.soft.small', ` · connected as ${s.server.label}`), s.away?.used && h('span.soft.small', ' · reached through Tailscale')),
+    !s.server ? h('div.card', h('p', 'These folders are here for everyone who uses this computer. To sync folders of your own, connect with your key.'), h('div.row', button('Connect', () => connect(status))))
+      : h('div.card', h('p', h('b', s.server.name), h('span.soft.small', ` · ${s.server.address}`), s.server.label && h('span.soft.small', ` · connected as ${s.server.label}`), s.away?.used && h('span.soft.small', ' · reached through Tailscale')),
       h('div.row', button('Open in the browser', () => ask('open_web')), button('Connect another computer', invite),
         button('Disconnect', async () => {
           if (!await sure('Disconnect this computer?', 'Trove stops syncing here and forgets the server. Files that are on this computer stay here. Files that are online only leave this computer and stay on the server.', 'Disconnect', 'danger')) return;
@@ -493,7 +556,7 @@ const tick = async mild => {
       const link = offered;
       offered = null;
       if (awaited(link) || await sure('Connect again?', `This computer is connected to ${s.server.name} already. Use the new link instead?`, 'Use the link')) { try { await pair(link); } catch (e) { await tell('That did not work', e.message); } }
-    } else if (!s.server || offered) { if (view !== 'connect' || offered) await connect(s); } else if (view === null || view === 'main') { if (!document.querySelector('dialog') && !(mild && (acting || pressing))) overview(s); }
+    } else if ((!s.server && !(onlyShared(s) && view !== 'connect')) || offered) { if (view !== 'connect' || offered) await connect(s); } else if (view === null || view === 'main') { if (!document.querySelector('dialog') && !(mild && (acting || pressing))) overview(s); }
   } catch (e) {
     if (view !== null && view !== 'main') return;
     if (++silent < 3) show(null, h('h1', 'Starting Trove…'));

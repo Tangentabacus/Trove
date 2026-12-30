@@ -706,6 +706,135 @@ async fn copies_in_several_directories_all_arrive() {
     until("every copy is there", all).await;
 }
 
+impl Computer {
+    /// Ticks or unticks subfolders by their name, at the top of the folder.
+    async fn choose(&self, leave_out: &[&str], sync: &[&str]) {
+        let all = self.ask(json!({"do": "subfolders", "folder_id": self.folder})).await;
+        let ids = |names: &[&str]| -> Vec<Value> {
+            let one =
+                |n: &&str| all["subfolders"].as_array().unwrap().iter().find(|s| s["name"] == *n).unwrap();
+            names.iter().map(|n| one(n)["id"].clone()).collect()
+        };
+        let what = json!({"do": "choose_subfolders", "folder_id": self.folder, "leave_out": ids(leave_out), "sync": ids(sync)});
+        self.ask(what).await;
+    }
+}
+
+/// What is left out leaves this computer, and nothing else (docs/protocol.md §7.6).
+#[tokio::test(flavor = "multi_thread")]
+async fn subfolders_can_be_left_out() {
+    let w = World::new().await;
+    fs::create_dir_all(w.files().join("Videos/2024/raw")).unwrap();
+    fs::create_dir_all(w.files().join("Work")).unwrap();
+    fs::write(w.files().join("Videos/2024/raw/a.mp4"), body(3_000_000, 1)).unwrap();
+    fs::write(w.files().join("Videos/b.mp4"), body(1000, 2)).unwrap();
+    fs::write(w.files().join("Work/plan.txt"), "plan").unwrap();
+    let mut a = Computer::new(&w, &w.admin.token).await;
+    let b = Computer::new(&w, &w.admin.token).await;
+    for c in [&a, &b] {
+        c.has("Videos/2024/raw/a.mp4", &body(3_000_000, 1)).await;
+        c.has("Work/plan.txt", b"plan").await;
+        c.settled().await;
+    }
+    let all = a.ask(json!({"do": "subfolders", "folder_id": a.folder})).await;
+    let top = |n: usize| {
+        let s = &all["subfolders"][n];
+        (s["name"].clone(), s["sync"].clone(), s["more"].clone(), s["files"].clone(), s["bytes"].clone())
+    };
+    assert_eq!(top(0), (json!("Videos"), json!(true), json!(true), json!(2), json!(3_001_000)));
+    assert_eq!(top(1), (json!("Work"), json!(true), json!(false), json!(1), json!(4)));
+    let inner =
+        a.ask(json!({"do": "subfolders", "folder_id": a.folder, "parent": all["subfolders"][0]["id"]}));
+    assert_eq!(inner.await["subfolders"][0]["name"], "2024");
+
+    // A file that was added at the last moment still gets to the server first.
+    fs::write(a.at("Videos/new.mp4"), body(2_000_000, 3)).unwrap();
+    a.choose(&["Videos"], &[]).await;
+    has(&w.files().join("Videos/new.mp4"), &body(2_000_000, 3), || a.status()).await;
+    until("it is off this computer", || !a.at("Videos").exists()).await;
+    a.settled().await;
+    b.has("Videos/new.mp4", &body(2_000_000, 3)).await;
+    assert_eq!(a.status()["folders"][0]["left_out"], 1);
+
+    // Nothing in it comes here, also after a restart. The rest goes on.
+    a.stop().await;
+    a.start();
+    fs::write(b.at("Videos/later.mp4"), "later").unwrap();
+    fs::write(b.at("Work/plan.txt"), "plan 2").unwrap();
+    has(&w.files().join("Videos/later.mp4"), b"later", || b.status()).await;
+    a.has("Work/plan.txt", b"plan 2").await;
+    a.settled().await;
+    assert!(!a.at("Videos").exists());
+    for f in ["Videos/2024/raw/a.mp4", "Videos/b.mp4", "Videos/new.mp4", "Videos/later.mp4"] {
+        assert!(w.files().join(f).exists() && b.at(f).exists(), "{f} is gone");
+    }
+
+    // The power fails when the files of a folder are off the disk and nothing has noted that yet. This looks as
+    // if the user had deleted them, and must not delete them anywhere else.
+    a.stop().await;
+    let home = a.dir.0.join("home");
+    let mut config = trove_client::config::Config::load(&home).unwrap();
+    let work = all["subfolders"][1]["id"].as_str().unwrap().to_string();
+    config.folders[0].skip.insert(work.clone());
+    config.save(&home).unwrap();
+    fs::remove_dir_all(a.at("Work")).unwrap();
+    a.start();
+    a.settled().await;
+    b.settled().await;
+    assert_eq!(fs::read(w.files().join("Work/plan.txt")).unwrap(), b"plan 2");
+    assert_eq!(fs::read(b.at("Work/plan.txt")).unwrap(), b"plan 2");
+    a.choose(&[], &["Work"]).await;
+    a.has("Work/plan.txt", b"plan 2").await;
+    a.settled().await;
+
+    // A new folder of the same name is the user's own until they decide.
+    fs::create_dir(a.at("Videos")).unwrap();
+    fs::write(a.at("Videos/own.txt"), "own").unwrap();
+    let h = a.feels("attention").await;
+    let p = &h["problems"][0];
+    assert_eq!(p["title"], "The folder Videos stays on this computer only");
+    assert!(!w.files().join("Videos/own.txt").exists());
+    a.press(&p["actions"][0]).await;
+    has(&w.files().join("Videos (2)/own.txt"), b"own", || a.status()).await;
+    a.feels("ok").await;
+
+    a.choose(&[], &["Videos"]).await;
+    a.has("Videos/2024/raw/a.mp4", &body(3_000_000, 1)).await;
+    a.has("Videos/later.mp4", b"later").await;
+    a.settled().await;
+    assert_eq!(a.status()["folders"][0]["left_out"], 0);
+}
+
+/// What can never be sent does not keep a folder waiting that is left out.
+#[tokio::test(flavor = "multi_thread")]
+async fn leftovers_in_a_subfolder() {
+    let w = World::new().await;
+    fs::create_dir_all(w.files().join("Videos/2024")).unwrap();
+    fs::write(w.files().join("Videos/2024/a.mp4"), body(1000, 1)).unwrap();
+    let a = Computer::new(&w, &w.admin.token).await;
+    let reader = Computer::new(&w, &w.key("Reader", "viewer").await.token).await;
+    for c in [&a, &reader] {
+        c.has("Videos/2024/a.mp4", &body(1000, 1)).await;
+        c.settled().await;
+    }
+    std::os::unix::fs::symlink("nowhere", a.at("Videos/2024/link")).unwrap();
+    fs::write(reader.at("Videos/2024/mine.txt"), "mine").unwrap();
+    for c in [&a, &reader] {
+        c.choose(&["Videos"], &[]).await;
+        until("the file is off this computer", || !c.at("Videos/2024/a.mp4").exists()).await;
+        let issues = || c.status()["folders"][0]["issues"].clone();
+        until("it says so", || issues().as_array().is_some_and(|i| i.len() == 1)).await;
+        assert_eq!((&issues()[0]["issue"], &issues()[0]["path"]), (&json!("name_skipped"), &json!("Videos")));
+        c.settled().await;
+    }
+    assert!(a.at("Videos/2024/link").is_symlink());
+    assert_eq!(fs::read(reader.at("Videos/2024/mine.txt")).unwrap(), b"mine");
+    assert_eq!(names(&w.files().join("Videos/2024")), ["a.mp4"]);
+    // Together again.
+    a.choose(&[], &["Videos"]).await;
+    a.has("Videos/2024/a.mp4", &body(1000, 1)).await;
+}
+
 const BLOCK: usize = 4 << 20;
 
 impl Computer {

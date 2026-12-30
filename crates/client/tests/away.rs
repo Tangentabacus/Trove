@@ -132,7 +132,11 @@ async fn leaving_and_coming_home() {
         let a = w.admin.get("/api/v1/away").await;
         (a["state"] == want).then_some(a)
     };
-    let a = soon("the server has to sign in", 30, || state(&w, "sign_in")).await;
+    // The address to sign in at comes a moment after the state.
+    let a = soon("the server has to sign in", 30, async || {
+        state(&w, "sign_in").await.filter(|a| a["sign_in_url"].is_string())
+    })
+    .await;
     // Nobody but an admin can take the server into their network.
     let sam = w.key("Sam", "editor").await;
     assert_eq!(sam.call("GET", "/api/v1/away", Value::Null).await.status, 403);

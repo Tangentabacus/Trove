@@ -16,7 +16,7 @@ use crate::{
 use bytes::Bytes;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs,
     path::Path,
     sync::{
@@ -64,6 +64,8 @@ pub enum Msg {
     Nudge,
     /// Somebody wants everything tried again now.
     Now,
+    /// Somebody chose which directories to leave out: these, and no others.
+    Skip(BTreeSet<EntryId>),
     /// Somebody chose how to settle a problem, and waits to hear whether it worked.
     Fix(Fix, Sender<std::result::Result<(), String>>),
 }
@@ -385,6 +387,18 @@ impl Worker {
     }
 
     fn hear(&mut self, m: Msg) {
+        if let Msg::Skip(ids) = m {
+            // If the folder is not open, this happens when it is.
+            self.folder.skip = ids;
+            if self.open.is_some()
+                && let Err(e) = self.skip()
+            {
+                self.log(format_args!("starting over: {e}"));
+                self.close();
+                self.open_at = Instant::now();
+            }
+            return;
+        }
         let Some(o) = &mut self.open else {
             match m {
                 Msg::Now => self.open_at = Instant::now(),
@@ -423,7 +437,7 @@ impl Worker {
                 }
                 self.open.as_mut().expect("it was open just now").sent.push(p);
             }
-            Msg::Nudge => {}
+            Msg::Nudge | Msg::Skip(_) => {}
             Msg::Fix(f, reply) => {
                 let done = self.fix(f);
                 if let Err(e) = &done {
@@ -443,6 +457,22 @@ impl Worker {
                 o.look_at = Instant::now();
             }
         }
+    }
+
+    /// Leaves out what the settings say (docs/protocol.md §7.6).
+    fn skip(&mut self) -> Result<()> {
+        let ids = self.folder.skip.clone();
+        if !self.within(|o, _| o.client.skip(ids))?.0 {
+            return Ok(());
+        }
+        let o = self.open.as_mut().expect("it is open");
+        // What waited for a download may be left out now.
+        o.waiting.clear();
+        o.later.clear();
+        // What is on this disk and not yet on the server is found before anything goes.
+        o.compare_at = Instant::now();
+        o.apply = true;
+        Ok(())
     }
 
     /// Opens the folder if its directory is there, and notices when it goes.
@@ -497,6 +527,7 @@ impl Worker {
         let mut client = Client::new(disk.clone(), store);
         client.saved.begin()?;
         client.restart()?;
+        client.skip(self.folder.skip.iter().cloned())?;
         // Downloads that nobody wants any more.
         for n in disk.names(STAGING)? {
             let hash =
@@ -922,6 +953,13 @@ impl Worker {
             o.found.clear();
         }
         o.found.retain(|p, _| !dirs.iter().any(|d| d == split(p).0));
+        for i in &found.issues {
+            if i.issue == "name_skipped" {
+                // Nobody looks into it any more.
+                let inside = format!("{}/", i.path);
+                o.found.retain(|p, _| !p.starts_with(&inside));
+            }
+        }
         o.found.extend(found.issues.into_iter().map(|i| (i.path.clone(), i)));
 
         let found_locked = o.found.values().filter(|i| i.issue == "file_busy").map(|i| i.path.clone());

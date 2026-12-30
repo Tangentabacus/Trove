@@ -162,6 +162,7 @@ The tray app offers Desktop, Documents and Pictures as checkboxes. **By default 
 | The server is so much newer that it no longer understands this app | Update Trove |
 | No access any more | Stop syncing it |
 | A disk is full, here or on the server | Free up space, or Open the server |
+| A folder here has the name of a subfolder that is left out | Rename it, which syncs it; Choose subfolders |
 | In use for long, not readable, read only, links | Try again, Show in folder or Ignore, whichever can help |
 
 "Ignore" keeps quiet about one file's problem until the user asks to see it again. Conflicts are found by their name (`conflict copy`) beside the original, so they show on every computer, survive a restart, and are gone everywhere once settled anywhere.
@@ -215,7 +216,7 @@ A silent device is the case that loses data: the person believes they are protec
 - The engine leaves alone what was used in the last 10 minutes, and files under 64 KB.
 - A download that would leave too little space first frees older files. If nothing can be freed, it becomes a `disk_full` issue and everything else continues.
 
-**Skipping subfolders** works everywhere from Phase 2. Any subfolder can be unticked. It stays on the server and other devices, and is removed from this disk only after checking that everything in it has been uploaded.
+**Skipping subfolders** works on every system, with or without on-demand files. **Subfolders** beside a folder in the window lists what the server has in it, with sizes, and any subfolder can be unticked at any depth. It stays on the server and on other computers, and each file is removed from this disk only once the server has it as it is here. New subfolders on the server arrive as usual. The choice is `skip` in `config.json`, by the server's IDs, so that renaming a subfolder does not bring it back. The rules are in [protocol.md §7.6](protocol.md#76-skipped-subfolders).
 
 ## 8. Moving from Nextcloud
 
@@ -256,7 +257,7 @@ Version 0.4.0 has both engines for Windows, with the window, tray icon and insta
 Not there yet, and described above as if it were:
 
 - Shared computers (§3) on macOS and Linux, and for one group of users only.
-- Skipping subfolders (§7), "keep separate for this computer" (§5), bandwidth caps and finding a moved server on the network (§4).
+- Choosing subfolders before a folder is added for the first time (§7), or for a folder that everyone on a computer shares, "keep separate for this computer" (§5), bandwidth caps and finding a moved server on the network (§4).
 - macOS and Linux. The engine runs on Linux, where the tests use it, but has no autostart there.
 - A changed file takes over blocks only from its own previous version on that computer. A copy of a large file is downloaded as a whole.
 - A signed installer ([platforms.md](platforms.md)).

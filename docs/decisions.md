@@ -122,7 +122,7 @@ Give an agent an `audit.read` key first, and an `admin` key only once its approv
 **Corrects** the brief's "Cloud Files MiniFilter (C)". The filter driver, `cldflt.sys`, ships with Windows 10 1709 and later. A sync engine is a [desktop app that calls the Cloud Files API](https://learn.microsoft.com/windows/win32/cfapi/build-a-cloud-file-sync-engine), which Rust can do directly. Phase 3 should need no C on Windows.
 
 ### D19. Subfolders can be skipped
-A device can leave out any subfolder. This complicates the client a little. It is contained in one place: skipped entries look absent when applying, and leave the device's records, so they can never be mistaken for deletions. *Fast* for people with small disks.
+A device can leave out any subfolder. This complicates the client a little. It is contained in one place: skipped entries look absent when applying, and leave the device's records, so they can never be mistaken for deletions. The simulated devices of the convergence test leave out and restore directories in half of all runs. *Fast* for people with small disks.
 
 ### D20. mDNS is best effort
 Docker's default bridge network does not pass multicast, so discovery works only with host networking or the plain binary. Typing the address is the main path (D30), and a pairing link is the fallback. *Simple.*

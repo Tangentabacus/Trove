@@ -227,6 +227,10 @@ impl<F: Fs, S: State> Scan<'_, F, S> {
                 Some(b) if !self.bound.contains(&b.id) => {
                     self.bind_dir(b, o.parent, o.name, o.path, o.meta, deep, depth)
                 }
+                _ if self.st.name_is_hidden(o.parent.as_deref(), &name::key(&o.name))? => {
+                    let why = "A folder of this name is on the server, and this computer leaves it out";
+                    self.issue(Issue::new("name_skipped", &o.path, why));
+                }
                 _ => {
                     let id = id::new("ent_", self.opt.now_ms);
                     self.out.seen.insert(id.clone(), Seen { path: o.path.clone(), stat: o.meta.stat });

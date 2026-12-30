@@ -4,6 +4,7 @@
 use crate::{Result, trust::Trust};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -17,7 +18,7 @@ pub struct Config {
     /// Pause until then, in ms since 1970. The largest number means until somebody resumes.
     pub paused_until: i64,
     /// Files whose problem the user does not want to hear about, as [`crate::health::ignored`] names them.
-    pub ignored: std::collections::BTreeSet<String>,
+    pub ignored: BTreeSet<String>,
     pub settings: Settings,
     /// Whether this computer has joined the server's private network, to reach it from anywhere.
     pub away: bool,
@@ -68,6 +69,9 @@ pub struct Folder {
     /// Whether files may be online only, where the system can do that (docs/client.md §7).
     #[serde(default = "yes")]
     pub on_demand: bool,
+    /// Directories in it that this computer leaves out, by the ID that the server has for them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub skip: BTreeSet<String>,
     /// Only in the engine that works for everybody on a computer (docs/client.md §3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub everyone: Option<Everyone>,

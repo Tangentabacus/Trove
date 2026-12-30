@@ -63,6 +63,9 @@ pub struct Selection {
     pub forget: Vec<EntryId>,
     /// Directories where the disk is not as expected.
     pub look: Marks,
+    /// Directories that are left out here and could go, if there were not something in them that `base` does
+    /// not know. With their path.
+    pub leftover: Vec<(EntryId, String)>,
     /// Contents that are not here yet.
     pub wanted: Vec<(EntryId, Hash)>,
     /// Entries whose name this computer cannot store, with their path as far as it is known.
@@ -80,10 +83,12 @@ pub fn select<F: Fs, S: State>(
     let mut cand: HashMap<EntryId, (Remote, Option<From>, Option<Source>)> = HashMap::new();
     for id in pending {
         let (r, b) = (st.remote(&id)?, st.base(&id)?);
-        let Some(r) = r else {
+        let Some(mut r) = r else {
             sel.settled.push(id);
             continue;
         };
+        // What this device leaves out is as good as deleted, on this disk.
+        r.deleted = r.deleted || st.hidden(&id)?;
         let from = match b {
             None if r.deleted => {
                 sel.settled.push(id);
@@ -155,6 +160,9 @@ pub fn select<F: Fs, S: State>(
                         if names.iter().any(|n| !name::ignored(n) && !kids.iter().any(|k| k.name == *n)) {
                             sel.look.dirs.insert(Some(id.clone()));
                             bad.push(id.clone());
+                            if st.hidden(id)? {
+                                sel.leftover.push((id.clone(), from.path.clone()));
+                            }
                         }
                         checked.insert(id.clone());
                     }

@@ -9,14 +9,16 @@ use crate::{
     health::{self, Since},
     lock,
     net::{self, Broken, Fail, Net},
-    pairing, system,
+    pairing,
+    store::{Sql, Subfolder},
+    system,
     transfer::Pool,
     trust::{Judge, Trust},
 };
 use bytes::Bytes;
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -546,6 +548,8 @@ impl Engine {
                 Ok(json!({}))
             }
             "ignore" => self.ignore(v),
+            "subfolders" => self.subfolders(&text("folder_id"), v["parent"].as_str()),
+            "choose_subfolders" => self.choose_subfolders(v),
             "ignore_nothing" => {
                 self.shared.save(|c| c.ignored.clear()).map_err(wrong)?;
                 Ok(json!({}))
@@ -667,7 +671,7 @@ impl Engine {
                 "folder_id": f.folder_id, "name": f.name, "path": f.path,
                 "role": self.shared.role(&f.folder_id), "state": v.state, "reason": v.reason, "cause": v.cause,
                 "issues": issues, "issue_count": v.issues.len(), "reading": v.reading, "synced_at": v.synced_at,
-                "files": v.files, "bytes": v.bytes, "up": v.progress.up, "up_bytes": v.progress.up_bytes,
+                "left_out": f.skip.len(), "files": v.files, "bytes": v.bytes, "up": v.progress.up, "up_bytes": v.progress.up_bytes,
                 "down": v.progress.down, "down_bytes": v.progress.down_bytes,
             }));
         }
@@ -929,7 +933,7 @@ impl Engine {
         // The role was not known before.
         let everyone =
             everyone.map(|e| Everyone { change: self.shared.role(&id).as_deref() != Some("viewer"), ..e });
-        let f = Folder { folder_id: id, name, path, on_demand: true, everyone };
+        let f = Folder { folder_id: id, name, path, on_demand: true, everyone, skip: BTreeSet::new() };
         self.shared.save(|c| c.folders.push(f.clone())).map_err(wrong)?;
         self.shared.log(format_args!("added {} at {}", f.name, f.path.display()));
         self.open_folder(f, net).map_err(wrong)?;
@@ -976,6 +980,45 @@ impl Engine {
             Ok(done) => done.map(|()| json!({})).map_err(|e| ("failed", e)),
             Err(_) => Err(("busy", "Trove is busy with this folder. Try again in a moment".into())),
         }
+    }
+
+    /// The directories that the server has in a directory of a folder, to choose which ones to sync here.
+    fn subfolders(&self, id: &str, parent: Option<&str>) -> Reply {
+        let skip =
+            lock(&self.shared.config).folders.iter().find(|f| f.folder_id == id).map(|f| f.skip.clone());
+        let skip = skip.ok_or(("not_found", "This folder is not synced here".to_string()))?;
+        let all = Sql::open_to_read(&self.shared.state_file(id))
+            .and_then(|s| s.subfolders(parent))
+            .map_err(wrong)?;
+        let one = |s: &Subfolder| json!({"id": s.id, "name": s.name, "sync": !skip.contains(&s.id), "more": s.more, "files": s.files, "bytes": s.bytes});
+        Ok(json!({"subfolders": all.iter().map(one).collect::<Vec<_>>()}))
+    }
+
+    /// Leaves out the directories in `leave_out`, and syncs the ones in `sync` again. Others stay as they are.
+    fn choose_subfolders(&self, v: &Value) -> Reply {
+        let _one = lock(&self.changing);
+        let id = v["folder_id"].as_str().unwrap_or("");
+        let ids = |n: &str| -> Vec<String> {
+            v[n].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(String::from)).collect()
+        };
+        let (leave_out, sync) = (ids("leave_out"), ids("sync"));
+        let mut new = None;
+        self.shared
+            .save(|c| {
+                if let Some(f) = c.folders.iter_mut().find(|f| f.folder_id == id) {
+                    f.skip.retain(|i| !sync.contains(i));
+                    f.skip.extend(leave_out);
+                    new = Some(f.skip.clone());
+                }
+            })
+            .map_err(wrong)?;
+        let new = new.ok_or(("not_found", "This folder is not synced here".to_string()))?;
+        lock(&self.folders)
+            .iter_mut()
+            .filter(|h| h.folder.folder_id == id)
+            .for_each(|h| h.folder.skip = new.clone());
+        self.shared.tell(Some(id), || Msg::Skip(new.clone()));
+        Ok(json!({}))
     }
 
     /// Says nothing more about a problem that the user knows of.

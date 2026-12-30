@@ -254,6 +254,10 @@ impl Inner {
         }
         Ok(Some(at))
     }
+    fn dir(&self, path: &str) -> io::Result<u64> {
+        let id = self.find(path)?.ok_or(NotFound)?;
+        if self.nodes[&id].kind == FileKind::Dir { Ok(id) } else { Err(NotADirectory.into()) }
+    }
     fn link(&mut self, path: &str, id: u64) -> io::Result<()> {
         let (dir, name) = split(path);
         let d = self.find(dir)?.ok_or(NotFound)?;
@@ -296,7 +300,7 @@ impl Fs for MemFs {
     }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         let i = self.lock();
-        let d = i.find(dir)?.ok_or(NotFound)?;
+        let d = i.dir(dir)?;
         Ok(i.nodes[&d]
             .kids
             .iter()
@@ -305,7 +309,7 @@ impl Fs for MemFs {
     }
     fn names(&self, dir: &str) -> io::Result<Vec<String>> {
         let i = self.lock();
-        let d = i.find(dir)?.ok_or(NotFound)?;
+        let d = i.dir(dir)?;
         Ok(i.nodes[&d].kids.keys().cloned().collect())
     }
     fn read(&self, path: &str) -> io::Result<Content> {
@@ -326,7 +330,7 @@ impl Fs for MemFs {
     fn rmdir(&self, path: &str) -> io::Result<()> {
         let mut i = self.lock();
         i.tick()?;
-        let id = i.find(path)?.ok_or(NotFound)?;
+        let id = i.dir(path)?;
         if !i.nodes[&id].kids.is_empty() {
             return Err(DirectoryNotEmpty.into());
         }
