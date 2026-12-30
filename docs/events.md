@@ -135,6 +135,7 @@ A `delete` or `move` that is superseded is logged under `file.deleted`, `file.mo
 | `server.file_damaged` | The disk damaged a file; it is withheld until a good copy arrives | `content_hash` |
 | `server.file_healed` | | `content_hash` |
 | `server.disk_low` | Once when entered, and daily while it lasts | `free_bytes` |
+| `server.alert` | People were told about problems, or that failed. A way that keeps failing is logged once | `ways` (`email`, `phone`), `titles` |
 | `server.error` | Internal error | `detail` |
 
 ## 4. Who sees what

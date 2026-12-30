@@ -1372,3 +1372,147 @@ async fn sharing_one_file() {
     let now = a.raw("GET", &w.at(&format!("/entries/{id}/content")), &[], "").await;
     assert_eq!(now.body, "change");
 }
+
+/// Receives what is posted, as ntfy would, and answers with `status`.
+fn post_box(status: &'static str) -> (String, std::sync::mpsc::Receiver<Value>) {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/my-topic", l.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let (mut s, mut got) = (s.unwrap(), Vec::new());
+            let body = loop {
+                let mut b = [0; 4096];
+                let n = s.read(&mut b).unwrap();
+                got.extend_from_slice(&b[..n]);
+                let text = String::from_utf8_lossy(&got).into_owned();
+                if let Some((_, b)) = text.split_once("\r\n\r\n")
+                    && let Ok(v) = serde_json::from_str::<Value>(b)
+                {
+                    break v;
+                }
+            };
+            let _ = write!(s, "HTTP/1.1 {status}\r\ncontent-length: 17\r\n\r\n{{\"error\":\"sorry\"}}");
+            let _ = tx.send(body);
+        }
+    });
+    (url, rx)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn alerts() {
+    const MINUTE: i64 = 60_000;
+    let mut w = World::new().await;
+    let laptop = w.computer("laptop").await;
+    let (url, rx) = post_box("200 OK");
+    let set = |v: Value| w.admin.call("PATCH", "/api/v1/alerts", v);
+    let tick = |w: &World, at: i64| {
+        let app = w.app().clone();
+        tokio::task::spawn_blocking(move || trove_server::alerts::tick(&app, at))
+    };
+    let mail = json!({"to": "sam@example.com", "host": "mail.invalid", "password": "very secret"});
+
+    w.admin.call("PATCH", "/api/v1/config", json!({"server_name": "Trove"})).await;
+    // Only admins, and nobody ever sees the password again.
+    let other = w.key("Vera", "owner").await;
+    assert_eq!(other.call("GET", "/api/v1/alerts", Value::Null).await.code(), "forbidden");
+    assert_eq!(set(json!({"push": {"url": "ntfy.sh/x"}})).await.code(), "invalid_request");
+    let v = set(json!({"email": mail, "push": {"url": url}})).await.json();
+    assert_eq!(
+        (v["email"]["user"].as_str(), v["email"]["port"].as_i64()),
+        (Some("sam@example.com"), Some(465))
+    );
+    assert_eq!(v["email"]["password_set"], true);
+    // The same once more changes nothing, and is logged as a call.
+    set(json!({"email": mail})).await;
+    // It stays with the server it was meant for.
+    let elsewhere = json!({"email": {"to": "sam@example.com", "host": "evil.invalid"}});
+    assert_eq!(set(elsewhere).await.code(), "invalid_request");
+    let same =
+        json!({"email": {"to": "vera@example.com", "user": "sam@example.com", "host": "mail.invalid"}});
+    assert_eq!(set(same).await.json()["email"]["password_set"], true);
+    let log = w.admin.get("/api/v1/events?limit=1000").await.to_string();
+    assert!(
+        log.contains("update_alerts") && !log.contains("very secret") && !log.contains("my-topic"),
+        "{log}"
+    );
+
+    let v = w.admin.post("/api/v1/alerts/test", json!({})).await;
+    assert_eq!((&v["phone"]["sent"], &v["email"]["sent"]), (&json!(true), &json!(false)), "{v}");
+    let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        (got["topic"].as_str(), got["title"].as_str()),
+        (Some("my-topic"), Some("Trove: Alerts work"))
+    );
+    assert!(w.admin.get("/api/v1/alerts").await["failed"]["email"].is_string());
+    set(json!({"email": null})).await;
+    assert_eq!(w.admin.get("/api/v1/alerts").await["failed"], json!({}));
+
+    // A disk that disappears, in time that passes faster.
+    let now = now_ms();
+    tick(&w, now).await.unwrap();
+    assert!(rx.try_recv().is_err(), "nothing is wrong");
+    let (here, away) = (w.files(), w.dir.0.join("away"));
+    fs::rename(&here, &away).unwrap();
+    let app = w.app().clone();
+    let id = w.folder.clone();
+    app.handle(&id).unwrap().send(trove_server::library::Msg::Arrived);
+    until("the folder is missed", || app.handle(&id).unwrap().state().missing).await;
+    tick(&w, now).await.unwrap();
+    let s = w.admin.get("/api/v1/status").await;
+    assert_eq!(
+        (s["problems"][0]["kind"].as_str(), s["problems"].as_array().unwrap().len()),
+        (Some("folder_missing"), 1)
+    );
+    assert!(rx.try_recv().is_err(), "it may come back in a moment");
+    tick(&w, now + 11 * MINUTE).await.unwrap();
+    let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!((got["title"].as_str(), got["priority"].as_i64()), (Some("Trove: Disk not found"), Some(4)));
+    assert!(got["message"].as_str().unwrap().contains("Files"), "{got}");
+    assert!(!got.to_string().contains(w.dir.0.to_str().unwrap()), "paths stay at home: {got}");
+    drop(app);
+
+    // A restart does not repeat it.
+    w.restart().await;
+    let app = w.app().clone();
+    until("the folder is missed", || app.handle(&id).unwrap().state().missing).await;
+    tick(&w, now + 12 * MINUTE).await.unwrap();
+    assert!(rx.try_recv().is_err());
+
+    fs::rename(&away, &here).unwrap();
+    until("the folder is found", || !app.handle(&id).unwrap().state().missing).await;
+    tick(&w, now + 13 * MINUTE).await.unwrap();
+    tick(&w, now + 50 * MINUTE).await.unwrap();
+    let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(got["title"], "Trove: Solved: Disk not found");
+
+    // A computer that goes silent, and a service that refuses. The alert waits until somebody takes it.
+    let (refuses, no) = post_box("429 Too Many Requests");
+    w.admin.call("PATCH", "/api/v1/alerts", json!({"push": {"url": refuses}})).await;
+    let late = now + 5 * 24 * 60 * MINUTE;
+    // The snapshots stop too, as far as this clock is concerned.
+    tick(&w, late).await.unwrap();
+    tick(&w, late + 61 * MINUTE).await.unwrap();
+    assert!(
+        no.recv_timeout(Duration::from_secs(5)).unwrap()["title"]
+            .as_str()
+            .unwrap()
+            .contains("not connecting")
+    );
+    let failed = w.admin.get("/api/v1/alerts").await["failed"]["phone"].clone();
+    assert!(failed.as_str().unwrap().contains("429: sorry"), "{failed}");
+    tick(&w, late + 62 * MINUTE).await.unwrap();
+    assert!(no.try_recv().is_err(), "not every minute");
+    w.admin.call("PATCH", "/api/v1/alerts", json!({"push": {"url": url}})).await;
+    // Not even a database that cannot be written holds it up, as on a full disk.
+    let only = |on: &'static str| app.db.raw(|c| Ok(c.pragma_update(None, "query_only", on)?)).unwrap();
+    only("ON");
+    tick(&w, late + 63 * MINUTE).await.unwrap();
+    let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(got["message"].as_str().unwrap().contains("laptop (Sam) has not connected for 5 days"), "{got}");
+    tick(&w, late + 64 * MINUTE).await.unwrap();
+    assert!(rx.try_recv().is_err(), "it was told");
+    only("OFF");
+    drop((app, laptop));
+}

@@ -120,7 +120,7 @@ pub fn start(s: &Settings, machine: Machine) -> Result<Server> {
         let app = app.clone();
         std::thread::spawn(move || logger::run(&app, &rx))
     };
-    for job in [library::verify as fn(&Arc<App>), library::maintain] {
+    for job in [library::verify as fn(&Arc<App>), library::maintain, crate::alerts::run] {
         let app = app.clone();
         std::thread::spawn(move || job(&app));
     }

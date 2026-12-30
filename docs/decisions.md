@@ -195,6 +195,15 @@ From the owner, 2026-12-29: versions that differ a little must still work togeth
 
 **People see each other's names.** To choose whom to share with, everybody with a key can list the names of the others. A server is for people who know each other. *Simple.*
 
+### D36. Alerts by email and ntfy
+**Adds**, from the owner, 2026-12-30: the server tells people about serious problems while they are not looking ([alerts.md](alerts.md)).
+
+**Problems are states, not events.** A list of what is wrong now, compared with what people were told, gives new problems, reminders and "solved" with the same few lines. The overview page shows the same list, so the two cannot disagree. Sending a message for each failed event would repeat itself and never say that something is over.
+
+**ntfy for phones.** Trove has no phone app, and a push message needs one. ntfy is open source, free, needs no account, and can be self-hosted. Its weakness is that messages can be read by the service and by whoever knows the topic. So topics are random, and messages contain no file names.
+
+**Email needs somebody's mail server.** One run by Trove would cost money and see everybody's problems, and mail sent straight from a home connection is refused almost everywhere. `lettre` is used instead of code of our own, because mail servers differ in many small ways.
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.
