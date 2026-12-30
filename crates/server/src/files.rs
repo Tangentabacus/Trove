@@ -322,8 +322,12 @@ pub fn viewable(s: &Scope, e: &Entry, inline: bool) -> bool {
 
 const MOST_TOGETHER: usize = 10_000;
 
-/// What several entries are called together: like the place where the first of them is.
-pub fn together(c: &Connection, first: &Entry) -> Result<String> {
+/// What several entries are called together: like the place where the first of them is. For somebody it was
+/// shared with, a shared item is in no place.
+pub fn together(c: &Connection, first: &Entry, scope: Option<&Scope>) -> Result<String> {
+    if scope.is_some_and(|s| s.is_root(&first.id)) {
+        return Ok(first.name.clone());
+    }
     let parent = first.parent.as_deref().map(|p| index::entry(c, p)).transpose()?.flatten();
     Ok(match parent {
         Some(p) => p.name,
@@ -378,7 +382,7 @@ pub fn create_content_link(call: &Call, c: &Connection) -> Result<Value> {
     );
     drop(links);
     let name = if !also.is_empty() {
-        format!("{}.zip", together(c, &e)?)
+        format!("{}.zip", together(c, &e, call.scope.as_ref())?)
     } else if e.kind == Kind::Dir {
         format!("{}.zip", e.name)
     } else {

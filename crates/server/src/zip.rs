@@ -47,9 +47,9 @@ impl Zip {
     fn write(&mut self, app: &Arc<App>, folder: &str, tops: Vec<Entry>) -> io::Result<()> {
         let mut missing = String::new();
         // One directory is what everything goes into. Next to others, the note is on its own.
-        let note = match &tops[..] {
-            [one] if one.kind == Kind::Dir => format!("{}/Not included.txt", one.name),
-            _ => "Not included.txt".into(),
+        let beside = match &tops[..] {
+            [one] if one.kind == Kind::Dir => format!("{}/", one.name),
+            _ => String::new(),
         };
         let mut todo = Vec::new();
         let mut inside = tops;
@@ -61,6 +61,9 @@ impl Zip {
             for e in inside {
                 // Things that were found in several places can have the same name.
                 let name = if at.is_empty() { another(&e.name, &mut taken) } else { e.name };
+                if at == beside {
+                    taken.insert(name::key(&name));
+                }
                 let path = format!("{at}{name}");
                 let Some(hash) = e.content else {
                     dirs.push((e.id, path));
@@ -84,6 +87,7 @@ impl Zip {
                 "These files were changing or damaged on the server, so they are not in this zip:\r\n\r\n{missing}"
             );
             let n = text.len() as u64;
+            let note = format!("{beside}{}", another("Not included.txt", &mut taken));
             self.item(&note, n, trove_core::time::now_ms(), std::iter::once(Ok(text.into())))?;
         }
         self.end()
