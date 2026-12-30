@@ -186,6 +186,13 @@ export async function bringBack(page, code, back) {
   const { found } = await api('POST', 'setup/backup', { code }, { token: '' });
   const look = async from => {
     const b = await api('POST', 'setup/backup', { code, ...from }, { token: '' });
+    if (b.found) {
+      return page(1, 'Which backup?', [
+        h('p', 'There are two in this place. If you chose a password for your backup, take the encrypted one. Somebody else who can write there could have added the other.'),
+        b.found.map(f => h('label.choice', h('input', { type: 'radio', name: 'which', value: String(f.encrypted), required: true }),
+          h('span.grow', f.encrypted ? 'Encrypted' : 'Not encrypted', h('span.hint', `${f.server_name}, ${moment(f.finished_at)}, ${count(f.files, 'file')}, ${size(f.bytes)}`)))),
+      ], { run: v => look({ ...from, encrypted: v.which === 'true' }) }, choose);
+    }
     if (b.locked) {
       return page(1, `Password of the backup of ${b.server_name}`, [
         h('p', `The backup of ${moment(b.finished_at)} is encrypted. Type the password that was chosen for it.`),
@@ -194,19 +201,20 @@ export async function bringBack(page, code, back) {
     }
     page(2, `Bring back ${b.server_name}`, [
       h('p', `This is the backup of ${moment(b.finished_at)}.`),
+      !b.encrypted && h('p.warn', 'It is not encrypted. If you chose a password for your backup, stop here: this is an older copy, or somebody else put it there.'),
       h('table', h('tbody', b.folders.map(f => h('tr', h('td', f.name), h('td.soft', `${count(f.files, 'file')}, ${size(f.bytes)}`))))),
       h('p.spaced', 'People, keys, computers and settings come back first, and then the files. You can sign in with your old key while the files are still coming.'),
       h('p.small', 'Did you cut off a computer or change a key after this backup was made? Do that again right after you sign in, under Keys and computers.'),
       h('p.small.soft', 'The old server must stay off from now on. Give this one the old address, and computers connect again by themselves.'),
     ], { text: 'Bring it back', run: async () => {
-      await api('POST', 'setup/restore', { code, ...from }, { token: '', tries: 1 });
+      await api('POST', 'setup/restore', { code, ...from, encrypted: b.encrypted }, { token: '', tries: 1 });
       await restarted(() => { history.replaceState(null, '', '#/backup'); location.reload(); });
     } }, choose);
   };
   const other = () => page(1, 'Backup in cloud storage', cloud({}, true), { run: v => look({ kind: 's3', ...v }) }, choose);
   const choose = () => page(1, 'Where is the backup?', [
     found.map((f, i) => h('label.choice', h('input', { type: 'radio', name: 'place', value: String(i), checked: !i }),
-      h('span.grow', f.server_name, h('span.hint', h('span.mono', f.path)), h('span.hint', `${moment(f.finished_at)}, ${count(f.files, 'file')}, ${size(f.bytes)}${f.encrypted ? ', encrypted' : ''}`)))),
+      h('span.grow', f.server_name, h('span.hint', h('span.mono', f.path)), h('span.hint', `${moment(f.finished_at)}, ${count(f.files, 'file')}, ${size(f.bytes)}${f.encrypted ? ', encrypted' : ', not encrypted'}`)))),
     h('label.choice', h('input', { type: 'radio', name: 'place', value: '', checked: !found.length }), h('span.grow', 'In cloud storage')),
     h('details', { open: !found.length }, h('summary', 'It is on a disk or share that is not listed'), h('p.small', 'In Docker, add the disk to the container as /backup and start it again. The disk has to hold the directory trove-backup or trove-backup-encrypted. Without Docker, mount the disk, or name its directory in TROVE_BACKUP.')),
   ], { run: v => found[v.place] ? look({ kind: 'directory', path: found[v.place].path, encrypted: found[v.place].encrypted }) : other() }, back);

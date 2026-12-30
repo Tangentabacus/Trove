@@ -615,6 +615,31 @@ async fn an_encrypted_backup() {
     assert_eq!(mode & 0o777, 0o600);
 }
 
+/// Somebody who can write to the storage puts an ordinary backup of their own beside the encrypted one, with a
+/// later date. It must not be taken for the right one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ordinary_backup_beside_an_encrypted_one() {
+    let mut w = with_backup().await;
+    set_up(&w, encrypted(&w, PASSWORD)).await;
+    let mark = second(&w).join("backup.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&mark).unwrap()).unwrap();
+    m["finished_at"] = "2099-01-01T00:00:00.000Z".into();
+    fs::write(&mark, m.to_string()).unwrap();
+    w.server.take().unwrap().stop().await;
+    let n = new_machine(&w).await;
+    let mut to = target(&n);
+    to["code"] = "test code".into();
+    let f = n.admin.post("/api/v1/setup/backup", to.clone()).await;
+    let kinds: Vec<bool> =
+        f["found"].as_array().unwrap().iter().map(|f| f["encrypted"].as_bool().unwrap()).collect();
+    assert_eq!((kinds, &f["folders"]), (vec![false, true], &Value::Null), "{f}");
+    to["password"] = PASSWORD.into();
+    assert_eq!(n.admin.call("POST", "/api/v1/setup/restore", to.clone()).await.status, 400);
+    to["encrypted"] = true.into();
+    let f = n.admin.post("/api/v1/setup/backup", to).await;
+    assert_eq!((&f["encrypted"], &f["folders"][0]["files"]), (&json!(true), &json!(4)), "{f}");
+}
+
 /// Somebody who can write to the storage can destroy the backup, but not pass anything off as part of it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_encrypted_backup_that_was_tampered_with() {

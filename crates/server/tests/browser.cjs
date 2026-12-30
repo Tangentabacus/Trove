@@ -922,6 +922,31 @@ let failed = 0;
       await q.click('button:has-text("Bring a server back")');
       await q.waitForSelector('h1:text-is("Where is the backup?")');
       await shot(q, 'back-where');
+      // Two in one place of the cloud: nobody may be led to the wrong one.
+      const said = [];
+      const two = encrypted => ({ encrypted, server_name: 'Home', finished_at: '2026-12-30T10:00:00.000Z', files: 4, bytes: 400 });
+      await q.route('**/api/v1/setup/backup', r => {
+        const v = r.request().postDataJSON();
+        if (v.kind !== 's3') return r.continue();
+        said.push(v.encrypted);
+        return r.fulfill({ json: v.encrypted === undefined ? { found: [two(false), two(true)] } : { ...two(v.encrypted), folders: [], locked: v.encrypted } });
+      });
+      for (const [which, next] of [['true', 'h1:has-text("Password of the backup")'], ['false', 'p.warn:has-text("It is not encrypted")']]) {
+        await q.check('[name=place][value=""]');
+        await q.click('button[type=submit]');
+        for (const n of ['endpoint', 'bucket', 'access_key', 'secret_key']) await q.fill(`[name=${n}]`, 'x');
+        await q.click('button[type=submit]');
+        await q.waitForSelector('h1:text-is("Which backup?")');
+        await shot(q, 'back-which');
+        await q.check(`[name=which][value=${which}]`);
+        await q.click('button[type=submit]');
+        await q.waitForSelector(next);
+        await shot(q, `back-which-${which}`);
+        await q.click('button:text-is("Back")');
+        await q.waitForSelector('h1:text-is("Where is the backup?")');
+      }
+      if (said.join() !== ',true,,false') throw Error('asked for ' + said.join());
+      await q.unroute('**/api/v1/setup/backup');
       await q.click('button[type=submit]');
       await q.fill('[name=password]', 'not the password');
       await q.click('button[type=submit]');
