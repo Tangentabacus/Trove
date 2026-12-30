@@ -59,6 +59,8 @@ check() {
   soon "a change goes up" cmp "$here/both.txt" "$there/both.txt"
   mv "$here/up $n" "$here/moved $n"
   soon "a rename goes up" test -e "$there/moved $n/large" -a ! -e "$there/up $n"
+  printf x | dd of="$there/moved $n/large" bs=1 seek=5000000 conv=notrunc 2>/dev/null
+  soon "a change to a large file comes down" cmp "$there/moved $n/large" "$here/moved $n/large"
   rm "$there/down $n.txt"
   soon "a deletion comes down" gone "$here/down $n.txt"
   soon "nothing is wrong" sh -c '"$1" health | grep -q "\"state\": \"ok\""' - "$app/trove-engine"

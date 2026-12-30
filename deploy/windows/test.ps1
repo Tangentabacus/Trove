@@ -21,6 +21,7 @@ function Picture($name) {
     [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
     $i.Save("$Pictures\$name.png")
 }
+# A file has no name for a moment while Trove replaces it, so a condition that reads one must bear that it is missing.
 function Until($what, $seconds, [scriptblock] $true_) {
     $end = (Get-Date).AddSeconds($seconds)
     while (-not (& $true_)) {
@@ -194,6 +195,20 @@ Start-Sleep 1
 Picture '7-syncing'
 $hash = (Get-FileHash "$files\film.mov").Hash
 Until 'the large file arrived whole' 180 { (wsl -u root -- sh -c 'sha256sum /root/trove/files/Files/film.mov 2>/dev/null').Split(' ')[0] -eq $hash }
+# One byte changes on the server. Only its block comes down, and the rest is taken from the file that is here.
+function Sent { (wsl -u root -- sh -c 'cat /sys/class/net/*/statistics/tx_bytes' | Measure-Object -Sum).Sum }
+Start-Sleep 5
+$was = (Get-Item "$files\film.mov").LastWriteTimeUtc
+$sent = Sent
+if ($sent -lt 200MB) { throw 'The bytes that the server sent cannot be counted' }
+wsl -u root -- sh -c 'printf x | dd of=/root/trove/files/Files/film.mov bs=1 seek=100000000 conv=notrunc 2>/dev/null'
+$new = (wsl -u root -- sh -c 'sha256sum /root/trove/files/Files/film.mov').Split(' ')[0]
+Until 'a change to the large file arrived' 180 { $f = Get-Item "$files\film.mov" -ErrorAction SilentlyContinue; $f -and $f.LastWriteTimeUtc -ne $was }
+if ((Get-FileHash "$files\film.mov").Hash -ne $new) { throw 'It is not the file that the server has' }
+$sent = (Sent) - $sent
+Write-Host "The server sent $([math]::Round($sent / 1MB, 1)) MB of 200 MB"
+if ($sent -gt 60MB) { throw 'The whole file was downloaded again' }
+$hash = $new
 # The server gets a newer version of a file that is open here. It has to wait, and nothing else does.
 Set-Content "$files\open.txt" 'old' -NoNewline
 Until 'the file is there' 60 { (There 'Files/open.txt') -match 'old' }
@@ -205,7 +220,7 @@ Until 'other files still arrive' 60 { Test-Path "$files\other.txt" }
 Set-Content "$files\mine.txt" 'from here' -NoNewline
 Until 'and still leave' 60 { (There 'Files/mine.txt') -match 'from here' }
 $open.Close()
-Until 'the newer version followed once the file was closed' 150 { (Get-Content "$files\open.txt" -Raw) -match 'newer' }
+Until 'the newer version followed once the file was closed' 150 { (Get-Content "$files\open.txt" -Raw -ErrorAction SilentlyContinue) -match 'newer' }
 $lock.Close()
 Until 'the locked file followed once it was free' 120 { (There 'Files/locked.txt') -match 'locked' }
 
@@ -214,7 +229,7 @@ Say 'Changes on the server'
 Get-Process Trove | ForEach-Object CloseMainWindow | Out-Null
 Until 'the window is closed' 20 { -not (Get-Process Trove | Where-Object MainWindowTitle) }
 wsl -u root -- sh -c "cd /root/trove/files/Files && echo changed there > Report.txt && rm -r many && echo x > 'aux.txt'"
-Until 'a change arrived' 90 { (Get-Content "$files\Report.txt" -Raw) -match 'changed there' }
+Until 'a change arrived' 90 { (Get-Content "$files\Report.txt" -Raw -ErrorAction SilentlyContinue) -match 'changed there' }
 Until 'a deletion arrived' 90 { -not (Test-Path "$files\many") }
 Until 'everything is up to date' 120 { $s = Status; $s -and -not ($s.folders | Where-Object state -ne 'ok') }
 $odd = (Status).folders.issues

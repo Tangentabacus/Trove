@@ -537,6 +537,123 @@ async fn a_server_that_is_too_old() {
     assert!(f.code() == "unsupported_version" && f.is_connection());
 }
 
+const BLOCK: usize = 4 << 20;
+
+impl Computer {
+    /// All bytes of files that went over the line so far.
+    fn carried(&self) -> usize {
+        let pool = &self.engine.as_ref().unwrap().shared.pool;
+        pool.carried.load(std::sync::atomic::Ordering::Relaxed) as usize
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_to_a_large_file_downloads_only_what_changed() {
+    let w = World::new().await;
+    let a = Computer::new(&w, &w.admin.token.clone()).await;
+    let b = Computer::new(&w, &w.admin.token.clone()).await;
+    let mut disk = body(15 * BLOCK + 1000, 1);
+    fs::write(a.at("disk.img"), &disk).unwrap();
+    b.has("disk.img", &disk).await;
+    b.settled().await;
+
+    // In the middle, and at the end, where it grows.
+    let before = b.carried();
+    disk[7 * BLOCK + 5] ^= 1;
+    disk.extend(body(1000, 2));
+    fs::write(a.at("disk.img"), &disk).unwrap();
+    b.has("disk.img", &disk).await;
+    b.settled().await;
+    assert_eq!(b.carried() - before, BLOCK + 2000);
+
+    // It becomes shorter, under another name, and is all there already.
+    let before = b.carried();
+    disk.truncate(3 * BLOCK);
+    fs::write(a.at("disk.img"), &disk).unwrap();
+    fs::rename(a.at("disk.img"), a.at("small.img")).unwrap();
+    b.has("small.img", &disk).await;
+    b.settled().await;
+    assert_eq!(b.carried() - before, 0);
+    assert!(!b.at("disk.img").exists());
+    assert_eq!(names(&b.at(".trove/staging")), [""; 0]);
+}
+
+/// What is taken from the old file is right whatever happened to that file, and so is the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_file_that_is_not_as_expected() {
+    use std::sync::{atomic::Ordering::Relaxed, mpsc};
+    use trove_client::{
+        config::Config,
+        disk::Disk,
+        folder::Msg,
+        transfer::{Old, Pool, Wire},
+    };
+    use trove_core::hash::{Content, Hash};
+    use trove_engine::realfs::RealFs;
+
+    let w = World::new().await;
+    let c = Computer::new(&w, &w.admin.token).await;
+    let server = Config::load(&c.dir.0.join("home")).unwrap().server.unwrap();
+    let old = body(6 * BLOCK + 77, 1);
+    let mut new = old.clone();
+    new[4 * BLOCK] ^= 1;
+    w.admin.upload(&w.folder, &new).await;
+    let folder = w.folder.clone();
+    let test = move || {
+        let net = Arc::new(Net::of(net::runtime().unwrap(), &server));
+        let content = Content::of(&new);
+        // Downloads into a new directory, and returns how much came over the line.
+        let get = |prepare: &dyn Fn(&Path), old: Option<Old>| {
+            let dir = Dir::new();
+            fs::create_dir_all(dir.0.join(".trove/staging")).unwrap();
+            prepare(&dir.0);
+            let (tell, hear) = mpsc::channel();
+            let pool = Pool::start().unwrap();
+            let disk = Arc::new(Disk::new(Arc::new(RealFs::open(&dir.0).unwrap()), false));
+            let wire = Wire::new(&folder, disk, net.clone(), pool.clone(), tell);
+            wire.ask(content.clone(), "file", old);
+            let got = |m: Msg| matches!(m, Msg::Got(h) if h == content.hash);
+            assert!(got(hear.recv_timeout(std::time::Duration::from_secs(30)).unwrap()));
+            pool.stop();
+            let part = dir.0.join(trove_client::transfer::part(&content.hash));
+            assert!(fs::read(part).unwrap() == new);
+            pool.carried.load(Relaxed) as usize
+        };
+        let is = |data: &[u8]| Some(Old { path: "file".into(), content: Content::of(data) });
+        let write = |data: &[u8]| {
+            let data = data.to_vec();
+            move |d: &Path| fs::write(d.join("file"), &data).unwrap()
+        };
+        assert_eq!(get(&|_| (), None), new.len());
+        assert_eq!(get(&write(&old), is(&old)), BLOCK);
+        // Gone, cut off, and edited after it was synced.
+        assert_eq!(get(&|_| (), is(&old)), new.len());
+        assert_eq!(get(&write(&old[..2 * BLOCK + 9]), is(&old)), new.len() - 2 * BLOCK);
+        let mut edited = old.clone();
+        edited[BLOCK] ^= 1;
+        edited[5 * BLOCK] ^= 1;
+        assert_eq!(get(&write(&edited), is(&old)), 3 * BLOCK);
+        // A link leads out of the folder, so it is not followed.
+        let link = |d: &Path| std::os::unix::fs::symlink("/dev/zero", d.join("file")).unwrap();
+        assert_eq!(get(&link, is(&old)), new.len());
+        // The blocks are there, but somewhere else.
+        let turned = [&old[3 * BLOCK..6 * BLOCK], &old[..3 * BLOCK]].concat();
+        assert_eq!(get(&write(&turned), is(&turned)), BLOCK + 77);
+        // An earlier attempt got into the block that changed, and what it wrote last is damaged.
+        let tmp = |h: Hash, data: Vec<u8>| {
+            move |d: &Path| fs::write(d.join(format!(".trove/staging/{h}.tmp")), &data).unwrap()
+        };
+        let damaged = [&new[..5 * BLOCK], &[0; 5000]].concat();
+        assert_eq!(get(&tmp(content.hash, damaged), None), BLOCK + 77);
+        let both = |d: &Path| {
+            tmp(content.hash, new[..4 * BLOCK + 10].to_vec())(d);
+            write(&old)(d);
+        };
+        assert_eq!(get(&both, is(&old)), BLOCK);
+    };
+    tokio::task::spawn_blocking(test).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn settings_stay() {
     let w = World::new().await;
