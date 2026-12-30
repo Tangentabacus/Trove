@@ -250,6 +250,7 @@ Windows only so far. `Trove.exe` looks for a new release half a minute after it 
 - **Nobody is interrupted** during a presentation, a game or a film on the whole screen. The question waits.
 - **What is offered.** The latest release on GitHub that is not marked as a pre-release, once its `windows.update` file is there. The release workflow adds that file last.
 - **What is trusted.** `windows.update` names the version, the installer and its SHA-256, and is signed with Ed25519. The app holds the public key. It refuses a wrong signature, a file that differs, and a version that is not newer. It checks the file again right before running it.
+- **Both programs or none.** The installer moves the old programs aside first, which works even while another program has them open, and puts both back if anything goes wrong.
 - **If it fails**, the installer starts the old version again, and Trove tries again the next day. `%LOCALAPPDATA%\Trove\update.log` has the reasons.
 - **What GitHub learns.** An address that asks for the latest version. Nothing about the computer, the user or the server is sent.
 

@@ -378,13 +378,22 @@ $memory | Format-Table | Out-String | Write-Host
 
 Say 'An installer that cannot finish'
 $held = [IO.File]::Open("$app\Trove.exe", 'Open', 'Read', 'Read')
-$p = Start-Process $Setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES' -PassThru
+$next = (Get-Item "$Updates\download\v99.0.0\Trove-Setup-99.0.0.exe").FullName
+$both = Get-FileHash "$app\Trove.exe", $engine
+$p = Start-Process $next -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES' -PassThru
 if (-not $p.WaitForExit(120000)) { throw 'The installer does not give up' }
 $held.Close()
 if ($p.ExitCode -eq 0) { throw 'The installer should have failed' }
 Until 'the old version runs again' 30 { (Status).connection.state -eq 'online' }
 schtasks /Query /TN "Trove\$env:USERNAME" | Out-Null
 if ($LASTEXITCODE) { throw 'The scheduled task is gone' }
+if (Compare-Object $both (Get-FileHash "$app\Trove.exe", $engine) -Property Path, Hash) { throw 'It left something else than the old version' }
+
+Say 'An installer while another program has both files open'
+$held = "$app\Trove.exe", $engine | ForEach-Object { [IO.File]::Open($_, 'Open', 'Read', 'Read, Delete') }
+Run $Setup '/VERYSILENT /SUPPRESSMSGBOXES'
+$held | ForEach-Object { $_.Close() }
+Until 'it runs all the same' 30 { (Status).connection.state -eq 'online' }
 
 Say 'Updating by itself'
 $log = "$env:LOCALAPPDATA\Trove\update.log"
