@@ -159,6 +159,7 @@ A silent device is the case that loses data: the person believes they are protec
 - **An online-only file is not a missing file.** The scan reads its state and never its data, so scanning downloads nothing, and freeing space can never look like a deletion or an edit.
 - **New versions.** When a file changes on the server, a file that is on this computer is downloaded again, and one that is online only stays online only.
 - **Trove has to run.** Without it, or without a connection, online-only files are visible and cannot be opened. Pausing does not stop files from being opened.
+- **Renaming the folder itself.** Windows does not let anybody rename or move an on-demand folder while Trove runs. What is in it can be renamed as usual.
 - **An ordinary folder again.** When syncing stops, or Trove is removed, Windows takes away files that are online only. They stay on the server. The engine forgets the folder's state before that happens, and starts from nothing if it ever finds that Windows no longer knows the folder, so this can never look like a deletion.
 - **When a download fails**, the program opening the file gets an ordinary error, and nothing else is affected. Files being opened go ahead of all other transfers.
 - **Opening brings it back at once.** Reading starts as the first blocks arrive, so a long video plays while it downloads.

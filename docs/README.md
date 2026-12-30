@@ -1,6 +1,6 @@
 # Trove specification
 
-This is the specification: what gets built in Phases 1 and 2, precise enough to code against. The server (Phase 1) is built. Priorities, in order: **simple → fast → secure → durable**.
+This is the specification: what gets built in Phases 1 and 2, precise enough to code against. The server (Phase 1) and the app for Windows are built; [client.md §10](client.md#10-what-is-there-so-far) lists what the app does not do yet. Priorities, in order: **simple → fast → secure → durable**.
 
 The test for every goal: **scrappy, universal, and it just works.** The same files, on a new Mac, a Windows laptop, a browser and any server, as ordinary files that any program can open. A goal that conflicts with that is dropped ([what was dropped](decisions.md#goals-that-were-dropped)).
 

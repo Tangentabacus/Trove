@@ -24,6 +24,8 @@ use trove_engine::{
 struct Shelf {
     all: Vec<(Content, Vec<u8>)>,
     given: AtomicU64,
+    /// What lies behind this cannot be had.
+    most: AtomicU64,
 }
 impl Source for Shelf {
     fn content(&self, h: &Hash) -> Option<Content> {
@@ -31,7 +33,12 @@ impl Source for Shelf {
     }
     fn read(&self, h: &Hash, start: u64, end: u64, each: &mut dyn FnMut(Bytes) -> Result<()>) -> Read {
         let Some((_, d)) = self.all.iter().find(|c| c.0.hash == *h) else { return Read::Gone };
+        let mut at = start;
         for part in d[start as usize..end as usize].chunks(100_000) {
+            if at >= self.most.load(Ordering::Relaxed) {
+                return Read::Gone;
+            }
+            at += part.len() as u64;
             self.given.fetch_add(part.len() as u64, Ordering::Relaxed);
             if each(Bytes::copy_from_slice(part)).is_err() {
                 return Read::Stopped;
@@ -109,7 +116,7 @@ fn files_come_and_go() {
     let (small, big) = (b"a letter from the server".to_vec(), noise(3 * BLOCK_SIZE + 12_345));
     let all: Vec<_> = [small.clone(), big.clone()].into_iter().map(|d| (Content::of(&d), d)).collect();
     let (h_small, h_big) = (all[0].0.hash, all[1].0.hash);
-    let shelf = Arc::new(Shelf { all, given: AtomicU64::new(0) });
+    let shelf = Arc::new(Shelf { all, given: AtomicU64::new(0), most: AtomicU64::new(u64::MAX) });
 
     // A folder that was synced before, with real files in it.
     fs::create_dir(at.dir.join("Old")).unwrap();
@@ -192,6 +199,20 @@ fn files_come_and_go() {
     let m = see(&real, "film.bin");
     assert!(m.cloud.free && !m.cloud.keep && !m.cloud.is_settled());
     real.free("film.bin").unwrap();
+    let m = see(&real, "film.bin");
+    assert!(m.cloud.online && m.cloud.is_settled());
+
+    // ---- What arrived of a file that could not be read to its end goes too
+    assert!(!real.freeable().iter().any(|f| f.2 == "film.bin"));
+    shelf.most.store(2 * BLOCK_SIZE as u64, Ordering::Relaxed);
+    copy_elsewhere(&at.dir.join("film.bin")).unwrap_err();
+    shelf.most.store(u64::MAX, Ordering::Relaxed);
+    assert!(see(&real, "film.bin").cloud.online);
+    let part = |real: &RealFs| real.freeable().into_iter().find(|f| f.2 == "film.bin").map(|f| f.1);
+    println!("a part is here: {:?}", part(&real));
+    assert!(part(&real).unwrap() >= BLOCK_SIZE as u64);
+    real.free("film.bin").unwrap();
+    assert_eq!(part(&real), None);
     let m = see(&real, "film.bin");
     assert!(m.cloud.online && m.cloud.is_settled());
 

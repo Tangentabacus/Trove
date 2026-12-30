@@ -64,6 +64,28 @@ function Sidebar {
         if ((Get-ItemProperty $k -ErrorAction SilentlyContinue).'System.IsPinnedToNameSpaceTree') { (Get-Item $k).GetValue('') }
     } | Where-Object { $_ -like 'Trove*' }
 }
+# Ends all of Trove. The icon goes first, because it would start the background program again.
+function Stop-Trove {
+    Get-Process Trove -ErrorAction SilentlyContinue | Stop-Process -Force
+    if (Get-Process trove-engine -ErrorAction SilentlyContinue) { Trove quit | Out-Null }
+    Until 'the background program ended' 30 { -not (Get-Process trove-engine -ErrorAction SilentlyContinue) }
+}
+function Start-Trove { Start-Process "$app\Trove.exe" -ArgumentList '--background' }
+function Restart-With([scriptblock] $change) {
+    Stop-Trove
+    if ($change) {
+        $c = Get-Content "$env:LOCALAPPDATA\Trove\config.json" -Raw | ConvertFrom-Json
+        & $change $c
+        [IO.File]::WriteAllText("$env:LOCALAPPDATA\Trove\config.json", ($c | ConvertTo-Json -Depth 9))
+    }
+    Start-Trove
+    Until 'it is in step again' 90 { $s = Status; $s -and $s.connection.state -eq 'online' -and -not ($s.folders | Where-Object state -ne 'ok') }
+}
+# Renames an on-demand folder while Trove is off. Windows may refuse that.
+function Move-Root($from, $name) {
+    try { Rename-Item $from $name; Say "Windows renames an on-demand folder: $name"; $true }
+    catch { Write-Host "Windows refuses to rename an on-demand folder: $_"; $false }
+}
 function There($path) { wsl -u root -- cat "/root/trove/files/$path" 2>$null | Out-String }
 
 Say 'Starting a server'
@@ -236,8 +258,10 @@ Picture '8-conflict'
 Press ((Health).problems[0].versions | Where-Object path -like '*conflict copy*').keep
 Until 'the conflict is settled' 60 { (Health).state -eq 'ok' }
 Until 'on the server too' 60 { (wsl -u root -- sh -c 'ls /root/trove/files/Files | grep -c plan').Trim() -eq '1' }
-Rename-Item $files 'Elsewhere'
-Trove sync | Out-Null
+try { Rename-Item $files 'Elsewhere'; throw 'Renamed' } catch { if ("$_" -eq 'Renamed') { throw 'Windows lets go of a folder that Trove looks after' } }
+Stop-Trove
+if (-not (Move-Root $files 'Elsewhere')) { Trove detach | Out-Null; Rename-Item $files 'Elsewhere' }
+Start-Trove
 Until 'the missing folder is noticed' 60 { (Health).problems.actions.view -contains 'locate' }
 $id = (Status).folders | Where-Object path -eq $files | ForEach-Object folder_id
 Press @{ do = 'locate'; folder_id = $id; path = "$env:USERPROFILE\Trove\Elsewhere" }
@@ -265,31 +289,24 @@ Explorer $files 'on-demand'
 if ((wsl -u root -- sh -c 'sha256sum /root/trove/files/Files/film.mov').Split(' ')[0] -ne $hash) { throw 'The server has something else now' }
 
 Say 'An on-demand folder that was renamed'
-Rename-Item $files 'Files'
-Trove sync | Out-Null
-Until 'the missing folder is noticed again' 60 { (Health).problems.actions.view -contains 'locate' }
-$files = "$env:USERPROFILE\Trove\Files"
-Press @{ do = 'locate'; folder_id = $id; path = $files }
-Until 'it goes on under its new name' 90 { (Health).state -eq 'ok' }
-if (-not (Online "$files\online only.bin")) { throw 'Renaming the folder downloaded the file, or lost it' }
-if (-not (Sidebar)) { throw 'The renamed folder is not in the sidebar' }
-$sum = (wsl -u root -- sh -c "sha256sum '/root/trove/files/Files/online only.bin'").Split(' ')[0]
-if ((Get-FileHash "$files\online only.bin").Hash -ne $sum) { throw 'It cannot be opened, or is another file now' }
-attrib +U -P "$files\online only.bin"
-Until 'and it can be freed again' 60 { Online "$files\online only.bin" }
+Stop-Trove
+$moved = Move-Root $files 'Files'
+Start-Trove
+if ($moved) {
+    Until 'the missing folder is noticed again' 60 { (Health).problems.actions.view -contains 'locate' }
+    $files = "$env:USERPROFILE\Trove\Files"
+    Press @{ do = 'locate'; folder_id = $id; path = $files }
+    Until 'it goes on under its new name' 90 { (Health).state -eq 'ok' }
+    if (-not (Online "$files\online only.bin")) { throw 'Renaming the folder downloaded the file, or lost it' }
+    if (-not (Sidebar)) { throw 'The renamed folder is not in the sidebar' }
+    $sum = (wsl -u root -- sh -c "sha256sum '/root/trove/files/Files/online only.bin'").Split(' ')[0]
+    if ((Get-FileHash "$files\online only.bin").Hash -ne $sum) { throw 'It cannot be opened, or is another file now' }
+    attrib +U -P "$files\online only.bin"
+    Until 'and it can be freed again' 60 { Online "$files\online only.bin" }
+}
+Until 'all is well' 60 { (Health).state -eq 'ok' }
 
 Say 'A folder that was synced before there were on-demand files'
-function Restart-With([scriptblock] $change) {
-    if (Get-Process trove-engine -ErrorAction SilentlyContinue) { Trove quit | Out-Null }
-    Until 'the background program ended' 30 { -not (Get-Process trove-engine -ErrorAction SilentlyContinue) }
-    if ($change) {
-        $c = Get-Content "$env:LOCALAPPDATA\Trove\config.json" -Raw | ConvertFrom-Json
-        & $change $c
-        [IO.File]::WriteAllText("$env:LOCALAPPDATA\Trove\config.json", ($c | ConvertTo-Json -Depth 9))
-    }
-    schtasks /Run /TN "Trove\$env:USERNAME" | Out-Null
-    Until 'it is in step again' 90 { $s = Status; $s -and $s.connection.state -eq 'online' -and -not ($s.folders | Where-Object state -ne 'ok') }
-}
 function List($dir) { (Get-ChildItem $dir -Recurse -File | ForEach-Object { "$($_.FullName.Substring($dir.Length)) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" }) -join "`n" }
 $before = List $files
 Restart-With { param($c) $c.folders | ForEach-Object { $_.on_demand = $false } }
@@ -309,8 +326,7 @@ Until 'changes still leave' 60 { (There 'Files/Report.txt') -match 'edited after
 Say 'Windows forgets about the folder, which deletes what is online only'
 attrib +U -P "$files\online only.bin"
 Until 'it is freed' 60 { Online "$files\online only.bin" }
-Trove quit | Out-Null
-Until 'the background program ended' 30 { -not (Get-Process trove-engine -ErrorAction SilentlyContinue) }
+Stop-Trove
 Trove detach | Out-Null
 if (Test-Path "$files\online only.bin") { throw 'This test tests nothing' }
 Restart-With
