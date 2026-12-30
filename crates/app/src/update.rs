@@ -111,14 +111,18 @@ impl Updater {
         let mut s = Settings::load(&app.home);
         let reopen = std::mem::take(&mut s.reopen);
         if let Some(v) = s.trying.take() {
-            if update::newer(&v, VERSION) {
+            let failed = update::newer(&v, VERSION);
+            if failed {
+                s.later = Some((v.clone(), now_ms() + DAY));
+            }
+            // First of all, because whatever ends this program now would make it look like a failure.
+            let _ = s.save(&app.home);
+            if failed {
                 log(app, &format!("the update to {v} did not work"));
-                s.later = Some((v, now_ms() + DAY));
             } else {
                 log(app, &format!("updated to {VERSION}"));
                 update::tidy(&app.home);
             }
-            let _ = s.save(&app.home);
             // An installer that was cut off may have left the background program without this.
             let engine = std::env::current_exe().map(|e| e.with_file_name("trove-engine.exe"));
             if let Ok(e) = engine {

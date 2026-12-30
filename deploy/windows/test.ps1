@@ -24,7 +24,7 @@ function Picture($name) {
 function Until($what, $seconds, [scriptblock] $true_) {
     $end = (Get-Date).AddSeconds($seconds)
     while (-not (& $true_)) {
-        if ((Get-Date) -gt $end) { Picture 'failed'; Status | ConvertTo-Json -Depth 9 | Write-Host; if ('Win' -as [type]) { [Win]::Seen() | Write-Host }; throw "Waited $seconds seconds until $what" }
+        if ((Get-Date) -gt $end) { Picture 'failed'; Status | ConvertTo-Json -Depth 9 | Write-Host; Get-Content "$env:LOCALAPPDATA\Trove\update.log", "$env:LOCALAPPDATA\Trove\update.json" -ErrorAction SilentlyContinue | Write-Host; Get-Process Trove* | Format-Table Name, Id, StartTime | Out-String | Write-Host; if ('Win' -as [type]) { [Win]::Seen() | Write-Host }; throw "Waited $seconds seconds until $what" }
         Start-Sleep -Milliseconds 300
     }
     Say $what
