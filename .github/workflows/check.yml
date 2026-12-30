@@ -35,6 +35,19 @@ jobs:
         with:
           command: check licenses sources
 
+  # Finds out before a release whether its updates will be accepted. Pull requests from forks get no secrets.
+  update-key:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The secret and the public key belong together
+        run: |
+          [ -n "$UPDATE_KEY" ] || { echo "::error::The secret UPDATE_KEY is missing."; exit 1; }
+          grep -q "KEY: &str = \"$(deploy/windows/sign.sh --public)\"" crates/client/src/update.rs || { echo "::error::UPDATE_KEY does not belong to the key in crates/client/src/update.rs."; exit 1; }
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+
   programs:
     runs-on: ubuntu-latest
     strategy:

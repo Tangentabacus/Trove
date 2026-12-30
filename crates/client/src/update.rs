@@ -23,8 +23,7 @@ use std::{
 
 const RELEASES: &str = "https://github.com/Tangentabacus/Trove/releases";
 /// The public half of the key that signs updates. Its other half is the secret UPDATE_KEY on GitHub.
-/// While this is empty, every update is refused.
-const KEY: &str = "";
+const KEY: &str = "6b96fa18bfd0f4296ae02a1dddf6e8638782b3224c5dff5940d44c517d04b585";
 /// What each release has to say about its installer.
 const ABOUT: &str = "windows.update";
 const PATIENCE: Duration = Duration::from_secs(60);
