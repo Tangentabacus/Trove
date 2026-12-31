@@ -455,7 +455,20 @@ async fn what_was_cut_off_stays_cut_off() {
     let mut w = with_backup().await;
     let (stolen, phone) = (w.computer("stolen").await, w.computer("phone").await);
     let (vera, max) = (w.key("Vera", "editor").await, w.key("Max", "editor").await);
+    let (desk, vans) = (w.key("Desk", "editor").await, w.key("Vans", "editor").await);
+    let own = async |k: &common::Client| {
+        let id = k.get("/api/v1/self").await["key_id"].as_str().unwrap().to_string();
+        format!("/api/v1/keys/{id}/deploy-link")
+    };
+    let (desk, vans) = (own(&desk).await, own(&vans).await);
+    let link = async |at: &str| {
+        let l = w.admin.post(at, json!({})).await["link"].as_str().unwrap().to_string();
+        l.split_once("key=").unwrap().1.to_string()
+    };
+    let (ended, replaced) = (link(&desk).await, link(&vans).await);
     assert_eq!(back_up(&w).await.error, None);
+    w.admin.delete(&desk).await;
+    let current = link(&vans).await;
 
     let id = stolen.get("/api/v1/self").await["device"]["device_id"].as_str().unwrap().to_string();
     w.admin.delete(&format!("/api/v1/devices/{id}")).await;
@@ -479,6 +492,14 @@ async fn what_was_cut_off_stays_cut_off() {
     assert_eq!((status(&stolen.token).await, status(&phone.token).await), (401, 200));
     assert_eq!((status(&vera.token).await, status(new.as_str().unwrap()).await), (401, 200));
     assert_eq!((status(&max.token).await, status(&token).await), (401, 200));
+    let connects = async |code: &str| {
+        let d = json!({"kind": "sync", "name": "new"});
+        w.admin.with(code).call("POST", "/api/v1/devices", d).await.status == 200
+    };
+    assert_eq!(
+        (connects(&ended).await, connects(&replaced).await, connects(&current).await),
+        (false, false, true)
+    );
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
     let dir = w.admin.get(&w.at("")).await["directory"].as_str().unwrap().to_string();
     assert!(Path::new(&dir).starts_with(fs::canonicalize(w.dir.0.join("data/files")).unwrap()), "{dir}");
