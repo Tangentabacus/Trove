@@ -43,6 +43,7 @@ const FILES: &[File] = &[
         kind: "text/javascript; charset=utf-8",
         data: include_bytes!("../web/admin.js"),
     },
+    File { path: "/live.js", kind: "text/javascript; charset=utf-8", data: include_bytes!("../web/live.js") },
     File {
         path: "/backup.js",
         kind: "text/javascript; charset=utf-8",

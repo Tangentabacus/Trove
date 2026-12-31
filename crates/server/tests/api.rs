@@ -1715,3 +1715,48 @@ async fn alerts() {
     only("OFF");
     drop((app, laptop));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn load_and_usage() {
+    let w = World::new().await;
+    let vera = w.key("Vera", "editor").await;
+    assert_eq!(vera.call("GET", "/api/v1/load", Value::Null).await.status, 403);
+    assert_eq!(vera.call("GET", "/api/v1/usage", Value::Null).await.status, 403);
+
+    let data = vec![7u8; 300_000];
+    let a = vera.raw("PUT", &w.at("/files?path=a.bin"), &[], data.clone()).await;
+    assert_eq!(a.status, 200, "{:?}", a.body);
+    let entry = a.json()["entry"]["entry_id"].as_str().unwrap().to_string();
+    let got = vera.raw("GET", &w.at(&format!("/entries/{entry}/content")), &[], vec![]).await;
+    assert_eq!(got.body.len(), data.len());
+    // The figures are read every five seconds.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let u = loop {
+        let u = w.admin.get("/api/v1/usage").await;
+        if u["total"]["download_bytes"] == 300_000 {
+            break u;
+        }
+        assert!(std::time::Instant::now() < end, "{u}");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    };
+    let first = &u["items"][0];
+    assert_eq!((&first["key_label"], &first["upload_bytes"]), (&json!("Vera"), &json!(300_000)), "{u}");
+    assert_eq!(first["changes"], 1);
+    assert_eq!(u["timeline"].as_array().unwrap().len(), 24);
+    assert_eq!(u["timeline"].as_array().unwrap().iter().filter(|t| t["upload_bytes"] == 300_000).count(), 1);
+    let one =
+        w.admin.get(&format!("/api/v1/usage?hours=744&key_id={}", first["key_id"].as_str().unwrap())).await;
+    assert_eq!((one["items"].as_array().unwrap().len(), one["timeline"].as_array().unwrap().len()), (1, 31));
+
+    let l = w.admin.get("/api/v1/load?history=hour").await;
+    assert!(l["now"]["memory"].as_f64().is_some_and(|m| m > 0.0), "{l}");
+    assert!(!l["history"].as_array().unwrap().is_empty() && l["strains"].as_array().unwrap().is_empty());
+    assert!(l["devices"].as_array().unwrap().iter().any(|d| d["key_label"] == "Vera"), "{l}");
+    assert!(l["history"].as_array().unwrap().iter().any(|s| s["upload"].as_f64().unwrap() > 1000.0), "{l}");
+
+    // What was counted outlives the server.
+    let mut w = w;
+    w.restart().await;
+    let u = w.admin.get("/api/v1/usage?hours=1").await;
+    assert_eq!(u["total"]["upload_bytes"], 300_000, "{u}");
+}

@@ -61,6 +61,8 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `list_tools` | `GET /api/v1/tools` | any | read | no | `api.called` |
 | `mcp` | `POST /mcp` | any | low | no | that of the operation called |
 | `get_status` | `GET /api/v1/status` | audit.read | read | yes | `api.called` |
+| `get_load` | `GET /api/v1/load` | audit.read | read | yes | none |
+| `get_usage` | `GET /api/v1/usage` | audit.read | read | yes | `api.called` |
 | `get_config` | `GET /api/v1/config` | audit.read | read | yes | `api.called` |
 | `update_config` | `PATCH /api/v1/config` | config.write | high | yes | `config.updated` |
 | `get_away` | `GET /api/v1/away` | admin | read | no | `api.called` |
@@ -85,6 +87,7 @@ The dashboard, the client and official tools must always send it. Scripts may le
 - `update_away` takes `on`, and `sign_in` to ask for a new `sign_in_url`. It returns the same as `get_away`. Neither is offered to agents, because whoever opens the sign-in link takes the server into their own network.
 - `update_config` is `high` because shortening a retention period destroys data.
 - `get_alerts`, `update_alerts` and `test_alerts` are described in [alerts.md](alerts.md).
+- `get_load` returns what goes on right now and what holds the server back; `get_usage` returns who used it how much. Both are in [live.md](live.md).
 - `get_backup` returns `target` and `where` it is in words, `keep_days`, whether it is `encrypted`, whether an `open_copy` that is not encrypted lies beside it, when the last backup was tried and finished, its `error`, how many files it holds, the last `check`, the `progress` of what is running, and `choices`: the disks and shares that could be used. It never returns the secret key or the password. `get_status` has the same under `backup`, without the choices.
 - `set_backup` takes `kind`. With `directory` it needs `path`, one of the choices. With `s3` it needs `endpoint`, `bucket`, `access_key` and `secret_key`, and may take `region` and `prefix`. With `encrypted` it needs a `password` of at least 12 characters the first time; later, a `password` replaces the one there is, and without one everything stays as it is. It writes and reads a test file there before it changes anything, and then starts a backup.
 - `restore_backup`, `check_restore` and `run_restore` are described in [storage.md §8](storage.md#8-backup-and-restore). `check_restore` with only `code` lists the backups found on the server's disks. With a place as in `set_backup`, it says what is in that backup. Without its `password`, an encrypted one only answers `locked`. If an encrypted and an ordinary one lie there, it lists both as `found`, and `encrypted` has to say which is meant.

@@ -25,6 +25,7 @@ struct Sum {
 
 /// Runs until every sender is gone or the server stops, and then writes what is left.
 pub fn run(app: &Arc<App>, rx: &mpsc::Receiver<Later>) {
+    let mut counted = Instant::now();
     let mut pulled: HashMap<(String, String), Sum> = HashMap::new();
     loop {
         let mut some = Vec::new();
@@ -70,8 +71,14 @@ pub fn run(app: &Arc<App>, rx: &mpsc::Receiver<Later>) {
             (s.entries + s.files + s.bytes > 0)
                 && (stopping || !open || s.written.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)))
         };
-        if !events.is_empty() || !seen.is_empty() || pulled.values().any(due) {
+        let ending = stopping || !open;
+        let used = (ending || counted.elapsed() >= Duration::from_secs(60)).then(|| app.db.meter.take_used());
+        let used = used.filter(|u| !u.is_empty());
+        if !events.is_empty() || used.is_some() || !seen.is_empty() || pulled.values().any(due) {
             let done = app.db.write(Actor::none(), |tx| {
+                if let Some(u) = &used {
+                    u.write(tx)?;
+                }
                 for s in seen.values() {
                     s.write(tx)?;
                 }
@@ -95,6 +102,9 @@ pub fn run(app: &Arc<App>, rx: &mpsc::Receiver<Later>) {
             });
             if let Err(e) = done {
                 eprintln!("error: cannot write the event log: {}", e.message);
+                used.into_iter().for_each(|u| app.db.meter.put_back(u));
+            } else if used.is_some() {
+                counted = Instant::now();
             }
         }
         pulled.retain(|_, s| {

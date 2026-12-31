@@ -3,6 +3,7 @@
 use crate::{
     error::Result,
     event::{Actor, Event},
+    meter::Meter,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, functions::FunctionFlags, params};
 use std::{
@@ -10,6 +11,7 @@ use std::{
     collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
+    time::Instant,
 };
 use trove_core::{id, time::now_ms};
 
@@ -22,6 +24,7 @@ pub struct Db {
     writer: Mutex<Connection>,
     readers: Vec<Mutex<Connection>>,
     pub path: PathBuf,
+    pub meter: Meter,
 }
 
 /// What has to happen after a transaction commits.
@@ -177,7 +180,7 @@ impl Db {
             setup(&r)?;
             pool.push(Mutex::new(r));
         }
-        Ok(Db { writer: Mutex::new(w), readers: pool, path: path.into() })
+        Ok(Db { writer: Mutex::new(w), readers: pool, path: path.into(), meter: Meter::default() })
     }
 
     /// Sets the page cache of every connection, in KiB.
@@ -194,7 +197,7 @@ impl Db {
         let w = Connection::open_in_memory()?;
         setup(&w)?;
         create(&w, now)?;
-        Ok(Db { writer: Mutex::new(w), readers: vec![], path: PathBuf::new() })
+        Ok(Db { writer: Mutex::new(w), readers: vec![], path: PathBuf::new(), meter: Meter::default() })
     }
 
     /// Any free reader. None of them ever sees half a transaction.
@@ -226,12 +229,14 @@ impl Db {
     ) -> Result<(T, Effects)> {
         let _once = Once::new();
         let mut c = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let started = Instant::now();
         // Rolls back when dropped, also if `f` panics.
         let t = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut tx = Tx { c: &t, now, who, fx: Effects::default(), logged: false };
         let v = f(&mut tx)?;
-        let fx = tx.fx;
+        let (fx, who) = (tx.fx, tx.who.key_id);
         t.commit()?;
+        self.meter.wrote(who.as_deref(), started.elapsed(), fx.changed.len());
         Ok((v, fx))
     }
 

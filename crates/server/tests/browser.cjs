@@ -426,6 +426,20 @@ let failed = 0;
       await p.click('.side .health button');
       await health('Everything is up to date');
     });
+    await step('what goes on right now', async () => {
+      await p.click('text=Live');
+      await p.waitForSelector('.connected >> text=Has the web page open');
+      const tiles = await p.locator('.tiles').innerText();
+      for (const t of ['Uploads', 'Processor', 'Memory']) if (!tiles.includes(t)) throw Error(tiles);
+      if (await p.locator('.plot path').count() < 3) throw Error('no lines');
+      await p.locator('.plot').first().hover();
+      await p.waitForSelector('.tip:not([hidden])');
+      await p.click('button:text-is("24 hours") >> nth=0');
+      await p.click('button:text-is("7 days")');
+      await p.waitForSelector('.used >> text=Files changed');
+      await shot(p, 'load');
+      await p.click('.side >> text=Settings');
+    });
     await step('settings save', async () => {
       await p.fill('[name=retention_days]', '60');
       await p.click('main button:text-is("Save")');

@@ -3,6 +3,7 @@
 use crate::{
     app::App,
     index::{self, Entry},
+    meter::Moving,
     transfer::whole,
 };
 use bytes::Bytes;
@@ -13,6 +14,7 @@ use trove_core::{name, proto::Kind};
 
 pub fn stream(
     app: &Arc<App>,
+    moving: Moving,
     folder: &str,
     tops: Vec<Entry>,
 ) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
@@ -26,7 +28,11 @@ pub fn stream(
             let _ = fail.blocking_send(Err(e));
         }
     });
-    futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|b| (b, rx)) })
+    futures_util::stream::unfold((rx, moving), |(mut rx, moving)| async move {
+        let b = rx.recv().await?;
+        moving.sent(b.as_ref().map_or(0, Bytes::len));
+        Some((b, (rx, moving)))
+    })
 }
 
 struct Zip {

@@ -16,6 +16,7 @@ The test for every goal: **scrappy, universal, and it just works.** The same fil
 | [keys.md](keys.md) | Keys, devices, scopes, roles; issue → use → roll → revoke; TLS and pairing |
 | [events.md](events.md) | Event log schema and the full list of event types |
 | [alerts.md](alerts.md) | What counts as a problem, and how people hear of it by email or phone |
+| [live.md](live.md) | What goes on right now, whether the server is at its limit, and who uses it how much |
 | [api.md](api.md) | Every HTTP operation, who may call it, how dangerous it is, and every error code |
 | [ai-guide.md](ai-guide.md) | Format of `/ai-guide`, the tool manifest and the MCP endpoint |
 

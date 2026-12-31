@@ -965,7 +965,10 @@ fn prune(app: &App) -> Result<()> {
         // In pieces, so that nobody waits long for the database.
         while app.db.write(Actor::none(), |tx| Ok(tx.c.execute(sql, [before])?))?.0 == 5000 {}
     }
-    app.db.write(Actor::none(), |tx| crate::guard::prune(tx))?;
+    app.db.write(Actor::none(), |tx| {
+        crate::meter::prune(tx)?;
+        crate::guard::prune(tx)
+    })?;
     app.tls.as_ref().map_or(Ok(false), |t| t.renew(&app.db, &app.cert_names()))?;
     Ok(())
 }

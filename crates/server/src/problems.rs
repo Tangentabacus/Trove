@@ -53,6 +53,7 @@ pub const SOURCES: &[Source] = &[
     crate::backup::problems,
     lost_alerts,
     away,
+    crate::meter::problems,
 ];
 
 pub fn current(app: &App, c: &Connection, now: i64) -> Result<Vec<Problem>> {

@@ -268,6 +268,7 @@ curl --cacert cert.pem -H "Authorization: Bearer trv_…" https://nas.local:8443
 
 - **Event log.** An append-only record of who did what, from which device and address, and with what result. A change and its event commit in the same transaction. Events are kept forever by default and can be exported. [Event types](docs/events.md)
 - **Problems.** The server looks every minute for missing disks, low space, damaged files, held changes, stopped or silent computers, and old, failed or damaged backups.
+- **Live view.** Who is connected and what they move, who uses the server the most, and how hard it works. If it is at its limit, Trove says so and names the cause, for example a slow disk or another program. [Details](docs/live.md)
 - **Alerts** go out by email (SMTP over TLS) or to a phone through [ntfy](https://ntfy.sh). Serious problems are repeated every 3 days, and a message follows when one is solved. Messages never name files. [Details](docs/alerts.md)
 - **Client status.** Every computer reports its lag and issues per folder. One that has been silent for 3 days is listed as a problem.
 

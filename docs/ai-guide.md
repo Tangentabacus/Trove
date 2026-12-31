@@ -71,6 +71,8 @@ Send `Authorization: Bearer <your key>` with each request. Start with get_self t
 
 **Is the server healthy?** get_status. Report silent devices first, because their files are not being protected. Then missing folders, low disk space, damaged files, an old snapshot, and denied or failed events. Then list_events with result=failed.
 
+**Syncing is slow.** get_load. If strains is not empty, the server is at its limit, and their text says why. If it is empty, the server is not the cause: look at the computer with get_device. get_usage shows who moves the most.
+
 **Give someone access.** list_folders, then create_key with a label and the smallest role that works. For an existing key, set_access. Both are HIGH.
 
 **A key leaked.** roll_key with revoke_devices=true. Before that, use list_events with that key_id to see what it did, and get_key for devices nobody recognises. Every device must be paired again; say so first.
