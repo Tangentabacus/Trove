@@ -231,6 +231,52 @@ async fn keys_and_devices() {
     assert_eq!(gone["revoked"].as_array().unwrap().len(), 2);
     assert_eq!(two.call("GET", "/api/v1/self", Value::Null).await.code(), "unauthorized");
 
+    // Codes that nobody used yet end with the device or the secret that made them.
+    let late = async |code: &Value| {
+        let c = w.admin.with(code.as_str().unwrap());
+        c.call("POST", "/api/v1/devices", json!({"kind": "sync", "name": "late"})).await.code()
+    };
+    assert_eq!(late(&unused).await, "unauthorized");
+    let link = vera_c.post(&format!("{note}/link"), json!({})).await["path"].as_str().unwrap().to_string();
+    assert_eq!(vera_c.with("").raw("GET", &link, &[], "").await.status, 200);
+    w.admin.post(&format!("/api/v1/keys/{vera}/roll"), json!({})).await;
+    assert_eq!(late(&by_key).await, "unauthorized");
+    assert_eq!(vera_c.with("").call("GET", &link, Value::Null).await.code(), "not_found");
+
+    // Somebody has to be able to run the place.
+    w.admin.delete(&format!("/api/v1/keys/{boss_id}")).await;
+    let me = w.admin.get("/api/v1/self").await["key_id"].as_str().unwrap().to_string();
+    assert_eq!(w.admin.call("DELETE", &format!("/api/v1/keys/{me}"), Value::Null).await.code(), "last_admin");
+    assert_eq!(
+        w.admin.call("PATCH", &format!("/api/v1/keys/{me}"), json!({"scopes": []})).await.code(),
+        "last_admin"
+    );
+
+    // Every one of these is in the log, and no secret is.
+    let log = w.admin.raw("GET", "/api/v1/events/export", &[], "").await;
+    let log = String::from_utf8(log.body.to_vec()).unwrap();
+    for t in [
+        "key.created",
+        "key.rolled",
+        "device.registered",
+        "device.revoked",
+        "key.revoked",
+        "auth.denied",
+        "auth.used",
+    ] {
+        assert!(log.contains(&format!("\"type\":\"{t}\"")), "{t} is not in the log");
+    }
+    for p in ["trv_", "trd_", "trh_", "tre_", "trl_"] {
+        assert!(!log.contains(p), "a secret is in the log");
+    }
+}
+
+/// The link for the install command of many computers (docs/keys.md §4).
+#[tokio::test(flavor = "multi_thread")]
+async fn many_computers() {
+    let w = World::new().await;
+    let vera_c = w.key("Evidence room", "editor").await;
+    let vera = vera_c.get("/api/v1/self").await["key_id"].as_str().unwrap().to_string();
     // One link connects many computers, and does nothing else.
     let made = w.admin.post(&format!("/api/v1/keys/{vera}/deploy-link"), json!({})).await;
     let code = made["link"].as_str().unwrap().split("key=").nth(1).unwrap().to_string();
@@ -260,45 +306,13 @@ async fn keys_and_devices() {
     // What it connected stays.
     fleet[0].get("/api/v1/self").await;
 
-    // Codes that nobody used yet end with the device or the secret that made them.
-    let late = async |code: &Value| {
-        let c = w.admin.with(code.as_str().unwrap());
-        c.call("POST", "/api/v1/devices", json!({"kind": "sync", "name": "late"})).await.code()
-    };
-    assert_eq!(late(&unused).await, "unauthorized");
-    let link = vera_c.post(&format!("{note}/link"), json!({})).await["path"].as_str().unwrap().to_string();
-    assert_eq!(vera_c.with("").raw("GET", &link, &[], "").await.status, 200);
-    w.admin.post(&format!("/api/v1/keys/{vera}/roll"), json!({})).await;
-    assert_eq!(late(&by_key).await, "unauthorized");
-    assert_eq!(vera_c.with("").call("GET", &link, Value::Null).await.code(), "not_found");
-
-    // Somebody has to be able to run the place.
-    w.admin.delete(&format!("/api/v1/keys/{boss_id}")).await;
-    let me = w.admin.get("/api/v1/self").await["key_id"].as_str().unwrap().to_string();
-    assert_eq!(w.admin.call("DELETE", &format!("/api/v1/keys/{me}"), Value::Null).await.code(), "last_admin");
-    assert_eq!(
-        w.admin.call("PATCH", &format!("/api/v1/keys/{me}"), json!({"scopes": []})).await.code(),
-        "last_admin"
-    );
-
-    // Every one of these is in the log, and no secret is.
+    // Whoever cuts off all computers of a key means those that come back with the link too.
+    let last = w.admin.post(&path, json!({})).await["link"].as_str().unwrap().to_string();
+    w.admin.post(&format!("/api/v1/keys/{vera}/roll"), json!({"revoke_devices": true})).await;
+    assert_eq!(more(last.split("key=").nth(1).unwrap()).await, "unauthorized", "it survives the cut");
     let log = w.admin.raw("GET", "/api/v1/events/export", &[], "").await;
     let log = String::from_utf8(log.body.to_vec()).unwrap();
-    for t in [
-        "key.created",
-        "key.rolled",
-        "key.deploy_link",
-        "device.registered",
-        "device.revoked",
-        "key.revoked",
-        "auth.denied",
-        "auth.used",
-    ] {
-        assert!(log.contains(&format!("\"type\":\"{t}\"")), "{t} is not in the log");
-    }
-    for p in ["trv_", "trd_", "trh_", "tre_", "trl_"] {
-        assert!(!log.contains(p), "a secret is in the log");
-    }
+    assert!(log.contains("\"type\":\"key.deploy_link\"") && !log.contains("tre_"));
 }
 
 /// What apps of other versions rely on (docs/protocol.md §12).

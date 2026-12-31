@@ -156,15 +156,21 @@ impl Engine {
         if m.link.is_some() {
             let (at, wait) = *t.connect.get_or_insert((Instant::now(), Duration::from_secs(5)));
             if at <= Instant::now() {
-                let next = match self.follow_link() {
+                let done = self.follow_link();
+                if let Err((code, e)) = &done
+                    && *code != "offline"
+                {
+                    self.shared.log(format_args!("this computer cannot connect itself: {e}"));
+                }
+                let next = match done {
                     Ok(()) => return t.connect = None,
                     Err(("offline", _)) => (wait * 2).min(Duration::from_secs(60)),
-                    Err((_, e)) => {
-                        self.shared.log(format_args!("this computer cannot connect itself: {e}"));
-                        AGAIN
-                    }
+                    // Rarely, because the server shuts out an address with many failures, and a whole
+                    // office may share one.
+                    Err(("unauthorized", _)) => UPDATES,
+                    Err(_) => AGAIN,
                 };
-                t.connect = Some((Instant::now() + wait.max(next.min(AGAIN)), next.min(AGAIN)));
+                t.connect = Some((Instant::now() + next, next));
             }
         } else if self.shared.online.load(Ordering::Relaxed) {
             self.have_all(&m, t);
