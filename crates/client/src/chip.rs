@@ -149,8 +149,9 @@ mod tpm {
 
     pub struct Tpm {
         provider: PCWSTR,
+        name: PCWSTR,
     }
-    // It points to a constant.
+    // They point to constants.
     unsafe impl Send for Tpm {}
     unsafe impl Sync for Tpm {}
 
@@ -170,7 +171,7 @@ mod tpm {
 
     impl Tpm {
         pub fn new(provider: PCWSTR) -> Tpm {
-            Tpm { provider }
+            Tpm { provider, name: NAME }
         }
         fn open(&self) -> Result<Handle, String> {
             let mut h = Handle(0);
@@ -179,7 +180,7 @@ mod tpm {
         }
         fn key(&self) -> Result<Handle, String> {
             let (p, mut k) = (self.open()?, Handle(0));
-            ok("opening the key", unsafe { NCryptOpenKey(p.0, &mut k.0, NAME, 0, NCRYPT_SILENT_FLAG) })?;
+            ok("opening the key", unsafe { NCryptOpenKey(p.0, &mut k.0, self.name, 0, NCRYPT_SILENT_FLAG) })?;
             Ok(k)
         }
         fn public_of(k: &Handle) -> Result<Vec<u8>, String> {
@@ -224,7 +225,7 @@ mod tpm {
             let (p, mut k) = (self.open()?, Handle(0));
             ok("making a key", unsafe {
                 let kind = BCRYPT_ECDSA_P256_ALGORITHM;
-                NCryptCreatePersistedKey(p.0, &mut k.0, kind, NAME, 0, NCRYPT_OVERWRITE_KEY_FLAG)
+                NCryptCreatePersistedKey(p.0, &mut k.0, kind, self.name, 0, NCRYPT_OVERWRITE_KEY_FLAG)
             })?;
             ok("finishing the key", unsafe { NCryptFinalizeKey(k.0, NCRYPT_SILENT_FLAG) })?;
             Tpm::public_of(&k)
@@ -255,7 +256,9 @@ mod tpm {
         use super::*;
         use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 
-        fn try_it(t: &Tpm) {
+        /// With a key of its own, because the Trove on this computer may be using the other one.
+        fn try_it(provider: PCWSTR) {
+            let t = &Tpm { provider, name: w!("Trove test key") };
             let public = t.renew().unwrap();
             assert_eq!(t.public().unwrap(), public);
             let s = t.sign(b"hello").unwrap();
@@ -272,14 +275,14 @@ mod tpm {
         /// Windows' own stand-in for the chip is used in the same way, and is on every computer.
         #[test]
         fn keys_in_software() {
-            try_it(&Tpm::new(MS_KEY_STORAGE_PROVIDER));
+            try_it(MS_KEY_STORAGE_PROVIDER);
         }
 
         /// Only where there is one: `cargo test -- --ignored`.
         #[test]
         #[ignore = "needs a TPM"]
         fn keys_in_the_chip() {
-            try_it(&Tpm::new(MS_PLATFORM_CRYPTO_PROVIDER));
+            try_it(MS_PLATFORM_CRYPTO_PROVIDER);
         }
     }
 }

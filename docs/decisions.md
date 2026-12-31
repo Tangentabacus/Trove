@@ -351,7 +351,6 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 
 **Text only.** The editor changes text files up to 2 MB and keeps their encoding and line ends. Word and Excel files are shown and not changed: writing them without losing what the page does not understand takes a whole office program. *Simple.*
 
-
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.

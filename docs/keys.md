@@ -223,7 +223,7 @@ The signed message is `Trove computer 1`, a line feed, the stored hash of the to
 | `required` | Others are refused with `chip_required`, and so are apps before 0.7.0 |
 | `off` | The token is enough for all. What is known of the chips is kept for when it is turned on again |
 
-**Another chip.** After a repair, or when the chip was cleared, the app cannot prove itself any more. It shows that, sends nothing else, and asks the person to connect again with their key. That takes the place of the old device in the list. Or an admin uses `reset_chip`: the server forgets the chip, and the computer goes on by itself with the one it has now.
+**Another chip.** After a repair, or when the chip was cleared, the app cannot prove itself any more. It shows that, sends nothing else, and asks the person to connect again with their key. That takes the place of the old device in the list. Or an admin uses `reset_chip`: the server forgets the chip, and the computer goes on by itself with the one it has now. On computers that IT set up ([client.md §13](client.md#13-computers-that-it-sets-up)) nobody is asked for a key: an admin resets the chip, or IT installs the package with a new link.
 
 **A reset opens a door for a moment.** Until the computer has come back, the token alone is enough, and the first chip that comes with it is taken for the right one. The page says so, and to cut off a computer that may have been stolen or copied.
 

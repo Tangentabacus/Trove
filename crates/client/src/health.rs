@@ -170,6 +170,11 @@ pub fn look(f: &Facts, since: &mut Since) -> Value {
 pub fn locked(mut v: Value) -> Value {
     v["managed"] = true.into();
     for p in v["problems"].as_array_mut().into_iter().flatten() {
+        // Nobody there has a key.
+        if p["id"] == "chip_wrong" {
+            p["title"] = "The security chip of this computer is another one".into();
+            p["text"] = "So your server does not accept this computer. That happens after a repair, or when the disk moved to another computer. The files are still here.".into();
+        }
         let mut theirs = !p["versions"].as_array().is_none_or(Vec::is_empty);
         let all = p["actions"].as_array().cloned().unwrap_or_default();
         let kept: Vec<Value> = all
@@ -923,6 +928,10 @@ mod tests {
         let theirs = locked(state("attention", json!([p("unauthorized"), p("held|1")])));
         let v = combine(state("ok", none()), &theirs);
         assert_eq!(v["problems"][0]["actions"][0]["ask"], json!({"do": "sync", "everyone": true}));
+        let theirs = locked(state("attention", json!([p("chip_wrong")])));
+        let v = combine(state("ok", none()), &theirs);
+        assert!(!v["problems"].to_string().contains("\"pair\""), "{v}");
+        assert_eq!(v["problems"][0]["title"], "The security chip of this computer is another one");
         // Away from home, only the user's own folders reach the server.
         let mut mine = state("ok", none());
         mine["away"] = true.into();
