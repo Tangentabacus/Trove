@@ -543,7 +543,9 @@ fn run() -> Result<()> {
             Event::UserEvent(Do::Ask(id, v)) => {
                 if v["do"] == "choose_folder" {
                     // This one belongs to the window's thread.
-                    let mut d = rfd::FileDialog::new().set_title("Choose a folder");
+                    let many = v["many"] == true;
+                    let title = if many { "Choose one or more folders" } else { "Choose a folder" };
+                    let mut d = rfd::FileDialog::new().set_title(title);
                     if let Some(from) =
                         Path::new(v["from"].as_str().unwrap_or("")).ancestors().find(|p| p.is_dir())
                     {
@@ -552,7 +554,10 @@ fn run() -> Result<()> {
                     if let Some(s) = &shown {
                         d = d.set_parent(&s.window);
                     }
-                    app.post(Do::Answer(id, json!({"ok": d.pick_folder()})));
+                    app.post(Do::Answer(
+                        id,
+                        if many { json!({"ok": d.pick_folders()}) } else { json!({"ok": d.pick_folder()}) },
+                    ));
                 } else {
                     let a = app.clone();
                     std::thread::spawn(move || a.post(Do::Answer(id, a.ask(&v))));

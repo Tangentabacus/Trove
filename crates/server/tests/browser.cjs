@@ -15,6 +15,8 @@ let failed = 0;
   fs.mkdirSync(D + '/files/Existing/Sub', { recursive: true });
   fs.writeFileSync(D + '/files/Existing/a.txt', 'hello');
   fs.writeFileSync(D + '/files/Existing/Sub/b.md', '# b');
+  for (const f of ['Films', 'Music']) fs.mkdirSync(`${D}/files/${f}/Old`, { recursive: true });
+  fs.writeFileSync(D + '/files/Films/Old/one.txt', 'film');
   fs.mkdirSync(W + '/second');
   const srv = spawn(process.argv[2] ?? 'target/debug/trove-server', [], {
     env: { ...process.env, TROVE_DATA: D, TROVE_LISTEN: '127.0.0.1:8499', TROVE_SETUP_CODE: 'test-code-1234', TROVE_AWAY_CONTROL: TAILSCALE, TROVE_BACKUP: W + '/second' },
@@ -121,6 +123,43 @@ let failed = 0;
     await step('clash both', async () => {
       await up(`${W}/src/note.txt`);
       await p.click('dialog button:text-is("Keep both")');
+      await p.waitForSelector('.item:has-text("note (2).txt")');
+    });
+    await step('add several folders', async () => {
+      const family = p.url();
+      await p.click('.side button:has-text("Add folders")');
+      await p.click('dialog button[type=submit]');
+      await p.waitForSelector('dialog [role=alert]:not([hidden])');
+      await p.check('dialog label:has-text("All of them") input');
+      if (await p.locator('dialog .pick label input:checked').count() !== 3) throw Error('not all are ticked');
+      await p.uncheck('dialog .pick label:has-text("Existing") input');
+      await p.fill('dialog [aria-label="Name for Films"]', 'Cinema');
+      await p.fill('dialog [name=name]', 'Recipes');
+      await p.click('dialog button:has-text("Another new folder")');
+      await p.locator('dialog [name=name]').last().fill('Garden');
+      await shot(p, 'add-folders');
+      // One that cannot be added does not hold up the others, and can be tried again.
+      fs.renameSync(D + '/files/Films', W + '/films');
+      await p.click('dialog button:text-is("Add 4 folders")');
+      await p.waitForSelector('dialog .pick:has-text("Films") .bad:has-text("does not exist")');
+      if (await p.locator('dialog .good:text-is("Added")').count() !== 3) throw Error('the others were not added');
+      await shot(p, 'add-folders-one-failed');
+      fs.renameSync(W + '/films', D + '/files/Films');
+      await p.click('dialog button:text-is("Add")');
+      await p.waitForSelector('dialog', { state: 'detached' });
+      const side = await p.locator('.side a[href^="#/files/"]').allTextContents();
+      if (['Cinema', 'Family', 'Garden', 'Music', 'Recipes'].some(n => side.filter(s => s === n).length !== 1) || side.includes('Existing')) throw Error(side.join());
+      await p.click('.side a:has(span:text-is("Cinema"))');
+      await p.waitForSelector('.item:has-text("Old")');
+      // The rest of this test is about the first folders.
+      for (const n of ['Cinema', 'Garden', 'Music', 'Recipes']) await p.evaluate(async n => {
+        const { api } = await import('/lib.js');
+        await api('DELETE', `folders/${(await api('GET', 'folders')).items.find(f => f.name === n).folder_id}`);
+      }, n);
+      fs.rmSync(D + '/files/Garden', { recursive: true });
+      fs.rmSync(D + '/files/Recipes', { recursive: true });
+      await p.goto(family);
+      await p.reload();
       await p.waitForSelector('.item:has-text("note (2).txt")');
     });
     const names = () => p.locator('.item:not(.titles) .name').allTextContents();
@@ -350,7 +389,7 @@ let failed = 0;
     });
     await step('add folder', async () => {
       await p.click('.side button');
-      await p.selectOption('dialog select', { index: 1 });
+      await p.check('dialog .pick label:has-text("Existing") input');
       await p.click('dialog button[type=submit]');
       await p.waitForSelector('.item:has-text("a.txt")', { timeout: 15000 });
     });

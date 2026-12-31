@@ -255,15 +255,29 @@ const choose = async first => {
     key.append(h('div.note', h('p', 'For new folders from this computer, the server needs to know that you may add them. Paste your Trove key here to allow it once. The key is not saved.'),
       h('div.row', h('div.grow', input), button('Use key', async () => { await ask('key', { key: input.value }); can.yes = true; key.replaceChildren(); }))));
   }
-  const more = button('Another folder…', async () => {
-    const path = await ask('choose_folder', { from: 'C:\\', name: 'the folder to add' });
-    if (!path) return;
-    let problem = null;
-    try { await ask('check_place', { path, force: true }); } catch (e) { problem = e; }
-    if (problem) return void await tell('This folder cannot be used', problem.message);
-    const kind = path.split('\\').filter(Boolean).pop();
-    more.before(row({ kind, name: kind, path }, true));
+  // Two folders of one name could not both go to the suggested place on another computer.
+  const free = kind => {
+    const taken = new Set([...status.folders, ...p.folders, ...rows.map(r => r.about)].map(f => f.name.toLowerCase()));
+    let name = kind;
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${kind} ${n}`;
+    return name;
+  };
+  let from = 'C:\\';
+  const more = button('Choose folders…', async () => {
+    const paths = await ask('choose_folder', { from, many: true }) ?? [], bad = [];
+    for (const path of paths) {
+      const parts = path.split('\\').filter(Boolean), kind = parts.pop();
+      if (parts.length) from = parts.join('\\') + '\\';
+      const listed = rows.find(r => r.path.toLowerCase() === path.toLowerCase());
+      if (listed && !listed.tick.disabled) { listed.tick.checked = true; continue; }
+      try { await ask('check_place', { path, force: true }); } catch (e) { bad.push([path, e.message]); continue; }
+      if (listed) { listed.tick.disabled = false; listed.tick.checked = true; } else more.before(row({ kind, name: free(kind), path }, true));
+    }
+    if (bad.length) await box(close => [h('h2', bad.length > 1 ? 'These folders cannot be used' : 'This folder cannot be used'),
+      bad.map(([path, why]) => h('p', h('b.path', path), h('div', why))), h('div.actions', button('OK', () => close(), 'main'))]);
   });
+  const offered = folders.map(f => row(f, first)), theirs = [...rows];
+  const every = button('Tick all', () => { const on = theirs.some(r => !r.tick.checked && !r.tick.disabled); for (const r of theirs) if (!r.tick.disabled) r.tick.checked = on; }, 'plain');
   const start = button(first ? 'Start syncing' : 'Add', async () => {
     let bad = 0;
     const wanted = rows.filter(r => r.tick.checked && !r.done);
@@ -283,18 +297,18 @@ const choose = async first => {
           if (e.code !== 'in_use' || !await sure(`Use ${r.path}?`, [e.message + '.', 'Its files are compared with the server’s, and nothing is lost: where both have a different version, both are kept.'], 'Use it')) throw e;
           await ask('add_folder', { ...what, force: true });
         }
-        r.done = true; r.tick.disabled = true; r.note.replaceChildren();
+        r.done = true; r.tick.disabled = true; r.note.replaceChildren(h('div.soft.small', 'Added'));
       } catch (e) { bad++; r.note.replaceChildren(h('div.bad.small', e.message)); }
     }
     if (!bad) { await ask('setup_done'); view = null; await tick(); }
   }, 'main');
   list.append(...[
-    folders.length > 0 && h('h2', 'Folders on the server'), folders.map(f => row(f, first)),
+    folders.length > 0 && h('div.row', { style: 'align-items:baseline' }, h('h2.grow', 'Folders on the server'), folders.length > 1 && every), offered,
     shared.length > 0 && [h('h2', 'On this computer already, for everyone'), shared.map(f => h('div.card', h('div.row', h('div.grow', h('b', f.name), h('div.soft.small.path', f.path)), button('Open', () => ask('open_folder', { folder_id: f.folder_id, everyone: true }), 'plain'))))],
     h('h2', 'Folders on this computer'),
-    h('p.soft.small', 'These stay where they are. Trove keeps a copy on the server, and on your other computers if you add them there.'),
+    h('p.soft.small', 'These stay where they are. Trove keeps a copy on the server, and on your other computers if you add them there. You can choose several at once, with Ctrl or Shift.'),
     key, p.personal.map(f => row(f, false)), more].flat(2).filter(Boolean));
-  show('choose', h('h1', first ? 'What should be on this computer?' : 'Add a folder'), h('p', 'You can change this at any time.'), list,
+  show('choose', h('h1', first ? 'What should be on this computer?' : 'Add folders'), h('p', 'You can change this at any time.'), list,
     h('div.row', { style: 'margin-top:1.1rem' }, start, button(first ? 'Later' : 'Cancel', async () => { await ask('setup_done'); view = 'main'; shown = ''; await tick(); })));
 };
 
@@ -454,7 +468,7 @@ const overview = s => {
     s.away?.address && s.away.possible && !s.away.on && !s.away.seen && s.away.works !== true && h('div.note', h('div.row', h('div.grow', h('b', 'Keep syncing away from home'), h('div.small', 'Your server can be reached from anywhere. Setting up this computer takes a minute.')),
       button('Not now', async () => { await ask('away_seen'); await tick(); }, 'plain'), button('Set up', away, 'main'))),
     ...s.folders.map(folder),
-    s.server && h('div.row', button('Add a folder', () => choose(false)), button('Check everything now', async () => { await ask('sync'); await tick(); }), button('Settings', () => settings(status)),
+    s.server && h('div.row', button('Add folders', () => choose(false)), button('Check everything now', async () => { await ask('sync'); await tick(); }), button('Settings', () => settings(status)),
       g.ignored > 0 && button(`Show ${count(g.ignored, 'ignored file')}`, async () => { await ask('ignore_nothing'); await tick(); }, 'plain')),
     ...(s.news.length ? [h('h2', 'Recently'), h('div.card.events', s.news.slice(0, 15).map(n => h('div.event.small', h('span.soft', WHAT[n.what] ?? n.what), h('span.grow', { title: `${n.folder}/${n.path}` }, n.path), h('span.soft', clock(n.at)))))] : []),
     h('h2', 'Server'),
