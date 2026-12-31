@@ -142,6 +142,7 @@ let failed = 0;
       fs.renameSync(D + '/files/Films', W + '/films');
       await p.click('dialog button:text-is("Add 4 folders")');
       await p.waitForSelector('dialog .pick:has-text("Films") .bad:has-text("does not exist")');
+      await p.waitForSelector('dialog button:text-is("Close"):enabled');
       if (await p.locator('dialog .good:text-is("Added")').count() !== 3) throw Error('the others were not added');
       await shot(p, 'add-folders-one-failed');
       fs.renameSync(W + '/films', D + '/files/Films');
