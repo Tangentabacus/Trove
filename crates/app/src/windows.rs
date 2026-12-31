@@ -257,6 +257,8 @@ impl App {
             let theirs = all[list].as_array().cloned().unwrap_or_default();
             let theirs = theirs.into_iter().map(|mut f| {
                 f["everyone"] = true.into();
+                // IT looks after them, so the page offers nothing that would be refused.
+                f["managed"] = all["managed"].clone();
                 f
             });
             if let Some(l) = mine[list].as_array_mut() {
@@ -266,6 +268,7 @@ impl App {
         if let Some(l) = mine["news"].as_array_mut() {
             l.sort_by_key(|n| std::cmp::Reverse(n["at"].as_i64()));
         }
+        mine["managed"] = all["managed"].clone();
         mine["health"] = health::combine(mine["health"].take(), &all["health"]);
         s
     }
