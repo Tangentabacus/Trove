@@ -61,6 +61,12 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses sources
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: away/go.mod
+          cache-dependency-path: away/go.sum
+      - name: Every library is in the file with the licence texts
+        run: deploy/licences.py --check
 
   # Finds out before a release whether its updates will be accepted. Pull requests from forks get no secrets.
   update-key:

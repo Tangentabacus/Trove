@@ -164,7 +164,7 @@ From the owner, 2026-12-29 and 2026-12-30: anyone may use Trove for free, for an
 | Programs for each platform, with checksums | GitHub Releases |
 | Unraid template | Community Applications later. Until then, added by hand |
 
-Nothing personal or secret goes into the code, the history, the image or the logs of a build. Dependencies must have licences that allow them to be part of a program under this licence: permissive ones, and no GPL or AGPL. *Simple, secure.*
+Nothing personal or secret goes into the code, the history, the image or the logs of a build. Dependencies must have licences that allow them to be part of a program under this licence: permissive ones, and no GPL or AGPL. Their texts come with every program in `THIRD-PARTY-LICENSES.txt`, which `deploy/licences.py` writes. *Simple, secure.*
 
 ### D30. Connecting starts in the app
 From the owner, 2026-12-29: finding the link on the server's page was not obvious. The app now asks for the address, which people know, and the browser hands the link over by itself. The long keys stay, and nobody has to copy one from place to place. QR codes are gone, because nothing that runs Trove could scan them. *Simple, secure.*
