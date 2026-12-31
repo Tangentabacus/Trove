@@ -95,6 +95,15 @@ impl Shared {
         let c = lock(&self.config);
         c.folders.iter().find(|f| f.folder_id == folder)?.everyone.as_ref()?.free_after
     }
+    /// Notes whether the server is there, and what is wrong. A connection that was given up may find out late
+    /// that its server is gone, and has no say about the one that took its place.
+    fn reached(&self, link: Option<&Link>, online: bool, problem: (String, String)) {
+        let mut p = lock(&self.problem);
+        if link.is_none_or(|l| !l.stop.load(Ordering::Relaxed)) {
+            self.online.store(online, Ordering::Relaxed);
+            *p = problem;
+        }
+    }
     pub fn state_file(&self, folder: &str) -> PathBuf {
         self.home.join("folders").join(format!("{folder}.db"))
     }
@@ -297,10 +306,9 @@ impl Engine {
         old.iter().for_each(Handle::halt);
         drop(old);
         lock(&self.shared.tells).clear();
-        self.shared.online.store(false, Ordering::Relaxed);
         self.shared.streaming.store(false, Ordering::Relaxed);
         *lock(&self.shared.me) = Value::Null;
-        *lock(&self.shared.problem) = ("connecting".into(), String::new());
+        self.shared.reached(None, false, ("connecting".into(), String::new()));
         let c = lock(&self.shared.config).clone();
         let Some(s) = &c.server else { return Ok(()) };
         let net = Arc::new(self.net_of(s));
@@ -1669,8 +1677,7 @@ fn listen(shared: &Shared, link: &Link) {
     while !link.stop.load(Ordering::Relaxed) {
         let fail = match look_up(shared, &link.net) {
             Ok(()) => {
-                shared.online.store(true, Ordering::Relaxed);
-                *lock(&shared.problem) = Default::default();
+                shared.reached(Some(link), true, Default::default());
                 if !said.is_empty() {
                     shared.log("the server is back");
                     said.clear();
@@ -1691,9 +1698,8 @@ fn listen(shared: &Shared, link: &Link) {
             // One lost stream is not a lost server. The next round finds out.
             let again = look_up(shared, &link.net);
             if again.is_err() {
-                shared.online.store(false, Ordering::Relaxed);
                 let (code, words) = refused(f.clone());
-                *lock(&shared.problem) = (code.into(), words.clone());
+                shared.reached(Some(link), false, (code.into(), words.clone()));
                 if said != words {
                     shared.log(&words);
                     said = words;
