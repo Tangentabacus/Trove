@@ -360,7 +360,7 @@ const choose = async (first, wanted) => {
   const offered = own ? [] : folders.map(f => row(f, !!first || f.folder_id === wanted)), theirs = [...rows];
   const every = button('Tick all', () => { const on = theirs.some(r => !r.tick.checked && !r.tick.disabled); for (const r of theirs) if (!r.tick.disabled) r.tick.checked = on; }, 'plain');
   // What another program looks after already is left to it, and not even offered.
-  const kept = f => f.looked_after ?? (f.path.startsWith('\\\\') ? { by: '' } : null);
+  const kept = f => f.looked_after ?? (f.network ? { by: '' } : null);
   const usable = p.personal.filter(f => !kept(f) && (!f.problem || f.problem_code === 'in_use'));
   const important = usable.filter(f => ['Desktop', 'Documents', 'Pictures'].includes(f.kind)), programs = p.backup_programs ?? [];
   const done = async () => { if (first === 'server') return choose('own'); await ask('setup_done'); view = null; await tick(); };

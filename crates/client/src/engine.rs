@@ -892,7 +892,7 @@ impl Engine {
                 json!({
                     "kind": kind, "path": path, "name": server_name, "folder_id": there.map(|f| &f["folder_id"]),
                     "problem": problem.as_ref().map(|p| &p.1), "problem_code": problem.as_ref().map(|p| p.0),
-                    "looked_after": system::looked_after(&path),
+                    "looked_after": system::looked_after(&path), "network": system::on_network(&path),
                 })
             })
             .collect();

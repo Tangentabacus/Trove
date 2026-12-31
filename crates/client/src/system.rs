@@ -132,7 +132,7 @@ pub fn backup_programs() -> Vec<&'static str> {
 }
 
 #[cfg(windows)]
-pub use os::{autostart, console, idle_for, keep_awake, on_mains, personal};
+pub use os::{autostart, console, idle_for, keep_awake, on_mains, on_network, personal};
 
 #[cfg(windows)]
 mod os {
@@ -151,6 +151,7 @@ mod os {
         Storage::CloudFilters::{
             CF_SYNC_ROOT_INFO_PROVIDER, CF_SYNC_ROOT_PROVIDER_INFO, CfGetSyncRootInfoByPath,
         },
+        Storage::FileSystem::GetDriveTypeW,
         System::{
             Com::CoTaskMemFree,
             Console::{ATTACH_PARENT_PROCESS, AttachConsole},
@@ -159,6 +160,7 @@ mod os {
                 SetThreadExecutionState,
             },
             SystemInformation::GetTickCount,
+            WindowsProgramming::DRIVE_REMOTE,
         },
         UI::{
             Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
@@ -232,6 +234,20 @@ mod os {
             ("synology", "Synology Drive"),
         ];
         Some(known.iter().find(|(k, _)| name.contains(k)).map_or("Another sync program", |k| k.1))
+    }
+
+    /// Whether a directory is on another computer, also behind a letter such as `Z:`.
+    pub fn on_network(path: &Path) -> bool {
+        use std::path::{Component, Prefix};
+        let Some(Component::Prefix(p)) = path.components().next() else { return false };
+        match p.kind() {
+            Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
+            Prefix::Disk(d) | Prefix::VerbatimDisk(d) => {
+                let root = [d.into(), u16::from(b':'), u16::from(b'\\'), 0];
+                unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+            }
+            _ => false,
+        }
     }
 
     /// Keeps the computer from going to sleep by itself, for as long as this thread lives.
@@ -332,6 +348,9 @@ mod os {
             .map(|n| (n, user_dir().join(n)));
         all.into_iter().filter(|(_, p)| p.is_dir()).collect()
     }
+    pub fn on_network(_: &Path) -> bool {
+        false
+    }
     pub fn keep_awake(_: bool) {}
     pub fn on_mains() -> bool {
         true
@@ -345,7 +364,7 @@ mod os {
     }
 }
 #[cfg(not(windows))]
-pub use os::{autostart, console, idle_for, keep_awake, on_mains, personal};
+pub use os::{autostart, console, idle_for, keep_awake, on_mains, on_network, personal};
 
 #[cfg(test)]
 mod tests {
