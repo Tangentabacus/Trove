@@ -10,7 +10,9 @@ There are no accounts. A key is both the identity and the permission.
 | `trd_` | Device token | Until revoked; browser tokens expire after 12 idle hours |
 | `trh_` | Handoff code, to add a browser or a computer | One use; 60 seconds for a browser, 10 minutes for a computer |
 | `tre_` | Code that sets up many computers with one key (§4) | Until ended or replaced |
+| `trs_` | What a computer gets for proving itself with its security chip (§10) | 1 hour |
 | `trq_` | Token of a request for a new key; it collects the key once an admin has approved | 7 days |
+| `trb_` | Says that a browser has given a code from a phone (§11). Opens nothing by itself | 90 days after the last sign-in |
 | `trl_` | Content link code, for one file or directory | 1 hour |
 
 All have the same form: the prefix, 32 characters of secret, and 4 of checksum.
@@ -44,7 +46,8 @@ Two independent parts.
 
 | Scope | Allows |
 |---|---|
-| `admin` | Keys, devices, folders, access and settings, and `viewer` on every folder. Includes the others |
+| `super` | The super admin alone, together with `admin` |
+| `admin` | Keys, devices, folders, access and settings, and `viewer` on every folder. Includes the ones below |
 | `audit.read` | Read-only view of the whole server: every event, key, device, folder and setting. No file contents, no secrets |
 | `config.write` | Change settings |
 | `folders.create` | Create folders, which the key then owns. For people who sync their own Desktop and Documents. Their sync devices can do so too |
@@ -52,6 +55,32 @@ Two independent parts.
 Any key can always see itself, its own devices and its own events. An admin can open every file, and downloads are logged. To change files, an admin grants itself a role, which is logged too ([D10](decisions.md#d10-an-admin-sees-everything)). `get_self` and `list_folders` show only roles that were granted. Computers connected with an admin key sync only the folders that key has a role on.
 
 Permissions are checked on every request against current data, so changes take effect at once.
+
+### The super admin
+
+Every server has exactly one super admin. It is a key with the scope `super`, which only setup, `create_super_admin` and the command on the server can make. It runs the server and is nobody's own key:
+
+- It has no folders, and nobody can give it one. No computer can be connected with it, and it cannot get a link for many computers. A folder that it creates belongs to whoever it names as the owner.
+- It cannot be revoked, and its scopes cannot change.
+- Its key opens nothing by itself. It signs in on the web page, together with a code from a phone (§11).
+- A page that it is signed in to ends after 15 minutes without use, and after 12 hours in any case. What a page asks for by itself is no use.
+- Each sign-in, each failed attempt and each new key from the command line goes out as an alert.
+
+An **admin** is a person: any key can have the scope `admin` beside its own folders and computers. Admins see and manage all users, computers, folders and files. Only the super admin can:
+
+| What | Operations |
+|---|---|
+| Give or take the scope `admin` | `create_key` and `update_key` with `scopes` |
+| Change, reset or cut off another admin | `update_key`, `roll_key`, `revoke_key`, `create_deploy_link`, `remove_deploy_link`, `approve_key_request`, `remove_code`, and `update_device`, `revoke_device` and `reset_chip` for their computers |
+| Change what protects the server | `update_config` with `chip_check`, `trusted_proxies`, `tls_names` or `event_retention_days` |
+| Decide where the backup goes, turn it off, or bring the server back from it | `set_backup`, `remove_backup`, `restore_backup` |
+| Open the server to other networks | `update_away` |
+
+So a stolen key of an admin cannot lock anybody else out for good, lead the backup elsewhere, or erase the traces. Colors and groups are only for looks, so every admin can change them for everybody. One function decides this for every request before it runs, whatever way it came in (`only` in `crates/server/src/superadmin.rs`).
+
+**Servers from before 0.7.0** have no super admin at first, and everything goes on as it was: their admins may do all of the above. The dashboard offers to make a super admin. It shows the key first, and puts it in force only when the person says that they saved it. All admins stay admins with their files and computers.
+
+A restore keeps the super admin, its key and its phone as they are now, and nobody who lost the scope `admin` gets it back that way.
 
 ### Sharing one file or directory
 
@@ -103,7 +132,7 @@ At most two secrets are valid at once. Rolling again during a grace period ends 
 
 **A computer was stolen?**
 
-1. Cut it off on the page Keys and computers. It cannot sync from then on, and neither can computers that were added from it.
+1. Cut it off on the page Computers. It cannot sync from then on, and neither can computers that were added from it.
 2. If a key was stored on it, for example in a password manager that was open, roll that key with `revoke_devices: true`.
 3. Look at the computers and the events since the theft. What was deleted or changed can be brought back: [storage.md §5](storage.md#5-old-versions-and-trash).
 4. The files on it are as safe as its disk. Only encryption by the system, such as BitLocker, protects them, and it has to be on before.
@@ -122,9 +151,9 @@ At most two secrets are valid at once. Rolling again during a grace period ends 
 | Flood the admin | At most 5 open requests from one address and 50 in all, and each ends after 7 days |
 | Collect a key that is not theirs | The token has 160 random bits |
 
-**An emergency key** is an ordinary second key with the `admin` scope, printed and locked away. While only one key has that scope, the dashboard offers to make one. It is as powerful as any admin key, so it is worth as much care.
+**Lost the super admin's key or phone?** `trove-server recover-super-admin` prints a new key at once, also while the server runs; in Docker, `docker exec trove /trove-server recover-super-admin`. It ends the old key, the super admin's open pages and the codes from the old phone, and touches no file and no other user. It asks nothing back, because whoever can run it has the data directory and with it everything already. It cannot be reached over the network. It is logged, and it goes out as an alert, so that it does not happen unnoticed. On a server without a super admin, it makes one. The name it had before 0.7.0, `new-admin-key`, does the same.
 
-**Lost every admin key?** `trove-server new-admin-key` creates one, also while the server runs; in Docker, `docker exec trove /trove-server new-admin-key`. It cannot be reached over the network. It needs access to the data directory, which already implies full control. This, `trove-server restore`, `trove-server read-backup` and `trove-server add-library` are the only actions outside the API.
+This, `trove-server restore`, `trove-server read-backup` and `trove-server add-library` are the only actions outside the API.
 
 ## 4. Lifecycle of a device
 
@@ -133,11 +162,11 @@ At most two secrets are valid at once. Rolling again during a grace period ends 
 | Kind | Used by | Scopes | Ends |
 |---|---|---|---|
 | `sync` | The client | None | On revocation |
-| `browser` | The dashboard | The key's | After 12 idle hours, on sign-out or on revocation |
+| `browser` | The dashboard | The key's | After 12 idle hours, on sign-out or on revocation. For the super admin after 15 idle minutes |
 | `direct` | API calls made with the key secret | The key's | With the key |
 | `library` | The server's own disk | None | Never; one, built in |
 
-A device always has exactly its key's folder roles. A `sync` token never expires, so a computer stays connected until someone decides otherwise. The client forgets the key secret after registering and keeps only the token ([client.md §4](client.md#4-staying-connected)).
+A device always has exactly its key's folder roles. A `sync` token never expires, so a computer stays connected until someone decides otherwise. Where the computer has a security chip, the token works only together with it (§10). The client forgets the key secret after registering and keeps only the token ([client.md §4](client.md#4-staying-connected)).
 
 A `sync` device may be marked `shared`, meaning that several people on that computer use it ([client.md §3](client.md#3-shared-computers)).
 
@@ -163,7 +192,7 @@ While no key exists, the server is in setup mode. Everything answers `setup_requ
 
 1. The server prints a setup code to its log: 8 characters, new at each start. `TROVE_SETUP_CODE` sets it in advance. A native install shows it on screen.
 2. The wizard ([platforms.md §1](platforms.md#setup)) sends the code to `check_setup`, which reports what the server found and suggests an answer for each step.
-3. `run_setup` applies the answers, creates an admin key and the first folder, owned by that key, and returns the key.
+3. `run_setup` applies the answers, creates a key for the first user, who is an admin, the first folder, owned by that key, and the key of the super admin. It returns both keys.
 4. The address given for other computers is added to `tls_names` (§7).
 5. Setup mode ends for good. Later calls get `setup_done`.
 
@@ -203,3 +232,52 @@ Behind a reverse proxy every request appears to come from the proxy. Forwarded h
 ## 9. Room for profiles (v2)
 
 A profile will be a row that keys point to. Nothing else changes: permissions stay on keys, and events already record `key_id`. Using one team folder from a shared computer does not wait for profiles. Only naming the person does.
+
+## 10. Security chips
+
+A token is only data. Whoever copies the disk of a computer, or its backup, has the token too. So where a computer has a security chip (TPM 2.0), the token is tied to it. Nobody has to do anything for that.
+
+1. The app has the chip make a private key. It cannot be taken out of the chip, not even by an administrator.
+2. The app asks for a random challenge with `get_challenge`, and signs it. With `prove_device` it sends the signature, and the first time also the public key, which the server keeps with the device.
+3. The answer is a session, `trs_…`, which opens everything that the token opened before. It lasts an hour and lives only in memory, on both sides. Then the app proves itself again.
+
+Once the server knows the chip, the token alone gets nothing but a challenge.
+
+The signed message is `Trove computer 1`, a line feed, the stored hash of the token (32 bytes) and the challenge as text. So a signature is good for one computer on one server, and a challenge for one attempt within a minute. The signature is ECDSA with P-256 and SHA-256, as `r` and `s`.
+
+| Setting `chip_check` | Meaning |
+|---|---|
+| `on`, the default | Computers with a chip are tied to it. Others use the token alone, and the page Computers does not show them as verified |
+| `required` | Others are refused with `chip_required`, and so are apps before 0.7.0 |
+| `off` | The token is enough for all. What is known of the chips is kept for when it is turned on again |
+
+**Another chip.** After a repair, or when the chip was cleared, the app cannot prove itself any more. It shows that, sends nothing else, and asks the person to connect again with their key. That takes the place of the old device in the list. Or an admin uses `reset_chip`: the server forgets the chip, and the computer goes on by itself with the one it has now. On computers that IT set up ([client.md §13](client.md#13-computers-that-it-sets-up)) nobody is asked for a key: an admin resets the chip, or IT installs the package with a new link.
+
+**A reset opens a door for a moment.** Until the computer has come back, the token alone is enough, and the first chip that comes with it is taken for the right one. The page says so, and to cut off a computer that may have been stolen or copied.
+
+**What it does not do**
+
+- It proves which computer it is, and not who sits at it. A stolen, unlocked laptop works until it is cut off.
+- A program that runs as the same user can have the chip sign, or read the session from memory. That needs the computer itself.
+- The server cannot tell a chip from a program that acts like one. `required` keeps out computers whose app finds no chip, and not somebody who has a valid key and writes an app of their own.
+- An older app that takes the place of a newer one does not know about the chip and is refused. Updating it or connecting again helps.
+- Keys, browsers and programs that use the API are not tied to anything.
+
+## 11. Codes from a phone
+
+A key is long and cannot be guessed, but it can be found. With this, whoever has the key also needs a code from an authenticator app (TOTP, RFC 6238: six digits, 30 seconds, HMAC-SHA1, which is what all such apps have in common). Passkeys would be more comfortable, but browsers refuse them for a server with a certificate of its own making or without a name.
+
+| | Asked for a code |
+|---|---|
+| The super admin | At every sign-in, and once for each thing that only it can do (§2). One code never covers two |
+| Everybody else, if they turned codes on | In a browser that is new, and before connecting a computer, making, replacing or ending keys, cutting off a computer, removing a folder, purging, and changing settings, alerts or the backup. One code covers the next 10 minutes |
+| Computers that sync, links for many computers, scripts with a key that has no codes | Never |
+
+- **Turning it on.** `begin_code` gives a secret and its QR code. Nothing counts until a code from the phone has come back through `confirm_code`. It then returns 8 recovery codes, each of which works once in place of the phone.
+- **In a page.** An operation that needs a code answers `code_required` and does nothing. The page asks, sends the code with `confirm_code`, and repeats the request. If an action of the super admin fails, its code is not used up.
+- **A known browser** gets a token, `trb_…`, when it gives a code. It keeps it for 90 days after the last sign-in. The token only saves the question: it opens nothing without the key. The super admin's browsers are never remembered.
+- **The key alone.** With codes on, a key by itself can do nothing but sign in. A program gets a key of its own.
+- **Guessing.** A code works once. After 5 wrong ones, the key has to wait 15 minutes, then 30, up to a day. Pages and computers that are signed in go on meanwhile.
+- **Lost phone.** A recovery code, or an admin turns the codes off with `remove_code`. For an admin's codes, that takes the super admin, and for the super admin's the command on the server (§3).
+
+The server has to know the secret to check the codes, so it is in the database as it is. Whoever can read the database could make codes, but they have no key, because of keys there are only hashes.

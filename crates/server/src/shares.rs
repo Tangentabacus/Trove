@@ -161,7 +161,8 @@ pub fn held(c: &Connection, key: &str) -> Result<Held> {
 
 pub fn list_people(call: &Call, c: &Connection) -> Result<Value> {
     let mut q = c.prepare(
-        "SELECT key_id, label FROM key WHERE revoked_at IS NULL AND key_id<>?1 AND key_id<>?2 ORDER BY label COLLATE NOCASE",
+        "SELECT key_id, label FROM key WHERE revoked_at IS NULL AND key_id<>?1 AND key_id<>?2
+         AND scopes NOT LIKE '%\"super\"%' ORDER BY label COLLATE NOCASE",
     )?;
     let rows = q.query_map([crate::db::SERVER_KEY, &call.who().key_id], |r| {
         Ok(json!({"key_id": r.get::<_, String>(0)?, "label": r.get::<_, String>(1)?}))

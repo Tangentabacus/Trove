@@ -79,6 +79,8 @@ Send `Authorization: Bearer <your key>` with each request. Start with get_self t
 
 **A laptop was lost.** revoke_device for that device only. It also cuts off devices added from it, which get_device lists. Files already on it stay there.
 
+**A computer asks for its key again after a repair.** Its security chip is another one. If its owner confirms the repair, reset_chip, and it goes on by itself. If the computer may have been stolen or copied, revoke_device instead.
+
 **Undo a bad edit.** list_versions, then restore_entry with the version_id. What was current is kept as a version. Edits made directly on the server's disk leave no old version.
 
 **Sync a directory that already exists on the server.** list_directories, then create_folder with directory set to it. Nothing is copied. It needs admin.

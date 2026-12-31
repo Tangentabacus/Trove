@@ -49,7 +49,8 @@ The first visit to the server opens a wizard that asks only what it cannot decid
 | 3. Where files live | Which disk or directory | The best place found, with free space shown for each. Warns in plain words about a poor choice, such as a database on a network share |
 | 4. First folder | A new folder, or an existing directory to use as it is | A new folder called "Files" |
 | 5. Keeping old files | Days to keep deleted files and old versions, and space to leave free | 30 days; 10 GB, or 5% of a small disk |
-| 6. Your key | Confirm it has been saved | The key and a download button. Connecting the first computer comes next |
+| 6. Your key | Confirm it has been saved | The key and a download button |
+| 7. The key of the super admin | Confirm it has been saved | The key and a download button. Connecting the first computer comes next |
 
 - **A check runs first.** The wizard reports what it found: writable storage, free space, clock, memory, and whether file events work. Each problem comes with what to do about it. Only a problem that would lose data stops setup.
 - **In a container**, Trove cannot reach a directory that was not mounted. The wizard lists what is mounted, and shows the exact setting to add for anything else, worded for Unraid, Synology or plain Docker as detected.

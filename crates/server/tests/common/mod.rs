@@ -70,8 +70,25 @@ impl World {
         let admin = Client::new(&server, "");
         World { addr: server.addr, dir, admin, server: Some(server), folder: String::new() }
     }
-    /// A server with an admin key and one folder, "Files".
+    /// A server with an admin key and one folder, "Files". It has no super admin, like one from before 0.7, so
+    /// this admin may do everything.
     pub async fn new() -> World {
+        let w = World::with_super_admin().await.0;
+        w.without_super_admin();
+        w
+    }
+    pub fn without_super_admin(&self) {
+        self.db()
+            .execute_batch(
+                "CREATE TEMP TABLE t AS SELECT key_id FROM key WHERE scopes LIKE '%\"super\"%';
+                 DELETE FROM key_secret WHERE key_id IN (SELECT key_id FROM t);
+                 DELETE FROM device WHERE key_id IN (SELECT key_id FROM t);
+                 DELETE FROM key WHERE key_id IN (SELECT key_id FROM t);",
+            )
+            .unwrap();
+    }
+    /// The same, as it is from 0.7 on, and the key of the super admin.
+    pub async fn with_super_admin() -> (World, String) {
         let mut w = World::bare().await;
         let v = w
             .admin
@@ -80,7 +97,7 @@ impl World {
         w.admin.token = v["secret"].as_str().unwrap_or_else(|| panic!("{v}")).into();
         w.folder = v["access"][0]["folder_id"].as_str().unwrap().into();
         w.ready(&w.folder.clone()).await;
-        w
+        (w, v["super_admin_key"].as_str().unwrap().into())
     }
     pub fn files(&self) -> PathBuf {
         self.dir.0.join("data/files/Files")
@@ -286,4 +303,52 @@ pub async fn send(conn: &mut Conn, r: Request<Full<Bytes>>) -> Answer {
 
 pub fn ulid() -> String {
     id::new("", now_ms())
+}
+
+/// What an authenticator app does with the secret it was shown.
+pub struct Phone {
+    secret: Vec<u8>,
+    /// Each code works once, so tests move on by a step. The server takes the next one too.
+    last: i64,
+}
+impl Phone {
+    pub fn scan(v: &Value) -> Phone {
+        let bits: String = v["secret"]
+            .as_str()
+            .unwrap()
+            .bytes()
+            .map(|c| format!("{:05b}", if c < b'A' { c - b'2' + 26 } else { c - b'A' }))
+            .collect();
+        let secret = (0..bits.len() / 8).map(|i| u8::from_str_radix(&bits[i * 8..i * 8 + 8], 2).unwrap());
+        assert!(v["uri"].as_str().unwrap().starts_with("otpauth://totp/Trove:"));
+        let qr = v["qr"].as_array().unwrap();
+        assert!(qr.len() > 20 && qr.iter().all(|r| r.as_str().unwrap().len() == qr.len()));
+        Phone { secret: secret.collect(), last: 0 }
+    }
+    pub fn code(&mut self) -> String {
+        self.last = (now_ms() / 30_000 - 1).max(self.last + 1);
+        format!("{:06}", trove_server::codes::code_at(&self.secret, self.last))
+    }
+}
+/// Lets the server forget which codes were used, as if time had passed.
+pub fn later(w: &World, p: &mut Phone) {
+    w.db().execute("UPDATE second_factor SET last_step=0", []).unwrap();
+    p.last = 0;
+}
+
+pub async fn page(w: &World, key: &str, more: Value) -> Answer {
+    let mut body = json!({"kind": "browser", "name": "a page"});
+    body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    w.admin.with(key).call("POST", "/api/v1/devices", body).await
+}
+/// Signs the super admin in for the first time.
+pub async fn first(w: &World, key: &str) -> (Client, Phone, Vec<String>) {
+    let mut phone = Phone::scan(&w.admin.with(key).post("/api/v1/self/code", json!({})).await);
+    let v = page(w, key, json!({"code": phone.code()})).await.json();
+    let codes = v["recovery_codes"].as_array().unwrap_or_else(|| panic!("{v}")).iter();
+    let codes = codes.map(|c| c.as_str().unwrap().to_string()).collect();
+    (w.admin.with(v["token"].as_str().unwrap()), phone, codes)
+}
+pub async fn confirm(c: &Client, p: &mut Phone) {
+    c.post("/api/v1/self/code/confirm", json!({"code": p.code()})).await;
 }

@@ -3,10 +3,11 @@
 use crate::{
     app::App,
     auth::{self, Caller, Via},
+    chip, codes,
     error::{ApiError, Code, Result},
     event::{Actor, Event},
     ops::{self, Call, Operation, Run},
-    shares, web,
+    shares, superadmin, web,
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited, combinators::UnsyncBoxBody};
@@ -274,7 +275,18 @@ async fn handle(app: &Arc<App>, req: Request<Incoming>, ip: IpAddr, request_id: 
             .and_then(|v| v.split_once(' '))
             .filter(|(kind, _)| kind.eq_ignore_ascii_case("bearer"))
             .map(|(_, t)| t.trim().to_string());
-        Some(sign_in(app, token, app_version(&head.headers), ip, request_id, op, now).await?)
+        Some(
+            sign_in(
+                app,
+                token,
+                (app_version(&head.headers), head.headers.contains_key("x-trove-used")),
+                ip,
+                request_id,
+                op,
+                now,
+            )
+            .await?,
+        )
     };
     let actor = match &who {
         Some(w) => w.actor(ip, request_id, op.name),
@@ -308,7 +320,7 @@ pub fn note_failure(app: &App, op: &'static Operation, actor: &Actor, ip: IpAddr
 async fn sign_in(
     app: &Arc<App>,
     token: Option<String>,
-    version: Option<&str>,
+    (version, used): (Option<&str>, bool),
     ip: IpAddr,
     request_id: &str,
     op: &'static Operation,
@@ -331,9 +343,17 @@ async fn sign_in(
             Err(ApiError::of(Code::Unauthorized))
         }
         Ok(w) => {
-            w.seen(app, &w.actor(ip, request_id, op.name), version, now);
+            let actor = w.actor(ip, request_id, op.name);
+            if let Err(e) = chip::admit(app, &w, op.name) {
+                if let Some((reason, _)) = &e.denied {
+                    auth::log_denied(app, &actor, ip, reason, None, now);
+                }
+                return Err(e);
+            }
+            w.seen(app, &actor, version, used, now);
             Ok(w)
         }
+        Err(auth::SESSION_OVER) => Err(ApiError::of(Code::SessionExpired)),
         Err(reason) => {
             auth::log_denied(app, &anonymous, ip, reason, None, now);
             Err(ApiError::of(Code::Unauthorized))
@@ -372,9 +392,14 @@ async fn answer(
     };
     if let Run::Raw(run) = op.run {
         let args = op.check(args)?;
-        let mut call = Call { app: app.clone(), op, who, actor, args, now, scope: None };
+        let mut call = Call { app: app.clone(), op, who, actor, args, now, scope: None, coded: false };
         let call = blocking(move || permit(&mut call).map(|()| call)).await?;
-        return run(call, Body { inner: Some(body), headers, idem }).await;
+        let coded = call.coded.then(|| call.who().device_id.clone());
+        let done = run(call, Body { inner: Some(body), headers, idem }).await;
+        if let (Some(d), Err(_)) = (coded, &done) {
+            app.codes.give_back(&d, now);
+        }
+        return done;
     }
     let takes_body = op.params.iter().any(|p| p.at == ops::At::Body);
     let bytes = if takes_body { read(body, JSON_LIMIT).await? } else { Bytes::new() };
@@ -395,11 +420,15 @@ async fn answer(
         }
     }
     let args = op.check(args)?;
-    let mut call = Call { app: app.clone(), op, who, actor, args, now, scope: None };
+    let mut call = Call { app: app.clone(), op, who, actor, args, now, scope: None, coded: false };
     let started = std::time::Instant::now();
     let v = blocking(move || {
         permit(&mut call)?;
-        run(&call, idem)
+        let done = run(&call, idem);
+        if call.coded && done.is_err() {
+            call.app.codes.give_back(&call.who().device_id, now);
+        }
+        done
     })
     .await;
     app.db.meter.answered(started.elapsed());
@@ -409,14 +438,28 @@ async fn answer(
 /// Checks scope and role on current data. A share is replaced by the folder it is from and its limits.
 pub fn permit(call: &mut Call) -> Result<()> {
     let Some(w) = &call.who else { return Ok(()) };
+    let only = call.app.db.read(|c| {
+        let only = superadmin::only(call, c, w)?;
+        if only && !superadmin::may(c, w)? {
+            return Err(superadmin::refused("do this"));
+        }
+        Ok(only)
+    })?;
     let folder = call.text("folder_id").filter(|_| call.op.path.contains("{folder_id}"));
     if let Some(id) = folder.filter(|id| shares::is_share(id)) {
-        let s = call.app.db.read(|c| shares::enter(c, call.op, &w.key_id, id))?;
+        let s = call.app.db.read(|c| {
+            codes::ask(call, c, w, only)?;
+            shares::enter(c, call.op, &w.key_id, id)
+        })?;
         call.args.insert("folder_id".into(), s.folder.clone().into());
         call.scope = Some(s);
         return Ok(());
     }
-    call.app.db.read(|c| call.op.who.check(c, w, folder))
+    call.coded = call.app.db.read(|c| {
+        call.op.who.check(c, w, folder)?;
+        codes::ask(call, c, w, only)
+    })?;
+    Ok(())
 }
 
 /// Runs an operation that takes and returns JSON, and logs the call if nothing else does.
@@ -438,7 +481,9 @@ pub fn run(call: &Call, idem: Option<Idem>) -> Result<Value> {
 pub fn log_call(call: &Call) {
     if call.who.is_some() && call.op.logged() {
         let mut shown = call.args.clone();
-        shown.retain(|k, _| !matches!(k.as_str(), "code" | "content" | "email" | "push"));
+        shown.retain(|k, _| {
+            !matches!(k.as_str(), "code" | "key" | "known_browser" | "content" | "email" | "push")
+        });
         // What was asked for, because the caller can read this and may not know the folder.
         if let Some(s) = &call.scope {
             shown.insert("folder_id".into(), s.id.clone().into());
@@ -489,6 +534,7 @@ pub fn write(
                 actor: call.actor.clone(),
                 args: call.args.clone(),
                 now: call.now,
+                coded: call.coded,
             }),
             None => None,
         };
@@ -540,7 +586,7 @@ fn remember(
 ) -> Result<()> {
     let mut v = v.clone();
     if let Some(o) = v.as_object_mut().filter(|_| status == 200) {
-        for secret in ["secret", "token", "pairing_link", "link"] {
+        for secret in ["secret", "token", "pairing_link", "link", "recovery_codes", "known_browser"] {
             o.remove(secret);
         }
     }

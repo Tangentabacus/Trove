@@ -10,6 +10,7 @@ use crate::{
     http::{Body, Response, blocking, json_reply},
     ops::{Call, Later},
     problems::{self, Problem},
+    superadmin,
 };
 use lettre::{
     Message, SmtpTransport, Transport,
@@ -160,7 +161,9 @@ impl State {
             (k.title, k.text) = (p.title.into(), clip(&p.text));
         }
         // Nobody has to hear that something is solved which they never heard of.
-        self.known.retain(|_, k| k.gone.is_none() || (k.told.is_some() && k.kind != LOST));
+        self.known.retain(|_, k| {
+            k.gone.is_none() || (k.told.is_some() && k.kind != LOST && k.kind != superadmin::NEWS)
+        });
         serde_json::to_string(&self.known).unwrap_or_default() != before
     }
 

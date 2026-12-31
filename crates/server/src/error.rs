@@ -20,8 +20,14 @@ codes! {
     InvalidRequest "invalid_request" 400 "Malformed or out of range; the message names the field";
     BlockMismatch "block_mismatch" 400 "Block data does not match its hash";
     Unauthorized "unauthorized" 401 "Missing, unknown, expired or revoked credential";
+    SessionExpired "session_expired" 401 "The hour since the computer proved itself is over; prove it again";
     Forbidden "forbidden" 403 "The credential is valid and lacks the scope or role";
     DeviceTokenRequired "device_token_required" 403 "This operation needs a device token, not a key secret";
+    ChipRequired "chip_required" 403 "This server only accepts computers with a security chip";
+    ChipWrong "chip_wrong" 403 "Signed by another security chip than the one this computer was connected with";
+    CodeRequired "code_required" 403 "A code from the key owner's phone is needed first";
+    CodeSetupRequired "code_setup_required" 403 "The super admin has to set up codes from a phone before the first sign-in";
+    CodeWrong "code_wrong" 403 "The code from the phone is wrong or too old";
     SetupCodeWrong "setup_code_wrong" 403 "The setup code is wrong";
     NotFound "not_found" 404 "Does not exist, or the caller may not see it";
     SetupDone "setup_done" 409 "The server already has a key";
