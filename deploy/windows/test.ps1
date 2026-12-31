@@ -357,6 +357,34 @@ Press @{ do = 'choose_subfolders'; folder_id = $id; sync = @($trip) }
 Until 'it is back' 60 { @(Get-ChildItem "$files\Trip" -Recurse -File -ErrorAction SilentlyContinue).Count -eq 9 }
 Get-ChildItem "$files\Trip" -Recurse -File | ForEach-Object { if (-not (Online $_.FullName)) { throw "$($_.FullName) was downloaded" } }
 
+Say 'A folder of this computer that stands for a subfolder on the server'
+$downloads = ((Trove places | ConvertFrom-Json).personal | Where-Object kind -eq 'Downloads').path
+if (-not $downloads) { throw 'Downloads is not offered' }
+New-Item -ItemType Directory -Force $downloads | Out-Null
+Set-Content -LiteralPath "$downloads\mine.txt" 'from Downloads'
+Trove add $id $downloads 'Trip' | Out-Null
+$part = ((Status).folders | Where-Object path -eq $downloads).folder_id
+if (-not $part) { throw 'It is not in the list' }
+function Trips { @(Get-ChildItem $downloads -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notlike '*\.trove\*' -and $_.Name -notin 'mine.txt', 'desktop.ini' }) }
+Until 'its files are in Downloads' 60 { (Trips).Count -eq 9 }
+Trips | ForEach-Object { if (-not (Online $_.FullName)) { throw "$($_.FullName) was downloaded" } }
+Until 'what was there is on the server' 60 { (There 'Files/Trip/mine.txt') -match 'from Downloads' }
+Until 'the files are not there twice' 60 { -not (Test-Path "$files\Trip") }
+Until 'all is well with both' 60 { (Health).state -eq 'ok' }
+if ([int](wsl -u root -- sh -c 'find /root/trove/files/Files/Trip -type f | wc -l') -ne 10) { throw 'The server does not have what it should' }
+$one = (Trips)[0]
+Get-Content -LiteralPath $one.FullName -Raw | Out-Null
+if (Online $one.FullName) { throw 'Opening a file there did not download it' }
+Write-Host "In the sidebar: $((Sidebar) -join ', ')"
+if (-not ((Sidebar) -match 'Trip')) { throw 'It is not in the sidebar' }
+Press @{ do = 'remove_folder'; folder_id = $part }
+if (-not (Test-Path -LiteralPath "$downloads\mine.txt")) { throw 'Stopping it deleted a file here' }
+Remove-Item -LiteralPath "$downloads\mine.txt"
+if ([int](wsl -u root -- sh -c 'find /root/trove/files/Files/Trip -type f | wc -l') -ne 10) { throw 'Stopping it deleted something on the server' }
+wsl -u root -- rm /root/trove/files/Files/Trip/mine.txt
+Press @{ do = 'choose_subfolders'; folder_id = $id; sync = @($trip) }
+Until 'the subfolder is back in its folder' 60 { @(Get-ChildItem "$files\Trip" -Recurse -File -ErrorAction SilentlyContinue).Count -eq 9 }
+
 Say 'An on-demand folder that was renamed'
 Stop-Trove
 $moved = Move-Root $files 'Files'

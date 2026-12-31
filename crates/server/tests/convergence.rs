@@ -246,7 +246,8 @@ struct Sim {
 type Failure = String;
 
 impl Sim {
-    fn new(seed: u64, trace: bool) -> Sim {
+    /// With `part`, some devices have only a directory of the folder (docs/protocol.md §7.7).
+    fn new(seed: u64, trace: bool, part: bool) -> Sim {
         let mut r = Rng(seed);
         let db = Db::in_memory(T0).unwrap();
         let n = 2 + r.below(2);
@@ -274,6 +275,17 @@ impl Sim {
         if trace {
             shelf.fs.trace("lib");
             clients.iter().enumerate().for_each(|(i, c)| c.fs.trace(&format!("d{i}")));
+        }
+        let mut clients = clients;
+        if part {
+            shelf.fs.mkdir("part").unwrap();
+            let opt = Options { settle_ms: 0, ..Options::new(T0) };
+            shelf.scan(&db, &Marks::everything(), &opt).unwrap();
+            let top = db.read(|c| index::entries(c, "WHERE folder_id=?1", [FOLDER])).unwrap().remove(0).id;
+            for c in &mut clients[1..] {
+                c.saved.st.top = Some(top.clone());
+                c.skip([]).unwrap();
+            }
         }
         let skew = (0..n + 1).map(|_| r.below(100_000) as i64 - 50_000).collect();
         Sim {
@@ -347,6 +359,12 @@ impl Sim {
     }
 
     fn device(&mut self, i: usize, step: usize, lossy: bool, crash: bool) -> Result<(), Failure> {
+        // The app only listens while the directory that it has is not on the server.
+        let step = match self.top_path(i) {
+            Err(()) if step == 9 || step == 0 => 0,
+            Err(()) => return Ok(()),
+            Ok(_) => step,
+        };
         let mut saved = self.clients[i].saved.clone();
         if crash {
             let n = self.r.below(12) as u32;
@@ -508,6 +526,26 @@ impl Sim {
         run.map_err(|e| format!("device {i}: {e}"))
     }
 
+    /// Where the directory is that a device has instead of the whole folder, as far as it knows.
+    fn top_path(&self, i: usize) -> Result<Option<String>, ()> {
+        let st = &self.clients[i].saved.st;
+        let Some(top) = &st.top else { return Ok(None) };
+        match st.remote.get(top) {
+            Some(r) if !r.deleted => Ok(Some(top.clone())),
+            _ => Err(()),
+        }
+    }
+
+    /// The index as a device has it at the end, if it leaves out nothing. `None` if its directory is gone.
+    fn index_for(&self, i: usize) -> Option<Vec<(String, Option<Vec<u8>>)>> {
+        let index = self.index_tree();
+        let Some(top) = &self.clients[i].saved.st.top else { return Some(index) };
+        let e = self.db.read(|c| index::entry(c, top)).unwrap().filter(|e| e.deleted_at.is_none())?;
+        let p = self.db.read(|c| index::path(c, e.parent.as_deref(), &e.name)).unwrap();
+        let above = format!("{}/", &p[1..]);
+        Some(index.into_iter().filter_map(|(p, d)| Some((p.strip_prefix(&above)?.to_string(), d))).collect())
+    }
+
     /// Everything can be read, everything arrives.
     fn calm(&mut self, rounds: usize) -> Result<bool, Failure> {
         let mut quiet = 0;
@@ -548,6 +586,7 @@ impl Sim {
             let remote = c.saved.st.remote.values();
             let mut dirs: Vec<_> =
                 remote.filter(|r| !r.deleted && r.kind.is_dir()).map(|r| r.id.clone()).collect();
+            dirs.retain(|d| Some(d) != c.saved.st.top.as_ref());
             dirs.sort();
             if dirs.is_empty() {
                 return Ok(());
@@ -571,8 +610,16 @@ impl Sim {
                 out.push(p[1..].to_string());
             }
         }
+        let above = st.st.top.as_ref().map(|top| {
+            let e = self.db.read(|c| index::entry(c, top)).unwrap().unwrap();
+            let p = self.db.read(|c| index::path(c, e.parent.as_deref(), &e.name)).unwrap();
+            format!("{}/", &p[1..])
+        });
+        let above = above.unwrap_or_default();
+        out.retain(|p| !above.starts_with(&format!("{p}/")));
         let inside = |p: &str| out.iter().any(|o| p == o || p.starts_with(&format!("{o}/")));
-        self.index_tree().into_iter().filter(|(p, _)| !inside(p)).collect()
+        let mine = self.index_tree().into_iter().filter(|(p, _)| p.starts_with(&above) && !inside(p));
+        mine.map(|(p, d)| (p[above.len()..].to_string(), d)).collect()
     }
 
     fn sendable(&self, data: &[u8]) -> bool {
@@ -630,9 +677,12 @@ fn show(t: &[(String, Option<Vec<u8>>)]) -> String {
     t.iter().map(one).collect::<Vec<_>>().join(" ")
 }
 
-fn run(seed: u64, trace: bool) -> Result<(), Failure> {
+/// How many runs with a part ended with that part still there.
+static WITH_PART: AtomicU64 = AtomicU64::new(0);
+
+fn run(seed: u64, trace: bool, part: bool) -> Result<(), Failure> {
     trove_core::id::fix_random_for_tests(seed);
-    let mut s = Sim::new(seed, trace);
+    let mut s = Sim::new(seed, trace, part);
     let steps = *s.r.pick(&[30, 120, 300]);
     let crashes = s.r.chance(0.5);
     for _ in 0..steps {
@@ -703,6 +753,13 @@ fn run(seed: u64, trace: bool) -> Result<(), Failure> {
         }
     }
 
+    if part {
+        // Renaming a directory on a disk that cannot tell is deleting it and making another.
+        s.calm(1)?;
+        if (0..s.clients.len()).any(|i| s.top_path(i).is_err()) {
+            return Ok(());
+        }
+    }
     if s.skips {
         // With nothing stuck, a device has exactly what it did not leave out. What people made under the
         // name of something left out stays where it is, and does not sync.
@@ -748,7 +805,12 @@ fn run(seed: u64, trace: bool) -> Result<(), Failure> {
         .map(|(i, c)| (format!("d{i}"), c.fs.tree()))
         .chain([("server disk".to_string(), s.shelf.fs.tree())])
         .collect();
+    let expected = |n: &str| match n.strip_prefix('d').and_then(|i| i.parse().ok()) {
+        Some(i) => s.index_for(i),
+        None => Some(index.clone()),
+    };
     for (n, tree) in &disks {
+        let Some(index) = expected(n) else { return Ok(()) };
         for (p, d) in tree {
             if let Some(data) = d
                 && !held(d)
@@ -795,9 +857,9 @@ fn run(seed: u64, trace: bool) -> Result<(), Failure> {
         })
         .unwrap();
     }
-    let index = s.index_tree();
     for (i, c) in s.clients.iter().enumerate() {
         let t = c.fs.tree();
+        let Some(index) = s.index_for(i) else { return Ok(()) };
         if t != index {
             return Err(format!("d{i} differs{}\n issues {:?}", compare(&index, &t), s.failed[i]));
         }
@@ -821,6 +883,10 @@ fn run(seed: u64, trace: bool) -> Result<(), Failure> {
             }
         }
     }
+    if part {
+        WITH_PART.fetch_add(1, Ordering::Relaxed);
+    }
+    let index = s.index_tree();
     let t = s.shelf.fs.tree();
     if t != index {
         return Err(format!(
@@ -890,8 +956,8 @@ fn show_ops(ops: &[Op]) -> String {
     ops.iter().map(one).collect::<Vec<_>>().join("; ")
 }
 
-fn guarded(seed: u64, trace: bool) -> Result<(), Failure> {
-    std::panic::catch_unwind(|| run(seed, trace)).unwrap_or_else(|e| {
+fn guarded(seed: u64, trace: bool, part: bool) -> Result<(), Failure> {
+    std::panic::catch_unwind(|| run(seed, trace, part)).unwrap_or_else(|e| {
         let m =
             e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
         Err(format!("panic: {}", m.unwrap_or_default()))
@@ -900,8 +966,19 @@ fn guarded(seed: u64, trace: bool) -> Result<(), Failure> {
 
 #[test]
 fn all_disks_converge_and_nothing_is_lost() {
+    converge(false);
+}
+
+/// The same when some devices have only one directory of the folder, which can be moved and renamed.
+#[test]
+fn a_part_converges_with_the_whole() {
+    converge(true);
+    assert!(std::env::var("TROVE_SEED").is_ok() || WITH_PART.load(Ordering::Relaxed) > 100);
+}
+
+fn converge(part: bool) {
     if let Ok(seed) = std::env::var("TROVE_SEED") {
-        guarded(seed.parse().unwrap(), true).unwrap();
+        guarded(seed.parse().unwrap(), true, part).unwrap();
         return;
     }
     let n: u64 = std::env::var("TROVE_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(600);
@@ -917,7 +994,7 @@ fn all_disks_converge_and_nothing_is_lost() {
                     if seed >= first + n {
                         return;
                     }
-                    if let Err(e) = guarded(seed, false) {
+                    if let Err(e) = guarded(seed, false, part) {
                         failed.lock().unwrap().insert(seed, e);
                     }
                 }
@@ -928,6 +1005,7 @@ fn all_disks_converge_and_nothing_is_lost() {
     for (seed, e) in failed.iter().take(6) {
         println!("seed {seed}: {e}\n");
     }
+    println!("part still there in {WITH_PART:?}");
     assert!(failed.is_empty(), "{} of {n} runs failed: {:?}", failed.len(), failed.keys());
 }
 
@@ -936,7 +1014,7 @@ fn all_disks_converge_and_nothing_is_lost() {
 #[test]
 fn an_edit_renamed_in_an_unfinished_scan_is_kept() {
     for identity in [false, true] {
-        let mut s = Sim::new(1, false);
+        let mut s = Sim::new(1, false, false);
         s.shelf = Shelf::new(MemFs::new(identity), folder());
         s.shelf.grace_ms = 0;
         let scan = |s: &mut Sim, max_new: usize| {
@@ -987,7 +1065,7 @@ fn an_edit_renamed_in_an_unfinished_scan_is_kept() {
 /// Two devices move two directories into each other. One of them had to step aside first.
 #[test]
 fn a_move_that_would_cycle_leaves_no_temporary_name() {
-    let s = Sim::new(1, false);
+    let s = Sim::new(1, false, false);
     let send = |batch: u64, ops: Vec<Op>| -> BatchResponse {
         let body = serde_json::to_vec(&Batch { batch, ops }).unwrap();
         let r = s.db.write_at(s.t, actor(0), |tx| sync::submit(tx, folder(), "dev_0", &body)).unwrap();
