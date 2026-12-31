@@ -1198,3 +1198,123 @@ async fn a_good_copy_repairs_the_server() {
     a.feels("ok").await;
     assert_eq!(names(&a.at("")), ["edited.txt", "film.mov", "small.txt"]);
 }
+
+/// Changes what is in a file without a trace: the engine remembers the file as it is afterwards. On a real
+/// disk, damage leaves size and times as they were, which no program can do.
+fn damage(c: &Computer, path: &str, data: &[u8]) {
+    use trove_engine::fs::Fs;
+    fs::write(c.at(path), data).unwrap();
+    let m = trove_engine::realfs::RealFs::open(&c.at("")).unwrap().stat(path).unwrap().unwrap();
+    let n = state(c)
+        .execute(
+            "UPDATE base SET mtime_ns=?2, change_ns=?3 WHERE name=?1",
+            rusqlite::params![path, m.stat.mtime_ns, m.stat.change_ns],
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+}
+fn state(c: &Computer) -> rusqlite::Connection {
+    let db = c.dir.0.join("home/folders").join(format!("{}.db", c.folder));
+    let db = rusqlite::Connection::open(db).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    db
+}
+async fn checked(c: &Computer, after: i64) -> Value {
+    let last = || c.status()["folders"][0]["check"]["last"].clone();
+    until("it was checked", || last()["ended"].as_i64().is_some_and(|t| t > after)).await;
+    last()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_finds_damage() {
+    let w = World::new().await;
+    let mut a = Computer::new(&w, &w.admin.token.clone()).await;
+    let names = ["good.bin", "theirs.bin", "mine.bin", "empty"];
+    for (i, n) in names.iter().enumerate() {
+        fs::write(a.at(n), if *n == "empty" { vec![] } else { body(200_000, i as u8) }).unwrap();
+        has(&w.files().join(n), &fs::read(a.at(n)).unwrap(), || a.status()).await;
+    }
+    a.settled().await;
+    a.ask(json!({"do": "check"})).await;
+    let r = checked(&a, 0).await;
+    assert_eq!((&r["files"], &r["bytes"], &r["damaged"]), (&json!(4), &json!(600_000), &json!(0)));
+    assert_eq!((&r["fixed"], &r["waiting"], &r["by_hand"]), (&json!(0), &json!(0), &json!(true)));
+
+    // The disk alters two files. A look at sizes and times finds nothing.
+    a.stop().await;
+    damage(&a, "theirs.bin", &body(200_000, 11));
+    damage(&a, "mine.bin", &body(200_000, 12));
+    a.start();
+    a.settled().await;
+    a.ask(json!({"do": "sync"})).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    a.settled().await;
+    assert_eq!(a.status()["health"]["state"], "ok");
+    a.ask(json!({"do": "check"})).await;
+    let r = checked(&a, r["ended"].as_i64().unwrap()).await;
+    assert_eq!((&r["files"], &r["damaged"]), (&json!(2), &json!(2)));
+    let p = a.status()["health"]["problems"].clone();
+    assert_eq!(p[0]["title"], "2 files may be damaged on this computer");
+    // Nobody else gets the damage, and it is still known after a restart.
+    a.stop().await;
+    a.start();
+    a.settled().await;
+    until("it is still shown", || a.status()["health"]["problems"][0]["count"] == 2).await;
+    assert_eq!(fs::read(w.files().join("theirs.bin")).unwrap(), body(200_000, 1));
+
+    let mend = |p: &str, theirs| json!({"do": "mend", "folder_id": w.folder, "path": p, "theirs": theirs});
+    a.ask(mend("theirs.bin", true)).await;
+    a.has("theirs.bin", &body(200_000, 1)).await;
+    // The odd one is kept for a while.
+    let kept: Vec<_> = fs::read_dir(a.at(".trove/kept")).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(fs::read(&kept[0]).unwrap(), body(200_000, 11));
+    a.ask(mend("mine.bin", false)).await;
+    has(&w.files().join("mine.bin"), &body(200_000, 12), || a.status()).await;
+    a.settled().await;
+    until("all is well", || a.status()["health"]["state"] == "ok").await;
+    assert!(a.try_ask(mend("mine.bin", true)).await.is_err());
+    assert_eq!(fs::read_dir(w.files()).unwrap().flatten().filter(|e| e.path().is_file()).count(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_puts_mistaken_beliefs_right() {
+    let w = World::new().await;
+    let mut a = Computer::new(&w, &w.admin.token.clone()).await;
+    for n in ["one.txt", "two.txt", "three.txt"] {
+        fs::write(w.files().join(n), n).unwrap();
+        a.has(n, n.as_bytes()).await;
+    }
+    a.settled().await;
+    // By some mistake, this computer never heard of one file, and takes another one for settled.
+    a.stop().await;
+    let db = state(&a);
+    db.execute_batch(
+        "DELETE FROM remote WHERE name='one.txt'; DELETE FROM base WHERE name IN ('one.txt', 'two.txt');",
+    )
+    .unwrap();
+    drop(db);
+    fs::remove_file(a.at("one.txt")).unwrap();
+    fs::remove_file(a.at("two.txt")).unwrap();
+    a.start();
+    a.settled().await;
+    assert!(!a.at("one.txt").exists() && !a.at("two.txt").exists());
+    a.ask(json!({"do": "check"})).await;
+    let r = checked(&a, 0).await;
+    assert_eq!(r["fixed"], 2, "{r}");
+    a.has("one.txt", b"one.txt").await;
+    a.has("two.txt", b"two.txt").await;
+    a.settled().await;
+    let after = r["ended"].as_i64().unwrap();
+    a.ask(json!({"do": "check"})).await;
+    let r = checked(&a, after).await;
+    assert_eq!((&r["fixed"], &r["files"]), (&json!(0), &json!(3)), "{r}");
+    assert!(w.files().join("one.txt").exists() && w.files().join("two.txt").exists());
+
+    // Nothing can be freed where every file has to be here, and nothing can be checked without a server.
+    assert_eq!(a.ask(json!({"do": "space"})).await["unused"][2]["files"], 0);
+    assert_eq!(a.ask(json!({"do": "free_up", "unused_days": 0})).await["files"], 0);
+    assert!(a.try_ask(json!({"do": "free_up"})).await.is_err());
+    a.ask(json!({"do": "pause"})).await;
+    assert_eq!(a.try_ask(json!({"do": "check"})).await.unwrap_err().0, "paused");
+}

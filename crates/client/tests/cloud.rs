@@ -191,6 +191,13 @@ fn files_come_and_go() {
     assert_eq!(real.read("film.bin").unwrap().hash, h_big);
     assert!(real.freeable().iter().any(|f| f.2 == "film.bin"));
 
+    // ---- A check-up reads what is here, and that does not count as using it
+    let used = |p: &str| fs::metadata(at.dir.join(p)).unwrap().last_access_time();
+    let (before, was) = (see(&real, "film.bin").stat, used("film.bin"));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert_eq!(Content::read(real.open_unnoticed("film.bin").unwrap()).unwrap().hash, h_big);
+    assert_eq!((see(&real, "film.bin").stat, used("film.bin")), (before, was));
+
     // ---- What a right click asks for
     attrib(&["+P", "-U"], &at.dir.join("film.bin"));
     let m = see(&real, "film.bin");

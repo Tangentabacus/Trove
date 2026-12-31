@@ -96,6 +96,10 @@ impl RealFs {
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
         Ok(rfs::openat(d, n, flags, Mode::empty())?.into())
     }
+    /// The same, for reading that nobody asked for. On Windows, the file does not count as used.
+    pub fn open_unnoticed(&self, path: &str) -> io::Result<File> {
+        self.open_file(path)
+    }
     /// Opens for writing at any place, creating the file if needed.
     pub fn open_write(&self, path: &str) -> io::Result<File> {
         let (d, n) = self.parent(path)?;

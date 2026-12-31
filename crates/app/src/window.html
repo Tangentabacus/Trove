@@ -40,8 +40,8 @@ button, input { font: inherit; color: inherit; }
 label.field { display: block; margin: 0 0 1rem; }
 label.field > span { display: block; font-weight: 600; margin-bottom: .25rem; }
 label.field > small { display: block; color: var(--soft); margin-top: .25rem; font-size: .88rem; }
-input:not([type=checkbox]) { width: 100%; min-height: 2.4rem; padding: .4rem .7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
-input[type=checkbox] { width: 1.15rem; height: 1.15rem; accent-color: var(--accent); flex: none; margin: .15rem 0 0; }
+input:not([type=checkbox], [type=radio]) { width: 100%; min-height: 2.4rem; padding: .4rem .7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+input[type=checkbox], input[type=radio] { width: 1.15rem; height: 1.15rem; accent-color: var(--accent); flex: none; margin: .15rem 0 0; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: .85rem 1rem; margin-bottom: .7rem; }
 .choice { display: flex; gap: .7rem; align-items: flex-start; }
 .note { border-radius: 10px; padding: .65rem .9rem; margin: 0 0 .8rem; background: var(--tint); overflow-wrap: anywhere; user-select: text; }
@@ -398,7 +398,7 @@ const VIEWS = {
   away: () => away(),
   connect: () => connect(status),
   address: a => line('Where is your server now?', status.server?.address ?? '', 'Use this address', address => ask('address', { address, ...(a.everyone && { everyone: true }) })),
-  stop, subfolders, rename: a => line(`A new name for ${base(a.ask.path)}`, a.ask.name, 'Rename', name => ask(a.ask.do, { ...a.ask, name })),
+  stop, subfolders, space: () => freeUp(status), rename: a => line(`A new name for ${base(a.ask.path)}`, a.ask.name, 'Rename', name => ask(a.ask.do, { ...a.ask, name })),
   locate: async a => { const path = await ask('choose_folder', { from: status.folders.find(f => f.folder_id === a.folder_id && f.everyone === a.everyone)?.path ?? '', name: a.name }); if (path) await ask('locate', { folder_id: a.folder_id, path, ...(a.everyone && { everyone: true }) }); },
 };
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -446,6 +446,57 @@ const folder = f => {
     button('Stop syncing', async () => { await stop(f); await tick(); }, 'plain')));
 };
 
+// How the last check-up went, for all folders together.
+const checkup = s => {
+  const all = s.folders.filter(f => f.check), runs = all.map(f => f.check.running).filter(Boolean), last = all.map(f => f.check.last).filter(Boolean);
+  if (!all.length) return false;
+  const sum = (l, k) => l.reduce((n, x) => n + x[k], 0);
+  const free = all.some(f => f.on_demand) && button('Free up space…', () => freeUp(status));
+  const by_hand = runs.some(r => r.by_hand);
+  if (by_hand) {
+    // The folders that are done count too.
+    const all_bytes = sum(runs, 'all'), done = sum(runs, 'done');
+    return h('div.card', h('div.row', sign('syncing'), h('div.grow', h('b', 'Checking your files'), h('div.soft.small', `${all_bytes ? `${size(done)} of ${size(all_bytes)}. ` : ''}You can go on working.`)), free),
+      h('progress', { max: all_bytes || 1, value: done, 'aria-label': 'Checking your files' }));
+  }
+  const now = button('Check now', async () => { await ask('check'); await tick(); });
+  if (!last.length) return h('div.card', h('div.row', h('div.grow', h('b', 'Check-up'), h('div.soft.small', 'Trove compares every file here with your server once a week, while you are away from the keyboard.')), now, free));
+  const bad = all.reduce((n, f) => n + f.issues.filter(i => i.issue === 'damaged').length, 0), good = sum(last, 'files'), online = sum(last, 'online'), later = sum(last, 'waiting'), fixed = sum(last, 'fixed');
+  const words = [good > 0 && `${count(good, 'file')} here ${good === 1 ? 'is' : 'are'} the same as on your server.`, online > 0 && `${count(online, 'file')} ${online === 1 ? 'is' : 'are'} online only.`,
+    later > 0 && `${count(later, 'file')} ${later === 1 ? 'was' : 'were'} changing or in use, and ${later === 1 ? 'is' : 'are'} looked at next time.`, fixed > 0 && `Trove put ${count(fixed, 'thing')} right.`,
+    bad > 0 && `${count(bad, 'file')} may be damaged. See above.`].filter(Boolean);
+  return h('div.card', h('div.row', sign(bad ? 'attention' : 'ok'), h('div.grow', h('b', `Checked ${clock(Math.min(...last.map(l => l.ended)))}`), h('div.soft.small', words.join(' ') || 'There are no files yet.')), now, free));
+};
+
+// Makes files online only that were not opened for a while.
+const freeUp = async s => {
+  const who = [s.folders.some(f => f.on_demand && !f.everyone) && {}, s.folders.some(f => f.on_demand && f.everyone) && { everyone: true }].filter(Boolean);
+  const found = await Promise.all(who.map(w => ask('space', w)));
+  const sums = [30, 7, 0].map(days => found.flatMap(f => f.unused).filter(u => u.days === days).reduce((t, u) => ({ days, files: t.files + u.files, bytes: t.bytes + u.bytes }), { days, files: 0, bytes: 0 }));
+  const windows = button('Open Storage Sense in Windows', () => ask('settings', { page: 'storage_sense' }), 'plain');
+  if (!sums[2].files) return void await box(close => [h('h2', 'Nothing to free at the moment'), h('p', 'Trove frees files that are safely on your server, that you have not used in the last minutes, and that you do not always keep on this device. There are none here now. Windows can look for other things that take up space.'), h('div.actions', button('Windows storage settings', () => ask('settings', { page: 'storage' })), button('OK', () => close(), 'main'))]);
+  const disks = found.flatMap(f => f.disks).filter((d, i, l) => l.findIndex(o => o.total === d.total) === i);
+  let days = (sums.find(u => u.files) ?? sums[2]).days;
+  const pick = u => h('label.choice', { style: 'margin:.5rem 0' }, h('input', { type: 'radio', name: 'days', checked: u.days === days, disabled: !u.files, onchange: () => { days = u.days; } }),
+    h('span.grow', { 30: 'Files not used for a month', 7: 'Files not used for a week', 0: 'All files' }[u.days]), h('span.soft', u.files ? `${size(u.bytes)}, ${count(u.files, 'file')}` : 'none'));
+  const got = await box(close => [h('h2', 'Free up space'),
+    disks.map(d => h('p.soft', `${size(d.free)} of ${size(d.total)} are free on this disk.`)),
+    h('p', 'These files leave this computer and stay on your server. They still show in File Explorer, and come back when you open them.'),
+    sums.map(pick),
+    h('p.soft.small', { style: 'margin-top:.8rem' }, 'Files that you always keep on this device stay, and so does everything that is not safely on your server yet.'),
+    windows,
+    h('div.actions', button('Cancel', () => close()), button('Free up space', async b => {
+      const all = { files: 0, bytes: 0, busy: 0 };
+      b.textContent = 'Freeing…';
+      for (const w of who) for (let more = true; more;) {
+        const r = await ask('free_up', { unused_days: days, ...w });
+        all.files += r.files; all.bytes += r.bytes; all.busy = r.busy; more = r.more;
+      }
+      close(all);
+    }, 'main'))]);
+  if (got) await tell(got.files ? `${size(got.bytes)} freed` : 'Nothing was freed', `${count(got.files, 'file')} ${got.files === 1 ? 'is' : 'are'} online only now.${got.busy ? ` ${count(got.busy, 'file')} stayed, because a program has ${got.busy === 1 ? 'it' : 'them'} open.` : ''}`);
+};
+
 // What the server has and this computer does not, because it was there before, or was stopped here.
 const elsewhere = s => {
   const all = s.available.filter(f => !s.folders.some(m => m.folder_id === f.folder_id));
@@ -477,8 +528,9 @@ const overview = s => {
     s.away?.address && s.away.possible && !s.away.on && !s.away.seen && s.away.works !== true && h('div.note', h('div.row', h('div.grow', h('b', 'Keep syncing away from home'), h('div.small', 'Your server can be reached from anywhere. Setting up this computer takes a minute.')),
       button('Not now', async () => { await ask('away_seen'); await tick(); }, 'plain'), button('Set up', away, 'main'))),
     ...s.folders.map(folder),
+    checkup(s),
     s.server && elsewhere(s),
-    s.server && h('div.row', button('Add folders', () => choose(false)), button('Check everything now', async () => { await ask('sync'); await tick(); }), button('Settings', () => settings(status)),
+    s.server && h('div.row', button('Add folders', () => choose(false)), button('Settings', () => settings(status)),
       g.ignored > 0 && button(`Show ${count(g.ignored, 'ignored file')}`, async () => { await ask('ignore_nothing'); await tick(); }, 'plain')),
     ...(s.news.length ? [h('h2', 'Recently'), h('div.card.events', s.news.slice(0, 15).map(n => h('div.event.small', h('span.soft', WHAT[n.what] ?? n.what), h('span.grow', { title: `${n.folder}/${n.path}` }, n.path), h('span.soft', clock(n.at)))))] : []),
     h('h2', 'Server'),
@@ -555,7 +607,7 @@ const settings = s => {
       if (on) { await wait(1500); await tick(true); if (view === 'settings') settings(status); }
     }),
     choice('Work with Storage Sense', 'Windows may make files online only that you have not opened for a while, and Trove does so when the disk is nearly full. They stay on your server, still show in File Explorer, and come back when you open them. If this is off, files only leave this computer when you choose “Free up space” yourself.',
-      s.settings.storage_sense, engine('storage_sense'), button('Open Storage Sense in Windows', () => ask('settings', { page: 'storage' }), 'plain')),
+      s.settings.storage_sense, engine('storage_sense'), button('Open Storage Sense in Windows', () => ask('settings', { page: 'storage_sense' }), 'plain')),
     choice('Notify me when something needs my attention', 'The icon next to the clock shows it either way.', s.settings.notifications, engine('notifications')),
     choice('Keep this computer awake while files are syncing', 'Only while it is plugged in. The screen still turns off.', s.settings.keep_awake, engine('keep_awake')),
     choice('Show new folders on this computer', 'A folder that is added on the server comes here by itself. Its files are listed at once, and each one is downloaded when you open it.', s.settings.new_folders, engine('new_folders')),

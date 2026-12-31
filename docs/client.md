@@ -162,6 +162,7 @@ The tray app offers Desktop, Documents and Pictures as checkboxes. **By default 
 | The server is so much newer that it no longer understands this app | Update Trove |
 | No access any more | Stop syncing it |
 | A disk is full, here or on the server | Free up space, or Open the server |
+| A file changed although no program saved it ([§13](#13-check-up)) | Get it from the server; Keep what is here |
 | A folder here has the name of a subfolder that is left out | Rename it, which syncs it; Choose subfolders |
 | In use for long, not readable, read only, links | Try again, Show in folder or Ignore, whichever can help |
 
@@ -182,7 +183,7 @@ A silent device is the case that loses data: the person believes they are protec
 | Always keep | Yes; never freed | Yes |
 
 - **Default.** Every folder is on demand where the system can do it, which on Windows means an NTFS disk. Elsewhere, every file is kept here. `"on_demand": false` for a folder in `config.json` turns it off. A folder that was synced before becomes on demand by itself, and its files stay where they are. New files arrive as online only. Everything starts as "on this computer" once opened or created there, Desktop and Documents included, so it can be freed when space is short. "Always keep" is the user's choice, for a file or a whole directory.
-- **Freeing space.** Only files that match `base` and that the server has confirmed it holds may become online only. The user can ask for it at any time, and the next section covers when it is automatic.
+- **Freeing space.** Only files that match `base` and that the server has confirmed it holds may become online only. The user can ask for it at any time, and further down is when it is automatic. In File Explorer, "Free up space" is for one file or directory. In the window, **Free up space…** is for all folders at once: files that were not used for a month, for a week, or all of them, with the space that each choice gives. It leaves alone what is always kept, what was used in the last 10 minutes, files under 4 KB, and files that [§13](#13-check-up) found damaged.
 - **An online-only file is not a missing file.** The scan reads its state and never its data, so scanning downloads nothing, and freeing space can never look like a deletion or an edit.
 - **New versions.** When a file changes on the server, a file that is on this computer is downloaded again, and one that is online only stays online only.
 - **Trove has to run.** Without it, or without a connection, online-only files are visible and cannot be opened. Pausing does not stop files from being opened.
@@ -211,7 +212,7 @@ A silent device is the case that loses data: the person believes they are protec
 - Trove registers each on-demand folder as a Windows cloud provider and sets [`AUTO_DEHYDRATION_ALLOWED`](https://learn.microsoft.com/windows/win32/api/cfapi/ns-cfapi-cf_sync_policies), which lets Windows itself free files. Trove should then have its own entry in the Storage Sense settings, next to OneDrive.
 - With that permission Windows may free any file marked **in sync** without asking. The engine therefore sets that mark only after the server has the content safely on disk, and never on a file with an issue or an edit still waiting. This mark is the safety rule for the whole feature.
 - **Work with Storage Sense** in Trove's settings turns both columns off together, so that files only leave the computer when somebody asks for it. Windows then loses its permission, and a full disk becomes a `disk_full` issue. The switch closes each on-demand folder and opens it again, which tells Windows.
-- The settings page has a button that opens Storage Sense in Windows. Trove does not change Windows settings itself.
+- The settings page and **Free up space…** have a button that opens Storage Sense in Windows, where it can be run at once. Windows offers programs no documented way to run it. Trove does not change Windows settings itself.
 - On macOS the system frees File Provider files by its own rules, and the engine asks it to when space is short.
 - The engine leaves alone what was used in the last 10 minutes, and files under 64 KB.
 - A download that would leave too little space first frees older files. If nothing can be freed, it becomes a `disk_full` issue and everything else continues.
@@ -313,3 +314,24 @@ Windows only so far. `Trove.exe` looks for a new release half a minute after it 
 Some things always belong to one computer: which folders and subfolders it syncs and where they are, pausing, signing in for away from home, and problems that somebody chose to ignore. The service for everyone who uses a computer (§3) takes no part.
 
 The settings are in `config.json` under `settings`, and survive disconnecting from a server. Whether to update automatically is also in `update.json`, which the window's program goes by. Server 0.4.0 and older cannot keep settings, so each computer then has its own, and the first switch is not shown. A switch earns its place only if people would reasonably want both positions. That is why there is none for starting at sign-in: a computer that quietly stopped syncing is the failure this client exists to prevent (§1).
+
+## 13. Check-up
+
+Syncing goes by sizes, times and what the server tells. A check-up trusts none of that ([checkup.rs](../crates/client/src/checkup.rs)). For each folder it
+
+1. tries again everything that failed, and compares the whole folder as at the start,
+2. asks the server for its complete list, and compares it with what this computer believes and with what it did about it,
+3. reads every file that is on this computer, and compares its hash with the server's.
+
+| Finds | Then |
+|---|---|
+| Something that this computer had wrong about the server | It is put right, by the same rules as any news from the server |
+| A file whose content changed while its size and times did not | It is reported, and the user chooses: get it from the server, or keep what is here. The one that goes is kept for 30 days in `.trove/kept`, or is an old version on the server. Until then it is not sent anywhere |
+| A file that is changing, on its way or in use | It is counted, and left to ordinary syncing |
+
+- **When.** Once a week by itself, and with **Check now** in the window or **Check everything now** at the icon. By itself it works only while nobody has used the computer for 3 minutes, on mains power, with no transfer running, and at half speed. After a week of waiting for such a moment, it no longer waits for the user to be away. It goes on where it was after a restart.
+- **Nothing is downloaded.** A file that is online only has no content here that could be wrong. It is counted.
+- **Reading is not using.** The check-up leaves the time of last use as it was, because freeing space and Storage Sense go by it.
+- **Syncing goes on meanwhile.** The check-up runs beside it and changes nothing itself. The folder's own loop looks again before it acts on what was found.
+
+The window shows when the last one ended and what it found. `trove-engine check` starts one, and `trove-engine status` has the numbers under `check`.

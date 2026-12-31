@@ -275,9 +275,9 @@ Only these stop a whole folder: the user paused it, the device lost access, the 
 
 ### 7.3 Push
 
-**Scan.** The watcher marks paths, and a path is examined after 2 quiet seconds, or 30 seconds if it never goes quiet. Unchanged size, mtime, change time and file ID mean unchanged. Otherwise the file is hashed. (The change time is the one the file system sets itself on every write, `ctime` or its Windows equivalent. Programs that put the old mtime back cannot hide an edit from it.) A full rescan runs at start, when the watcher reports an overflow, and daily; a weekly one hashes every file.
+**Scan.** The watcher marks paths, and a path is examined after 2 quiet seconds, or 30 seconds if it never goes quiet. Unchanged size, mtime, change time and file ID mean unchanged. Otherwise the file is hashed. (The change time is the one the file system sets itself on every write, `ctime` or its Windows equivalent. Programs that put the old mtime back cannot hide an edit from it.) A full rescan runs at start, when the watcher reports an overflow, and every hour. Once a week, a check-up hashes every file that is on the device ([client.md §13](client.md#13-check-up)).
 
-**Damage is not an edit.** If the hash differs while all four of those are unchanged, the disk altered the file, and it is not pushed. The device moves it to `.trove/kept/` once it has downloaded a good copy; the server's own disk follows [storage.md §6](storage.md#6-verification). On file systems with no change time the two cases look alike, so the odd bytes are uploaded as a conflict copy and the original content is restored.
+**Damage is not an edit.** If the hash differs while all four of those are unchanged, the disk altered the file, or a program that hides its changes did. The check-up finds this. The file is not pushed, and its space is not freed by Trove, until the user says which version is right: the server's, which moves the odd one to `.trove/kept/` once the good one has been downloaded, or the one that is here, which is then sent as an edit; the server's own disk follows [storage.md §6](storage.md#6-verification). On file systems with no change time the two cases look alike, so the odd bytes are uploaded as a conflict copy and the original content is restored.
 
 **Match.** A local file is the same entry if its file ID matches `base`, even at a new path. That is how renames are found. A new file ID at a path where an entry was, as editors create when saving, is that entry with new content. A file that vanished from one path while another with the same content appeared elsewhere in the same scan is a move. Missing a rename is safe: it costs a delete and a create, and the server already has the blocks.
 
@@ -373,6 +373,7 @@ A device that lost its own state simply registers again and starts at cursor `"0
 | `cloud_only` | The file is online only and there is no data to read: it belongs to another sync program, or the server no longer has it |
 | `server_refused` | The server failed on this one operation (§7.2) |
 | `too_large` | Above the size limit |
+| `damaged` | The content changed although nothing says that the file was changed (§7.3) |
 | `read_only` | A change by a viewer (§7.5) |
 | `no_permission` | The operating system refused access |
 | `disk_full` | No room on this device |

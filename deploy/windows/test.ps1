@@ -346,6 +346,36 @@ Explorer $files 'on-demand'
 if ((Get-Content "$files\.trove\columns" -ErrorAction SilentlyContinue) -notcontains "$files|$(Split-Path $files -Leaf)") { throw 'Trove did not add the Status column' }
 if ((wsl -u root -- sh -c 'sha256sum /root/trove/files/Files/film.mov').Split(' ')[0] -ne $hash) { throw 'The server has something else now' }
 
+Say 'A check-up, and freeing space on request'
+function Checked { (Status).folders | Where-Object folder_id -eq $id | ForEach-Object { $_.check.last } }
+Set-Content "$files\kept.bin" ('k' * 100000) -NoNewline
+Until 'a file to keep is on the server' 60 { (Health).state -eq 'ok' -and (There 'Files/kept.bin').Length -ge 100000 }
+attrib +P -U "$files\kept.bin"
+$given = Online "$files\online only.bin"
+Trove check | Out-Null
+Until 'every file was checked' 120 { (Checked).ended -and -not ((Status).folders | Where-Object { $_.check.running }) }
+Write-Host (Checked | ConvertTo-Json -Compress)
+if ((Checked).damaged -or (Checked).fixed -or -not (Checked).files -or -not (Checked).online) { throw 'The check-up went wrong' }
+if ($given -ne (Online "$files\online only.bin")) { throw 'The check-up downloaded a file' }
+Start-Process 'trove:show'
+Start-Sleep 4
+Picture '9-checked'
+Until 'the window offers to free space' 30 { Choose 'Free up space…' }
+Start-Sleep 3
+Picture '9-free-up'
+Until 'the question is closed' 30 { Choose 'Cancel' }
+# What was used in the last 10 minutes stays, so these are made older.
+foreach ($f in 'film.mov', 'kept.bin') { $i = Get-Item "$files\$f"; $i.CreationTime = $i.LastWriteTime = $i.LastAccessTime = (Get-Date).AddDays(-20) }
+Until 'the new times are in step' 60 { (Status).folders | Where-Object folder_id -eq $id | Where-Object state -eq 'ok' }
+Start-Sleep 5
+Trove space | Write-Host
+Trove free 30 | Write-Host
+if (Online "$files\film.mov") { throw 'It freed a file that was used in that time' }
+Until 'a file that was not used for a week is freed' 60 { Trove free 7 | Write-Host; Online "$files\film.mov" }
+if (Online "$files\kept.bin") { throw 'It freed a file that is always kept' }
+if ((Get-FileHash "$files\film.mov").Hash -ne $hash) { throw 'It came back differently' }
+Until 'all is well after that' 60 { (Health).state -eq 'ok' }
+
 Say 'A subfolder that is left out'
 $trip = ((Trove ask (@{ do = 'subfolders'; folder_id = $id } | ConvertTo-Json -Compress) | ConvertFrom-Json).subfolders | Where-Object name -eq 'Trip').id
 if (-not $trip) { throw 'The subfolder is not offered' }
