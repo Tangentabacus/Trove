@@ -169,7 +169,7 @@ const pair = async link => {
   try {
     status = await ask('pair', { link, ...(computer && { name: computer }) });
     asked = null;
-    if (status.folders.some(f => !f.everyone)) view = null, await tick(); else await choose(true);
+    if (status.folders.some(f => !f.everyone)) view = null, await tick(); else await choose('server');
   } finally { pairing = false; }
 };
 const nameField = () => { const i = h('input', { type: 'text', value: computer, maxLength: 60, oninput: () => { computer = i.value; } }); return h('label.field', h('span', 'Name of this computer'), i, h('small', 'So that you recognise it in the list on the server.')); };
@@ -292,10 +292,14 @@ const target = (name, own, now) => {
     h('div.actions', roots.length > 0 && fresh, h('span.grow'), button('Cancel', () => close()), ok)]));
 };
 
-// Which folders to sync, and where.
+const listed = l => l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l.at(-1)}` : l[0];
+const careful = l => `${l.by} ${l.inside ? `looks after ${l.inside}, which is in this folder` : 'has synced this folder'}. Two sync programs in one place damage each other's work, so turn ${l.by} off there first.`;
+
+// Which folders to sync, and where. On a new computer in two steps: first 'server', what comes from there, and
+// then 'own', which suggests to back up what is here. Later both are on one page.
 // `wanted` is the ID of a folder that is ticked from the start.
 const choose = async (first, wanted) => {
-  const p = await ask('places'), rows = [], can = { yes: p.can_create };
+  const p = await ask('places'), rows = [], can = { yes: p.can_create }, own = first === 'own';
   const row = (about, on) => {
     const tick = h('input', { type: 'checkbox', checked: on, disabled: !!about.problem && about.problem_code !== 'in_use' }), where = h('span.path', about.path), note = h('div');
     const all = h('input', { type: 'checkbox', onchange: () => { r.path = all.checked ? about.everyone : about.path; where.textContent = r.path; tick.checked = true; stay.hidden = !all.checked; } });
@@ -307,7 +311,7 @@ const choose = async (first, wanted) => {
       if (to) { r.path = to; where.textContent = to; tick.checked = true; note.replaceChildren(); }
     }, 'plain');
     // A folder of this computer can go with any folder on the server, also one inside another.
-    const goes = h('span'), say = () => goes.replaceChildren(r.into ? `Goes with “${r.into.title}” on the server` : about.folder_id ? `Joins “${about.name}” on the server` : `Becomes “${about.name}” on the server`);
+    const goes = h('span'), say = () => goes.replaceChildren(r.into ? `Goes with “${r.into.title}” on the server` : about.folder_id ? `Joins “${about.name}” on the server${own ? ', together with your other computers' : ''}` : `Becomes “${about.name}” on the server`);
     const other = button('Change…', async () => {
       const t = await target(about.kind, about.name, r.into);
       if (t) { r.into = t.picked; say(); tick.checked = true; note.replaceChildren(); }
@@ -319,10 +323,11 @@ const choose = async (first, wanted) => {
       about.everyone && h('label.choice.small', { style: 'margin:.35rem 0' }, all, h('span', 'For everyone who uses this computer', h('span.soft', ' · one copy that all of them open and change. Windows asks for an administrator.'))),
       about.everyone && stay,
       about.kind && (!about.problem || about.problem_code === 'in_use') && h('div.soft.small', goes, other),
-      about.problem && h('div.warn.small', about.problem), note)));
+      about.problem ? h('div.warn.small', about.problem) : about.looked_after && h('div.warn.small', careful(about.looked_after)), note)));
   };
   const shared = status.folders.filter(f => f.everyone);
   const folders = p.folders.filter(f => !p.personal.some(m => m.folder_id === f.folder_id) && !shared.some(m => m.folder_id === f.folder_id));
+  if (first === 'server' && !folders.length && !shared.length) return choose('own');
   const list = h('div');
   const key = h('div');
   if (!can.yes) {
@@ -345,18 +350,24 @@ const choose = async (first, wanted) => {
       if (parts.length) from = parts.join('\\') + '\\';
       const listed = rows.find(r => r.path.toLowerCase() === path.toLowerCase());
       if (listed && !listed.tick.disabled) { listed.tick.checked = true; continue; }
-      try { await ask('check_place', { path, force: true }); } catch (e) { bad.push([path, e.message]); continue; }
-      if (listed) { listed.tick.disabled = false; listed.tick.checked = true; } else more.before(row({ kind, name: free(kind), path }, true));
+      let looked_after;
+      try { ({ looked_after } = await ask('check_place', { path, force: true })); } catch (e) { bad.push([path, e.message]); continue; }
+      if (listed) { listed.tick.disabled = false; listed.tick.checked = true; } else more.before(row({ kind, name: free(kind), path, looked_after }, true));
     }
     if (bad.length) await box(close => [h('h2', bad.length > 1 ? 'These folders cannot be used' : 'This folder cannot be used'),
       bad.map(([path, why]) => h('p', h('b.path', path), h('div', why))), h('div.actions', button('OK', () => close(), 'main'))]);
   });
-  const offered = folders.map(f => row(f, first || f.folder_id === wanted)), theirs = [...rows];
+  const offered = own ? [] : folders.map(f => row(f, !!first || f.folder_id === wanted)), theirs = [...rows];
   const every = button('Tick all', () => { const on = theirs.some(r => !r.tick.checked && !r.tick.disabled); for (const r of theirs) if (!r.tick.disabled) r.tick.checked = on; }, 'plain');
-  const start = button(first ? 'Start syncing' : 'Add', async () => {
+  // What another program looks after already is left to it, and not even offered.
+  const kept = f => f.looked_after ?? (f.path.startsWith('\\\\') ? { by: '' } : null);
+  const usable = p.personal.filter(f => !kept(f) && (!f.problem || f.problem_code === 'in_use'));
+  const important = usable.filter(f => ['Desktop', 'Documents', 'Pictures'].includes(f.kind)), programs = p.backup_programs ?? [];
+  const done = async () => { if (first === 'server') return choose('own'); await ask('setup_done'); view = null; await tick(); };
+  const start = button(!own ? first ? 'Continue' : 'Add' : important.length ? 'Back up' : 'Done', async () => {
     let bad = 0;
     const ticked = rows.filter(r => r.tick.checked && !r.done);
-    if (!ticked.length && !first) return void await tell('Nothing is chosen', 'Tick a folder first.');
+    if (!ticked.length && (own ? important.length : !first)) return void await tell('Nothing is chosen', 'Tick a folder first.');
     for (const r of ticked) {
       const a = r.about, what = { path: r.path, ...(r.into ? { folder_id: r.into.folder_id, into: r.into.into } : a.folder_id ? { folder_id: a.folder_id } : { create: a.name }) };
       r.note.replaceChildren(h('div.soft.small', r.all.checked ? 'Waiting for an administrator to allow it…' : 'Adding…'));
@@ -375,16 +386,35 @@ const choose = async (first, wanted) => {
         r.done = true; r.tick.disabled = true; r.note.replaceChildren(h('div.soft.small', 'Added'));
       } catch (e) { bad++; r.note.replaceChildren(h('div.bad.small', e.message)); }
     }
-    if (!bad) { await ask('setup_done'); view = null; await tick(); }
+    if (!bad) await done();
   }, 'main');
+  if (own) {
+    const by = {};
+    for (const f of p.personal) { const l = kept(f); if (l && !l.inside) (by[l.by] ??= []).push(f.kind); }
+    const others = [
+      ...Object.entries(by).map(([who, kinds]) => `${who ? `${who} looks after ${listed(kinds)} already` : `${listed(kinds)} ${kinds.length > 1 ? 'are' : 'is'} on a network drive already`}, so Trove leaves ${kinds.length > 1 ? 'them' : 'it'} alone.`),
+      ...p.personal.filter(f => f.looked_after?.inside).map(f => `${f.looked_after.by} looks after a folder in ${f.kind}, so Trove leaves ${f.kind} alone.`)];
+    // A program that shows no sign in the folders may have them already. Then nothing is ticked for the user.
+    const card = f => row(f, important.includes(f) && !programs.length && !f.problem && (can.yes || !!f.folder_id));
+    list.append(...[
+      others.length > 0 && h('div.note', others.map(t => h('p', t))),
+      important.length > 0 && programs.length > 0 && h('div.note.warn', `${listed(programs)} ${programs.length > 1 ? 'are' : 'is'} on this computer too. Tick only what ${programs.length > 1 ? 'they do' : 'it does'} not back up already.`),
+      important.length > 0 && key, important.map(card),
+      h('details.card', h('summary', important.length ? 'Other folders' : 'Back up other folders'), h('div', { style: 'margin-top:.7rem' }, !important.length && key, usable.filter(f => !important.includes(f)).map(card), more)),
+      important.length > 0 && h('p.soft.small', 'Trove keeps the copy up to date, so what you change or delete here changes there too. Older versions and deleted files can be brought back, usually for 30 days.'),
+    ].flat().filter(Boolean));
+    return show('choose', h('h1', important.length ? 'Back up your important folders?' : 'Your important folders are looked after'),
+      h('p', important.length ? 'If you like, Trove keeps a copy of these folders on your server. They stay where they are on this computer, and you go on using them as always.' : 'There is nothing you have to do here.'),
+      list, h('div.row', { style: 'margin-top:1.1rem' }, start, important.length > 0 && button('Not now', done)), h('p.soft.small', { style: 'margin-top:.8rem' }, 'You can add folders at any time, with “Add folders” in this window.'));
+  }
   list.append(...[
     folders.length > 0 && h('div.row', { style: 'align-items:baseline' }, h('h2.grow', 'Folders on the server'), folders.length > 1 && every), offered,
     shared.length > 0 && [h('h2', 'On this computer already, for everyone'), shared.map(f => h('div.card', h('div.row', h('div.grow', h('b', f.name), h('div.soft.small.path', f.path)), button('Open', () => ask('open_folder', { folder_id: f.folder_id, everyone: true }), 'plain'))))],
-    h('h2', 'Folders on this computer'),
+    ...first ? [] : [h('h2', 'Folders on this computer'),
     h('p.soft.small', 'These stay where they are. Trove keeps a copy on the server, for your other computers too. You can choose several at once, with Ctrl or Shift. To share one Desktop between computers, press Change beside it and choose the same folder on the server on each of them.'),
-    key, p.personal.map(f => row(f, !!wanted && f.folder_id === wanted)), more].flat(2).filter(Boolean));
+    key, p.personal.map(f => row(f, !!wanted && f.folder_id === wanted)), more]].flat(2).filter(Boolean));
   show('choose', h('h1', first ? 'What should be on this computer?' : 'Add folders'), h('p', 'You can change this at any time.'), list,
-    h('div.row', { style: 'margin-top:1.1rem' }, start, button(first ? 'Later' : 'Cancel', async () => { await ask('setup_done'); view = 'main'; shown = ''; await tick(); })));
+    h('div.row', { style: 'margin-top:1.1rem' }, start, button(first ? 'Skip' : 'Cancel', first ? done : async () => { await ask('setup_done'); view = 'main'; shown = ''; await tick(); })));
 };
 
 const WHAT = { arrived: 'Arrived', updated: 'Updated', moved: 'Moved', removed: 'Removed', sent: 'Sent', deleted: 'Deleted' };

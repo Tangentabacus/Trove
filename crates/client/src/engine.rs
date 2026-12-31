@@ -654,8 +654,9 @@ impl Engine {
             "pair" => self.pair(&text("link"), v["name"].as_str()),
             "places" => Ok(self.places()),
             "check_place" => {
-                self.check_place(Path::new(&text("path")), v["folder_id"].as_str(), v["force"] == true)?;
-                Ok(json!({}))
+                let path = text("path");
+                self.check_place(Path::new(&path), v["folder_id"].as_str(), v["force"] == true)?;
+                Ok(json!({"looked_after": system::looked_after(Path::new(&path))}))
             }
             "add_folder" => self.add_folder(v),
             // It would come back at once.
@@ -891,10 +892,11 @@ impl Engine {
                 json!({
                     "kind": kind, "path": path, "name": server_name, "folder_id": there.map(|f| &f["folder_id"]),
                     "problem": problem.as_ref().map(|p| &p.1), "problem_code": problem.as_ref().map(|p| p.0),
+                    "looked_after": system::looked_after(&path),
                 })
             })
             .collect();
-        json!({"folders": folders, "personal": personal, "root": root, "can_create": self.can_create()})
+        json!({"folders": folders, "personal": personal, "root": root, "can_create": self.can_create(), "backup_programs": system::backup_programs()})
     }
 
     /// Takes the key for the time of the setup, because only it may create folders on some servers.

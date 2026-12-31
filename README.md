@@ -40,7 +40,7 @@ You need Windows 10 (version 1809 or later) or Windows 11. You do not need to be
 
 1. Download `Trove-Setup` from the [latest release](https://github.com/Tangentabacus/Trove/releases/latest) and run it. It is not signed yet, so Windows may say that it protected your PC. Choose **More info**, then **Run anyway**.
 2. Trove asks for the address of your server, for example `192.168.1.20:8443`, and opens it in your browser. Sign in there with your key and press **Connect this computer**.
-3. Back in Trove, tick the folders you want on this computer. You can add Desktop, Documents, Downloads and Pictures too, and share one of each between all your computers: press **Change…** beside it and choose the same folder on the server.
+3. Back in Trove, tick the folders you want on this computer. Trove then offers to back up your Desktop, Documents and Pictures, or any other folder. Say **Not now** if you do not want that. What OneDrive, Nextcloud or a similar service looks after already is left alone. You can share one of each between all your computers: press **Change…** beside it and choose the same folder on the server.
 
 Folders that are added on the server later appear on your computers by themselves.
 

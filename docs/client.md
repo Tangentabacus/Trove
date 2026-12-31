@@ -132,6 +132,19 @@ The app uses a link without asking only if it is for the server that it has just
 
 The tray app offers Desktop, Documents, Pictures, Downloads, Music and Videos as checkboxes, and any other folder can be chosen. **By default they are the same on all of a person's computers**: the first computer creates server folders such as `Documents (Sam)`, and later computers using that key join them. Sit down at another of your computers and your files are there. "Keep separate for this computer" makes a folder of its own instead, named like `Desktop (sam-laptop)`, for anyone who only wants a backup. The key needs the `folders.create` scope, which its sync devices then have as well. On a server before 0.2.0 they do not, and the app asks for the key itself once.
 
+**Suggested once, at the start.** After a computer is connected, the window first asks what of the server should be on it, if there is anything. Then it suggests to back up Desktop, Documents and Pictures, which are ticked, with the others and "Choose folders…" one click away. **Not now** ends it, and it does not come back. "Add folders" has the same choices later.
+
+**It does not compete.** What another service looks after is not offered, and the window says who has it. If that is all three, it says that there is nothing to do.
+
+| Trove sees | Then |
+|---|---|
+| A folder that OneDrive, iCloud, Dropbox, Nextcloud or another sync program has, by what Windows knows or by the files that such programs leave | It is left out of the suggestion |
+| One of these directly inside the folder, such as `Documents\Nextcloud` | The same, because Trove would sync it too |
+| A folder on a network drive | The same |
+| A program that may back up any folder and leaves no sign in it, such as Google Drive or Backblaze | The folders are offered, but none is ticked, and the window names the program |
+
+What Trove goes by can be left over from a program that is gone. So this only decides what is suggested. Under "Add folders", the row has a warning, and only what is certain is refused (below). Somebody who moves from Nextcloud uses the same directory (§8).
+
 **Any folder can stand for one on the server.** "Change…" beside a folder of this computer shows the folders on the server, with everything inside them, and makes new ones. So the Desktop of a laptop, the Desktop of a PC and `D:\Stuff\Desk` on a third computer can all be `Home/Desktop`. Each computer decides for itself. The rules are in [protocol.md §7.7](protocol.md#77-one-directory-instead-of-the-folder).
 
 - **It follows.** The directory is remembered by its ID, so it can be renamed or moved on the server.

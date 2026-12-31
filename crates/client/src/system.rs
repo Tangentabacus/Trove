@@ -54,19 +54,81 @@ pub fn other_sync(path: &Path) -> Option<&'static str> {
             }
         }
     }
-    let marks = [
-        (".dropbox.cache", "Dropbox"),
-        (".dropbox", "Dropbox"),
-        (".SynologyWorkingDirectory", "Synology Drive"),
-        (".nextcloudsync.log", "Nextcloud"),
-        (".stfolder", "Syncthing"),
-    ];
-    for dir in path.ancestors() {
-        if let Some((_, n)) = marks.iter().find(|(m, _)| dir.join(m).exists()) {
-            return Some(n);
+    path.ancestors().find_map(|dir| MARKS.iter().find(|(m, _)| dir.join(m).exists())).map(|m| m.1)
+}
+
+/// What other sync programs leave in the directory that they look after.
+const MARKS: [(&str, &str); 5] = [
+    (".dropbox.cache", "Dropbox"),
+    (".dropbox", "Dropbox"),
+    (".SynologyWorkingDirectory", "Synology Drive"),
+    (".nextcloudsync.log", "Nextcloud"),
+    (".stfolder", "Syncthing"),
+];
+
+/// Another program that keeps copies of a directory, or of one inside it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Care {
+    pub by: &'static str,
+    pub inside: Option<PathBuf>,
+}
+
+/// Looks wider than [`other_sync`], to know what Trove should not suggest. This may be a program that is gone
+/// and left its traces, so it is a reason to say so and not to refuse: somebody who moves from Nextcloud to
+/// Trove uses the same directory (docs/client.md §5, §8).
+pub fn looked_after(path: &Path) -> Option<Care> {
+    let whole = |by| Some(Care { by, inside: None });
+    if let Some(by) = other_sync(path) {
+        return whole(by);
+    }
+    if let Some(by) = path.ancestors().find_map(|d| traces(d).0) {
+        return whole(by);
+    }
+    // One level down is where people put them, and more could take long on a slow disk.
+    for dir in traces(path).1.into_iter().take(500) {
+        #[cfg(windows)]
+        let cloud = os::cloud_root(&dir);
+        #[cfg(not(windows))]
+        let cloud = None;
+        if let Some(by) = cloud.or_else(|| traces(&dir).0) {
+            return Some(Care { by, inside: Some(dir) });
         }
     }
     None
+}
+
+/// The program that left something in a directory, and the directories in it.
+fn traces(dir: &Path) -> (Option<&'static str>, Vec<PathBuf>) {
+    let (mut by, mut dirs) = (None, Vec::new());
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            dirs.push(e.path());
+        }
+        let journal = (name.starts_with(".sync_") || name.starts_with("._sync_")) && name.ends_with(".db");
+        by =
+            by.or(journal.then_some("Nextcloud")).or_else(|| MARKS.iter().find(|m| m.0 == name).map(|m| m.1));
+    }
+    (by, dirs)
+}
+
+/// Programs on this computer that may keep copies of any directory, without a sign in it that Trove could see.
+pub fn backup_programs() -> Vec<&'static str> {
+    let all = [
+        ("LOCALAPPDATA", "Google/DriveFS", "Google Drive"),
+        ("APPDATA", "Dropbox/info.json", "Dropbox"),
+        ("LOCALAPPDATA", "Dropbox/info.json", "Dropbox"),
+        ("LOCALAPPDATA", "SynologyDrive", "Synology Drive"),
+        ("ProgramData", "Backblaze", "Backblaze"),
+        ("ProgramData", "Carbonite", "Carbonite"),
+        ("ProgramData", "CrashPlan", "CrashPlan"),
+        ("ProgramFiles(x86)", "IDriveWindows", "IDrive"),
+    ];
+    let there = |var: &str, p: &str| std::env::var_os(var).is_some_and(|d| Path::new(&d).join(p).exists());
+    let mut found: Vec<_> = all.iter().filter(|(v, p, _)| there(v, p)).map(|a| a.2).collect();
+    found.dedup();
+    found
 }
 
 #[cfg(windows)]
@@ -165,6 +227,9 @@ mod os {
             ("icloud", "iCloud"),
             ("dropbox", "Dropbox"),
             ("google", "Google Drive"),
+            ("nextcloud", "Nextcloud"),
+            ("owncloud", "ownCloud"),
+            ("synology", "Synology Drive"),
         ];
         Some(known.iter().find(|(k, _)| name.contains(k)).map_or("Another sync program", |k| k.1))
     }
@@ -281,3 +346,31 @@ mod os {
 }
 #[cfg(not(windows))]
 pub use os::{autostart, console, idle_for, keep_awake, on_mains, personal};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn sees_who_looks_after_a_directory() {
+        let dir = std::env::temp_dir().join(format!("trove-care-{}", std::process::id()));
+        let docs = dir.join("Documents");
+        fs::create_dir_all(docs.join("Cloud/Work")).unwrap();
+        fs::create_dir_all(dir.join("Pictures")).unwrap();
+        fs::write(docs.join("sync_notes.db"), "").unwrap();
+        assert_eq!(looked_after(&docs), None);
+
+        // Only a trace, so the directory can still be used by somebody who asks for it.
+        fs::write(docs.join("Cloud/.sync_62bd2a8039cd.db"), "").unwrap();
+        let care = |inside| Some(Care { by: "Nextcloud", inside });
+        assert_eq!(looked_after(&docs), care(Some(docs.join("Cloud"))));
+        assert_eq!(looked_after(&docs.join("Cloud/Work")), care(None));
+        assert_eq!(other_sync(&docs.join("Cloud")), None);
+        assert_eq!(looked_after(&dir.join("Pictures")), None);
+
+        fs::create_dir(docs.join(".stfolder")).unwrap();
+        assert_eq!(looked_after(&docs), Some(Care { by: "Syncthing", inside: None }));
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
