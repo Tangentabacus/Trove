@@ -180,7 +180,7 @@ async function handOver(made, about, own) {
 
 const why = open => h('details.card', { open }, h('summary', h('b', 'How keys and computers work')), h('div.cards.spaced',
   h('div', h('h2', icon('key'), ' A key is a person'), h('p', 'You sign in with it, and it decides which folders you may open. Keep it in a password manager. Programs that work with Trove have one too. Whoever runs this server can look into every folder.')),
-  h('div', h('h2', icon('laptop'), ' A computer has its own pass'), h('p', 'It gets one when you connect it, and keeps it by itself. You never see it or type it. It opens the same folders as your key.'))),
+  h('div', h('h2', icon('laptop'), ' A computer has its own pass'), h('p', 'It gets one when you connect it, and keeps it by itself. You never see it or type it. It opens the same folders as your key. Where the computer has a security chip, the pass works only together with that chip, so nobody can use a copy of it.'))),
 h('p', h('b', 'Why both? '), 'If a laptop is lost, you cut off that laptop and whatever was connected from it. Your key and your other computers go on as before. Whoever has the laptop never gets your key, and cannot run this server with it. And you can replace your key without connecting every computer again.'));
 
 const onlyOne = keys => keys.filter(k => !k.revoked_at && k.scopes.includes('admin')).length === 1;
@@ -208,9 +208,13 @@ export async function people(main, me, folders) {
       h('div.row', button('Give a new key', () => approve(r, active), 'main'), button('Dismiss', async () => { if (await attempt(() => api('DELETE', `key-requests/${r.request_id}`), 'Dismissed.')) load(); })))),
     ...(admin && onlyOne(keys) ? [h('div.note', h('p', h('b', 'Make an emergency key')), h('p', 'Only one key can run this server. An emergency key is a second one that you print and lock away. With it you can always get back in and replace anybody’s lost key, yours included.'), button('Make an emergency key', emergency))] : []));
     if (!about.firstChild) about.append(why(computers.length < 2));
-    const row = d => h('div.device', h('div.row.between', h('div.row', icon(d.kind === 'sync' ? 'laptop' : 'list'), h('b', d.name), d.device_id === now && h('span.tag.good', 'This page'), d.shared && h('span.tag', 'Shared computer')),
+    const row = d => h('div.device', h('div.row.between', h('div.row', icon(d.kind === 'sync' ? 'laptop' : 'list'), h('b', d.name), d.device_id === now && h('span.tag.good', 'This page'), d.shared && h('span.tag', 'Shared computer'), d.chip_since && h('span.tag', { title: 'It proves with its security chip that it is this computer. A copy of its disk cannot sign in.' }, 'Verified by its chip')),
       (d.key_id === me.key_id || admin) && button(icon('more'), e => menu(e.currentTarget, [
         ['Rename', () => form('Rename', field('Name', h('input', { name: 'name', value: d.name, required: true })), 'Rename', v => api('PATCH', `devices/${d.device_id}`, v)).then(ok => ok && load())],
+        admin && d.chip_since && ['Reset its security chip', async () => {
+          if (await confirm(`Reset the security chip of ${d.name}?`, ['Do this if the computer was repaired or its chip was cleared, and Trove asks for the key there. It goes on by itself within a few minutes, without the key.', 'If the computer may have been stolen or its disk copied, cut it off instead. After a reset, the first one that comes with its sign-in is taken for the right one.'], 'Reset')
+            && await attempt(() => api('DELETE', `devices/${d.device_id}/chip`), `The chip of ${d.name} is reset.`)) load();
+        }],
         ['Cut off', async () => {
           if (await confirm(`Cut off ${d.name}?`, ['It stops syncing at once, and so does everything that was connected through it.', 'Files that are already on it stay there, because the server cannot reach into it.'], 'Cut off')
             && await attempt(() => api('DELETE', `devices/${d.device_id}`), `${d.name} is cut off.`)) load();
@@ -375,12 +379,13 @@ function serverSettings(c, may) {
       const want = {
         server_name: v.server_name, address: v.address, retention_days: +v.retention_days, silent_after_days: +v.silent_after_days, scrub_interval_days: +v.scrub_interval_days,
         min_free_bytes: v.min_free === '' ? null : Math.round(+v.min_free * GB), event_retention_days: v.event_retention_days === '' ? null : +v.event_retention_days,
-        tls_names: list(v.tls_names), trusted_proxies: list(v.trusted_proxies), mdns: f.elements.mdns.checked,
+        tls_names: list(v.tls_names), trusted_proxies: list(v.trusted_proxies), mdns: f.elements.mdns.checked, ...(c.chip_check && { chip_check: v.chip_check }),
       };
       const changed = Object.fromEntries(Object.entries(want).filter(([k, x]) => JSON.stringify(x) !== JSON.stringify(c[k]) && !(k === 'min_free_bytes' && c[k] && x && Math.abs(x - c[k]) < GB / 20)));
       if (!Object.keys(changed).length) return toast('Nothing has changed.');
       if (changed.retention_days < c.retention_days && !await confirm('Keep old files for a shorter time?', `Older versions and deleted files of more than ${count(changed.retention_days, 'day')} ago are destroyed within a minute. This cannot be undone.`, 'Shorten')) return;
       if (changed.event_retention_days && !await confirm('Delete old activity?', `Everything in the log older than ${count(changed.event_retention_days, 'day')} is deleted, and so on every day from now on.`, 'Delete old activity')) return;
+      if (changed.chip_check === 'required' && !await confirm('Refuse computers without a security chip?', 'Computers that are connected and have none, or whose Trove is older than 0.7.0, stop syncing until you change this back. Under “Keys and computers” you see which ones are verified by their chip.', 'Refuse them')) return;
       const now = await attempt(() => api('PATCH', 'config', changed), 'Saved.');
       if (now) c = now;
     },
@@ -396,6 +401,7 @@ function serverSettings(c, may) {
     field('Keep activity for (days)', n('event_retention_days', c.event_retention_days, 30, 36500, { placeholder: 'For ever' })),
     field('More names and addresses of this server', h('input', { name: 'tls_names', value: c.tls_names.join(', '), disabled: !may }), 'The certificate covers these too.'),
     field('Addresses of your reverse proxy', h('input', { name: 'trusted_proxies', value: c.trusted_proxies.join(', '), disabled: !may }), 'Only if you use one. Its word is taken for where a request comes from.'),
+    field('Check the security chip (TPM) of computers', h('select', { name: 'chip_check', disabled: !may }, [['on', 'Yes, if they have one'], ['required', 'Yes, and refuse computers without one'], ['off', 'No']].map(([a, b]) => h('option', { value: a, selected: a === c.chip_check }, b))), 'With it, a stolen copy of a computer’s sign-in is useless on any other computer.'),
     h('label.row', h('input', { type: 'checkbox', name: 'mdns', checked: c.mdns, disabled: !may }), 'Let computers on this network find the server by themselves'))),
   may && h('div.row.end', h('button.button.main', { type: 'submit' }, 'Save')));
   return f;

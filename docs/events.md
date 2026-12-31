@@ -61,7 +61,7 @@ Secrets never appear. Values under `data` only gain fields over time.
 | Type | When | `data` |
 |---|---|---|
 | `auth.used` | A device appears from a new address, or after an hour's silence | `credential` (`key` or `device`) |
-| `auth.denied` | A credential or permission check failed | `reason` (`unknown`, `checksum`, `revoked`, `expired`, `setup_code`, `scope`, `role`), `count`, `needed` |
+| `auth.denied` | A credential or permission check failed | `reason` (`unknown`, `checksum`, `revoked`, `expired`, `setup_code`, `scope`, `role`, or `chip`: the token of a computer without its security chip), `count`, `needed` |
 
 ### Keys and devices
 
@@ -78,6 +78,7 @@ Secrets never appear. Values under `data` only gain fields over time.
 | `device.registered` | | `added_by` (a device, if a handoff was used), `kind`, `shared`, `platform`, `app_version`, `deployed` (with the link for many computers) |
 | `device.updated` | Renamed | `target_device_id`, `before`, `after` |
 | `device.revoked` | One per device, also when caused by a key | `target_device_id`, `cause` |
+| `device.chip` | A computer was tied to its security chip, or an admin reset that | `target_device_id`, `on` |
 | `device.issue` | A device reported a new problem | `issue`, `detail` |
 | `device.silent` | A `sync` device has not been heard from for `silent_after_days`. Once per silence | `target_device_id`, `last_seen_at`, `pending` |
 

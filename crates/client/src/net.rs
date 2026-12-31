@@ -3,6 +3,7 @@
 use crate::{
     Result,
     away::{Road, Tunnel, is_private, private},
+    chip::Proofs,
     config, lock,
     trust::Judge,
 };
@@ -22,9 +23,9 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
-use trove_core::{id, proto::NO_SUCH_ADDRESS, time::now_ms};
+use trove_core::{id, proto::NO_SUCH_ADDRESS, secret, time::now_ms};
 
 #[derive(Clone, Debug)]
 pub enum Fail {
@@ -52,7 +53,13 @@ impl Fail {
             Fail::Refused { code, .. } => {
                 matches!(
                     code.as_str(),
-                    "" | "unauthorized" | "rate_limited" | "setup_required" | "unsupported_version"
+                    "" | "unauthorized"
+                        | "session_expired"
+                        | "chip_wrong"
+                        | "chip_required"
+                        | "rate_limited"
+                        | "setup_required"
+                        | "unsupported_version"
                 )
             }
         }
@@ -86,6 +93,9 @@ pub struct Net {
     /// Whether the order of the addresses changed since it was asked for.
     moved: AtomicBool,
     token: String,
+    proofs: Arc<Proofs>,
+    /// One thread at a time proves which computer this is. The others learn how it went, and when.
+    proving: Mutex<Option<(Instant, Fail)>>,
 }
 
 pub struct Answer {
@@ -143,7 +153,13 @@ impl Net {
             addresses: Mutex::new(addresses),
             moved: AtomicBool::new(false),
             token: token.into(),
+            proofs: Arc::default(),
+            proving: Mutex::default(),
         }
+    }
+    /// Shows the server with the computer's chip which computer this is, if it wants to know.
+    pub fn proving(self, proofs: Arc<Proofs>) -> Net {
+        Net { proofs, ..self }
     }
     pub fn of(rt: Arc<tokio::runtime::Runtime>, s: &config::Server) -> Net {
         Net::through(rt, s, Tunnel::default())
@@ -199,6 +215,7 @@ impl Net {
 
     async fn start(
         &self,
+        pass: &str,
         method: &str,
         path: &str,
         headers: &[(&str, &str)],
@@ -210,7 +227,7 @@ impl Net {
         let mut r = Request::builder()
             .method(method)
             .uri(format!("https://{address}{path}"))
-            .header("authorization", format!("Bearer {}", self.token))
+            .header("authorization", format!("Bearer {pass}"))
             .header("user-agent", concat!("Trove/", env!("CARGO_PKG_VERSION")));
         for (k, v) in headers {
             r = r.header(*k, *v);
@@ -243,11 +260,39 @@ impl Net {
             all.extend_from_slice(&b);
             Ok(())
         })
-        .map_err(|e| match e {
-            Broken::Net(f) => f,
-            Broken::Local(e) => Fail::Offline(e.to_string()),
-        })?;
+        .map_err(Broken::fail)?;
         Ok(all.into())
+    }
+
+    /// What to send as the credential: the token, or what the server gave for a proof.
+    fn pass(&self) -> std::result::Result<String, Fail> {
+        if let Some(p) = self.proofs.get(&self.token) {
+            return Ok(p);
+        }
+        let since = Instant::now();
+        let mut last = lock(&self.proving);
+        if let Some(p) = self.proofs.get(&self.token) {
+            return Ok(p);
+        }
+        // Whoever waited here for a server that does not answer need not find out for themselves.
+        if let Some((_, f)) = last.as_ref().filter(|(at, _)| *at > since) {
+            return Err(f.clone());
+        }
+        let done = self.proofs.prove(&self.token, |method, path, body| {
+            let json: &[(&str, &str)] = &[("content-type", "application/json")];
+            let (headers, body) =
+                if body.is_null() { (&[][..], Bytes::new()) } else { (json, body.to_string().into()) };
+            let mut all = Vec::new();
+            self.once(&self.token, method, path, headers, body, &mut |b| {
+                all.extend_from_slice(&b);
+                Ok(())
+            })
+            .map_err(Broken::fail)?;
+            serde_json::from_slice(&all)
+                .map_err(|_| Fail::Offline("something else than Trove answers there".into()))
+        });
+        *last = done.as_ref().err().map(|f| (Instant::now(), f.clone()));
+        done
     }
 
     /// One request, with its answer in pieces as it arrives.
@@ -259,8 +304,35 @@ impl Net {
         body: Bytes,
         mut each: impl FnMut(Bytes) -> Result<()>,
     ) -> std::result::Result<(), Broken> {
+        // Keys and one-time codes are no computers, and everybody may ask whether the server is up.
+        if !self.proofs.able() || !self.token.starts_with(secret::DEVICE) || path == "/api/v1/health" {
+            return self.once(&self.token, method, path, headers, body, &mut each);
+        }
+        let pass = self.pass()?;
+        match self.once(&pass, method, path, headers, body.clone(), &mut each) {
+            // The server has forgotten the proof, or wants one now. Nothing was done yet.
+            Err(Broken::Net(f))
+                if f.code() == "session_expired"
+                    || pass == self.token && matches!(f.code(), "unauthorized" | "chip_required") =>
+            {
+                self.proofs.drop_pass(&self.token, &pass);
+                self.once(&self.pass()?, method, path, headers, body, &mut each)
+            }
+            done => done,
+        }
+    }
+
+    fn once(
+        &self,
+        pass: &str,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Bytes,
+        each: &mut dyn FnMut(Bytes) -> Result<()>,
+    ) -> std::result::Result<(), Broken> {
         // Only the waiting happens in the runtime. `each` may block, so it stays on this thread.
-        let mut a = self.rt.block_on(self.start(method, path, headers, body))?;
+        let mut a = self.rt.block_on(self.start(pass, method, path, headers, body))?;
         if !(200..300).contains(&a.status) {
             let b = self.rt.block_on(async { tokio::time::timeout(PATIENCE, a.body.collect()).await });
             let b = b.ok().and_then(|r| r.ok()).map(|b| b.to_bytes()).unwrap_or_default();
@@ -324,6 +396,14 @@ pub enum Broken {
     Net(Fail),
     /// This computer could not take it.
     Local(crate::Error),
+}
+impl Broken {
+    fn fail(self) -> Fail {
+        match self {
+            Broken::Net(f) => f,
+            Broken::Local(e) => Fail::Offline(e.to_string()),
+        }
+    }
 }
 impl From<Fail> for Broken {
     fn from(f: Fail) -> Broken {

@@ -66,6 +66,13 @@ CREATE TABLE device (
   expires_at   INTEGER,                           -- browser devices only
   revoked_at   INTEGER
 ) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS device_chip (          -- the security chip that a computer is tied to; keys.md §10
+  device_id  TEXT PRIMARY KEY REFERENCES device,
+  public_key BLOB NOT NULL,                       -- a point on P-256, 65 bytes
+  created_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
 CREATE INDEX device_key ON device (key_id);
 CREATE UNIQUE INDEX device_direct ON device (key_id) WHERE kind = 'direct';
 

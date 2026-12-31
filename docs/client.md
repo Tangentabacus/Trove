@@ -93,7 +93,7 @@ It writes in a place that ordinary users control, which is a classic way to tric
 
 **The token does not expire.** A `sync` device has no session, refresh or sign-in. It ends only when someone revokes it ([keys.md §4](keys.md#4-lifecycle-of-a-device)).
 
-**The token is a file**, readable only by the account that runs the engine, in its application data. Operating system credential stores are avoided on purpose: they can lock, prompt or lose their contents after a password reset. Whoever can read this file can already read the synced files.
+**The token is a file**, readable only by the account that runs the engine, in its application data. Operating system credential stores are avoided on purpose: they can lock, prompt or lose their contents after a password reset. Whoever can read this file can already read the synced files. A copy of it is of no use on another computer where the security chip is checked: the engine then signs in with the chip, silently, every hour ([keys.md §10](keys.md#10-security-chips)). So far only on Windows.
 
 **The operating system keeps the engine running.** It starts the engine at sign-in or boot, and restarts it if it stops: Task Scheduler and the service manager on Windows, launchd on macOS, systemd on Linux. The engine also exits, and so restarts, if its loop makes no progress for 10 minutes while work is ready.
 
@@ -103,6 +103,7 @@ It writes in a place that ordinary users control, which is a classic way to tric
 |---|---|
 | No network, server down, any unexpected error | Retries after 1 second, doubling to 1 minute, with jitter. Retries at once when the network changes or the computer wakes. `Retry-After` wins if present |
 | `unauthorized` | Tells the user, and keeps trying every 5 minutes |
+| `chip_wrong`: the security chip is another one, or was cleared | Asks to connect again with the key, and keeps trying, in case an admin resets it |
 | Server identity changed | Tells the user, sends nothing, and checks every minute |
 | Role removed or folder removed | Tells the user; resumes by itself if it is given back |
 | On another network than the server | Reaches it through Tailscale, once that is set up ([away.md](away.md)) |
@@ -120,7 +121,7 @@ The app uses a link without asking only if it is for the server that it has just
 
 **Adding another computer** needs no key and no administrator. "Connect another computer" in the app shows a link that works once, for 10 minutes, and gives the new computer the same access.
 
-**Pairing again** is needed only after a revocation, or if the server lost the device in a restore. It takes a pairing link, keeps the folders and their state, and transfers nothing again.
+**Pairing again** is needed only after a revocation, or if the server lost the device in a restore, or if the security chip is another one. It takes a pairing link, keeps the folders and their state, and transfers nothing again.
 
 **Sleep.** While transfers are waiting and the computer is on mains power, the engine asks it not to sleep. The screen can still turn off and lock. This can be switched off ([§12](#12-settings)).
 

@@ -3,6 +3,7 @@
 use crate::{
     Result, VERSION,
     away::{self, Away},
+    chip::{self, Chip, Proofs},
     cloud,
     config::{self, Config, Everyone, Folder, Server, Settings, Top},
     disk::{Disk, Freed},
@@ -68,6 +69,7 @@ pub struct Shared {
     pub streaming: AtomicBool,
     pub news: Newsreel,
     pub away: Away,
+    proofs: Arc<Proofs>,
     /// Bytes per second, over the last few seconds.
     speed: AtomicU64,
     /// What `get_self` said.
@@ -192,13 +194,21 @@ pub(crate) fn wrong(e: impl std::fmt::Display) -> (&'static str, String) {
 impl Engine {
     /// Starts everything. Returns `None` if an engine is running already.
     pub fn start(home: &Path) -> Result<Option<Arc<Engine>>> {
-        Engine::start_as(home, None)
+        Engine::start_as(home, None, chip::of_this_computer())
+    }
+    /// The same with something else than the chip of this computer.
+    pub fn start_with_chip(home: &Path, chip: Arc<dyn Chip>) -> Result<Option<Arc<Engine>>> {
+        Engine::start_as(home, None, Some(chip))
     }
     /// The same for everybody on this computer. `public` is a directory that all of them can read.
     pub fn start_for_everyone(home: &Path, public: &Path) -> Result<Option<Arc<Engine>>> {
-        Engine::start_as(home, Some(public))
+        Engine::start_as(home, Some(public), chip::of_this_computer())
     }
-    fn start_as(home: &Path, public: Option<&Path>) -> Result<Option<Arc<Engine>>> {
+    fn start_as(
+        home: &Path,
+        public: Option<&Path>,
+        chip: Option<Arc<dyn Chip>>,
+    ) -> Result<Option<Arc<Engine>>> {
         config::private_dir(home)?;
         config::private_dir(&home.join("folders"))?;
         let alone =
@@ -217,6 +227,7 @@ impl Engine {
             streaming: AtomicBool::new(false),
             news: Newsreel::default(),
             away: Away::new(home),
+            proofs: Proofs::new(chip),
             speed: AtomicU64::new(0),
             me: Mutex::new(Value::Null),
             problem: Mutex::default(),
@@ -360,7 +371,7 @@ impl Engine {
             .ok_or(("not_paired", "This computer is not connected to a server".into()))
     }
     fn net_of(&self, s: &Server) -> Net {
-        Net::through(self.rt.clone(), s, self.shared.away.tunnel.clone())
+        Net::through(self.rt.clone(), s, self.shared.away.tunnel.clone()).proving(self.shared.proofs.clone())
     }
     fn hurry(&self) {
         if let Some(l) = &*lock(&self.link) {
@@ -812,10 +823,20 @@ impl Engine {
         let connect = |token: &str| {
             let tunnel = self.shared.away.tunnel.clone();
             Net::new(self.rt.clone(), judge.clone(), vec![l.address.clone()], token, tunnel)
+                .proving(self.shared.proofs.clone())
         };
         let name =
             name.map(str::trim).filter(|n| !n.is_empty()).map_or_else(system::computer_name, String::from);
-        let body = json!({"kind": "sync", "name": name, "platform": system::platform(), "app_version": VERSION, "shared": self.shared.everyone});
+        let mut body = json!({"kind": "sync", "name": name, "platform": system::platform(), "app_version": VERSION, "shared": self.shared.everyone});
+        // The device from before has no way to take itself off the server's list. A server that asks for the
+        // chip knows this parameter.
+        let same = |s: &&Server| {
+            s.trust == l.trust && (s.trust != Trust::Public || s.addresses.contains(&l.address))
+        };
+        let strange = lock(&self.shared.problem).0 == "chip_wrong";
+        if let Some(s) = old.server.as_ref().filter(same).filter(|_| strange) {
+            body["replaces"] = s.token.as_str().into();
+        }
         // This is all that a one-time link is good for, so everything else is asked afterwards.
         let d = connect(&l.secret).call("POST", "/api/v1/devices", &body).map_err(refused)?;
         let (Some(id), Some(token)) = (d["device_id"].as_str(), d["token"].as_str()) else {
@@ -825,7 +846,13 @@ impl Engine {
             ));
         };
         let net = connect(token);
-        let me = net.call("GET", "/api/v1/self", &Value::Null).map_err(refused)?;
+        let me = net.call("GET", "/api/v1/self", &Value::Null).map_err(|f| {
+            // Otherwise every attempt would leave another computer in the server's list.
+            if f.code() == "chip_required" {
+                let _ = net.call("DELETE", &format!("/api/v1/devices/{id}"), &Value::Null);
+            }
+            refused(f)
+        })?;
         let access = me["access"].as_array().cloned().unwrap_or_default();
         let known = |f: &Folder| access.iter().any(|a| a["folder_id"] == f.folder_id.as_str());
         let same = old.server.as_ref().is_some_and(|s| s.trust == judge.trust() && s.trust != Trust::Public)
@@ -1740,6 +1767,11 @@ pub(crate) fn refused(f: Fail) -> (&'static str, String) {
         Fail::Refused { code, .. } if code == "unauthorized" => {
             ("unauthorized", "The server does not accept this key. It may have been replaced, or a one-time link was used already".into())
         }
+        Fail::Refused { code, .. } if code == "chip_wrong" => ("chip_wrong", f.to_string()),
+        Fail::Refused { code, .. } if code == "chip_required" => (
+            "chip_required",
+            "Your server only accepts computers with a security chip (TPM 2.0), and Trove cannot use one here. It may be switched off in this computer's BIOS".into(),
+        ),
         Fail::Refused { code, .. } if code == "forbidden" => ("forbidden", f.to_string()),
         Fail::Refused { code, .. } if code == "name_taken" => ("name_taken", f.to_string()),
         Fail::Refused { code, .. } if code == "unsupported_version" => (
