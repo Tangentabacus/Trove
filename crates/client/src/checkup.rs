@@ -147,8 +147,11 @@ pub struct Job {
     pub shared: Arc<Shared>,
     pub net: Arc<Net>,
     pub disk: Arc<Disk>,
+    /// By its ID on the server.
     pub folder: String,
     pub state: PathBuf,
+    /// The directory at the top level here, if it is not the whole folder.
+    pub top: Option<EntryId>,
     pub tell: Sender<Msg>,
     /// All bytes of the folder.
     pub total: u64,
@@ -221,7 +224,7 @@ impl Work {
     }
 
     fn run(&mut self) -> Result<()> {
-        let saved = Sql::open_to_read(&self.job.state)?;
+        let saved = Sql::open_to_read(&self.job.state)?.with_top(self.job.top.clone());
         if self.job.report.at.is_empty() {
             self.compare_lists(&saved)?;
         }

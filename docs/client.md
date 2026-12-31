@@ -130,7 +130,18 @@ The app uses a link without asking only if it is for the server that it has just
 
 ## 5. Desktop, Documents and other personal folders
 
-The tray app offers Desktop, Documents and Pictures as checkboxes. **By default they are the same on all of a person's computers**: the first computer creates server folders such as `Documents (Sam)`, and later computers using that key join them. Sit down at another of your computers and your files are there. "Keep separate for this computer" makes a folder of its own instead, named like `Desktop (sam-laptop)`, for anyone who only wants a backup. The key needs the `folders.create` scope, which its sync devices then have as well. On a server before 0.2.0 they do not, and the app asks for the key itself once.
+The tray app offers Desktop, Documents, Pictures, Downloads, Music and Videos as checkboxes, and any other folder can be chosen. **By default they are the same on all of a person's computers**: the first computer creates server folders such as `Documents (Sam)`, and later computers using that key join them. Sit down at another of your computers and your files are there. "Keep separate for this computer" makes a folder of its own instead, named like `Desktop (sam-laptop)`, for anyone who only wants a backup. The key needs the `folders.create` scope, which its sync devices then have as well. On a server before 0.2.0 they do not, and the app asks for the key itself once.
+
+**Any folder can stand for one on the server.** "Change…" beside a folder of this computer shows the folders on the server, with everything inside them, and makes new ones. So the Desktop of a laptop, the Desktop of a PC and `D:\Stuff\Desk` on a third computer can all be `Home/Desktop`. Each computer decides for itself. The rules are in [protocol.md §7.7](protocol.md#77-one-directory-instead-of-the-folder).
+
+- **It follows.** The directory is remembered by its ID, so it can be renamed or moved on the server.
+- **Never twice.** If the folder around it is on the computer as well, the directory is left out there. It moves over once the server has everything in it. "Subfolders" says where it is.
+- **Deleted on the server.** The files here stay as they are, and nothing is synced until somebody presses "Put it back" or "Stop syncing it". Someone's whole Desktop should not empty itself.
+- **To choose another place,** stop syncing and add it again. Files that are online only then leave this computer, and stay where they were on the server.
+- **Not for everyone.** Shared computers (§3) take only whole folders. Single files and directories that somebody else shared cannot be chosen.
+- **Older versions of the app** say that such a folder is not where it was, and leave it alone.
+
+For all of them:
 
 - **In place.** Folders stay where the operating system put them. Trove never redirects or moves them, so pausing or uninstalling it leaves every file where it was.
 - **Joining never deletes.** Connecting a folder with files to a server folder with files merges them. Files that differ are both kept.
@@ -165,6 +176,7 @@ The tray app offers Desktop, Documents and Pictures as checkboxes. **By default 
 | A file was changed in two places | Keep this one, for either version; Keep both. The version that goes is in Deleted files on the server. Trove refuses while one of the two is still changing |
 | Many files changed or deleted at once here ([protocol.md §6.5](protocol.md#65-mass-changes)) | Put the files back; Keep the changes, or Delete them everywhere |
 | A name that cannot be used everywhere | Rename to the nearest name that can; Other name |
+| The directory on the server that a folder here stands for was deleted (§5) | Put it back; Stop syncing it |
 | The folder is not where it was | Find it; Download it again; Stop syncing it |
 | The server is so much newer that it no longer understands this app | Update Trove |
 | No access any more | Stop syncing it |

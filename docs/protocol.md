@@ -331,7 +331,18 @@ A device can skip any directory of a folder, chosen by `entry_id`, so a rename d
 - Deleting a directory that has a skipped one in it deletes the rest. The directory itself stays on the server, because it is not empty there, and comes back.
 - Stopping the skip makes the entries differ from `base` again, and they download.
 
-### 7.7 Around the loop
+### 7.7 One directory instead of the folder
+
+A device can have one directory of a folder, the *top*, in place of the whole, and several of them in several places ([client.md §5](client.md#5-desktop-documents-and-other-personal-folders)). To the server nothing is different.
+
+- Each place has a loop, `base` and `remote` of its own. `remote` tracks the whole folder, so a directory that is moved in arrives with everything in it.
+- When `remote` is read, a parent that is the top counts as the top level, and everything outside the top counts as skipped (§7.6). What is moved out therefore leaves the disk, and is never pushed as a deletion.
+- When a batch is sent, the top level becomes the top.
+- While the top is deleted, the place only pulls. It applies and pushes nothing.
+- Every place skips the tops of the others. Skips above its own top mean nothing to it.
+- The server numbers batches and keeps the status for each device and folder. Places in one folder therefore take turns: a batch that was not sent yet gets a higher number if another place was faster. One that may have been sent keeps its number, and `batch_stale` is dealt with as always (§6.1). They report one status, with the worst state and all issues.
+
+### 7.8 Around the loop
 
 How the client starts, stays connected, retries, pauses and reports is in [client.md](client.md).
 

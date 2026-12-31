@@ -37,7 +37,7 @@ use trove_core::{
 use trove_engine::{
     Issue,
     apply::{Get, Source},
-    client::{self, Api, Client, KEPT, Pushed, Store, Tended, Want, untouched},
+    client::{Api, Client, KEPT, Position, Pushed, Store, Tended, Want, seq, untouched},
     fs::{Fs, STAGING, join, split},
     realfs::{self, RealFs},
     scan::{Marks, Options},
@@ -129,7 +129,7 @@ pub struct View {
     /// `starting`, `ok`, `syncing`, `paused`, `offline` or `stopped`.
     pub state: &'static str,
     pub reason: String,
-    /// Why it stopped: `missing`, `no_access` or `error`.
+    /// Why it stopped: `missing`, `gone`, `no_access` or `error`.
     pub cause: &'static str,
     pub issues: Vec<Issue>,
     pub conflicts: Arc<Vec<Pair>>,
@@ -147,6 +147,55 @@ pub struct View {
     pub check: checkup::View,
     /// Whether files can be online only.
     pub on_demand: bool,
+    /// Where the directory is on the server now that this stands for, if it is not the whole folder.
+    pub top: Option<String>,
+}
+
+/// What the places on this computer have in common that belong to one folder of the server. To the server
+/// they are one: it numbers batches, and keeps one status, for each device and folder.
+#[derive(Default)]
+pub struct Common {
+    /// The highest number of a batch that may have been sent.
+    batch: u64,
+    /// The latest status of each, by [`Folder::key`].
+    reports: BTreeMap<String, Value>,
+}
+
+impl Common {
+    /// Forgets a place that is not synced any more.
+    pub fn leave(&mut self, key: &str) {
+        self.reports.remove(key);
+    }
+    /// One status for all of them. The worst state counts.
+    fn status(&self) -> Value {
+        let rank = |s: &Value| ["ok", "paused", "syncing", "stopped"].iter().position(|n| s["state"] == *n);
+        let mut all = self.reports.values();
+        let mut one = all.next().cloned().unwrap_or_default();
+        for r in all {
+            if rank(r) > rank(&one) {
+                one["state"] = r["state"].clone();
+            }
+            if one["reason"].is_null() && !r["reason"].is_null() {
+                one["reason"] = r["reason"].clone();
+            }
+            let at = |v: &Value| seq(v["cursor"].as_str().unwrap_or(""));
+            one["synced_at"] = match (one["synced_at"].as_i64(), r["synced_at"].as_i64()) {
+                (Some(a), Some(b)) => a.min(b).into(),
+                _ => Value::Null,
+            };
+            if at(r) < at(&one) {
+                one["cursor"] = r["cursor"].clone();
+            }
+            for n in ["count", "bytes"] {
+                let sum = one["pending"][n].as_u64().unwrap_or(0) + r["pending"][n].as_u64().unwrap_or(0);
+                one["pending"][n] = sum.into();
+            }
+            if let (Some(l), Some(more)) = (one["issues"].as_array_mut(), r["issues"].as_array()) {
+                l.extend(more.iter().take(200usize.saturating_sub(l.len())).cloned());
+            }
+        }
+        one
+    }
 }
 
 pub struct Handle {
@@ -162,6 +211,7 @@ impl Handle {
         let (tell, hear) = mpsc::channel();
         let view = Arc::new(Mutex::new(View { state: "starting", ..View::default() }));
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let shared_line = shared.common(&folder.folder_id);
         let mut w = Worker {
             shared,
             net,
@@ -172,6 +222,7 @@ impl Handle {
             open: None,
             trouble: ("", String::new()),
             open_at: Instant::now(),
+            common: shared_line,
             reported: Value::Null,
             report_at: Instant::now(),
             reported_at: Instant::now(),
@@ -228,6 +279,7 @@ struct Worker {
     /// Why the folder is not open, as in [`View::cause`] and in words.
     trouble: (&'static str, String),
     open_at: Instant,
+    common: Arc<Mutex<Common>>,
     reported: Value,
     report_at: Instant,
     reported_at: Instant,
@@ -296,6 +348,20 @@ struct Open {
     check_wanted: bool,
     /// None begins before then.
     check_at: Instant,
+    /// Where the directory is on the server that this stands for, if it is not the whole folder. While it
+    /// is not there, nothing happens here, so that the files stay.
+    top: Top,
+    /// Whether the batch that waits for its answer may have been sent already.
+    sent_before: bool,
+}
+
+enum Top {
+    /// It is the whole folder.
+    All,
+    At(String),
+    /// The server has not told of it yet.
+    Unknown,
+    Gone,
 }
 
 const MOST: usize = 1000;
@@ -335,7 +401,7 @@ impl Line<'_> {
 
 impl Worker {
     fn log(&self, what: impl std::fmt::Display) {
-        self.shared.log(format!("{}: {what}", self.folder.name));
+        self.shared.log(format!("{}: {what}", self.folder.title()));
     }
 
     fn run(&mut self, hear: &Receiver<Msg>) {
@@ -386,7 +452,11 @@ impl Worker {
         let now = Instant::now();
         let Some(o) = &self.open else { return self.open_at.max(now) };
         let mut t = o.look_at.min(self.report_at.max(now + Duration::from_secs(1)));
-        if self.active() && self.role().is_some() {
+        if matches!(o.top, Top::Unknown | Top::Gone) {
+            if self.active() && self.role().is_some() {
+                t = if o.pull { now } else { t.min(o.pull_at) };
+            }
+        } else if self.active() && self.role().is_some() {
             t = t.min(o.compare_at).min(o.pull_at);
             if o.pull {
                 t = now;
@@ -475,7 +545,7 @@ impl Worker {
             Msg::Nudge | Msg::Skip(_) => {}
             Msg::Check => {
                 // One that runs by itself may be from yesterday.
-                if o.check_run.as_ref().is_none_or(|r| !r.by_hand) {
+                if o.is_there() && o.check_run.as_ref().is_none_or(|r| !r.by_hand) {
                     (o.check_run, o.check.now) = (None, None);
                     (o.check_wanted, o.check_at) = (true, Instant::now());
                 }
@@ -488,7 +558,7 @@ impl Worker {
                 }
             }
             Msg::Lend(reply) => {
-                if o.demand.is_some() {
+                if o.demand.is_some() && o.is_there() {
                     let _ = reply.send(o.wire.disk.clone());
                 }
             }
@@ -544,7 +614,7 @@ impl Worker {
             .ok()
             .filter(|p| self.folder.everyone.as_ref().is_none_or(|e| e.place == *p))
             .unwrap_or((0, 0));
-        let ours = owner(&dir).is_some_and(|(f, d)| f == self.folder.folder_id && d.is_some());
+        let ours = owner(&dir).is_some_and(|(f, d)| f == self.folder.key() && d.is_some());
         if !ours || place == (0, 0) {
             if self.open.is_some() {
                 self.log("its directory is gone");
@@ -574,7 +644,8 @@ impl Worker {
         let real = Arc::new(real);
         real.set_readers(2);
         let _ = real.mkdir(STAGING);
-        let mut store = Sql::open(&self.shared.state_file(&self.folder.folder_id))?;
+        let mut store = Sql::open(&self.shared.state_file(&self.folder.key()))?
+            .with_top(self.folder.top.as_ref().map(|t| t.id.clone()));
         let disk = Arc::new(Disk::new(real, self.shared.settings().storage_sense));
         let demand = self.on_demand(dir, &mut store, &disk)?;
         for (p, s, c) in store.reads()? {
@@ -604,6 +675,13 @@ impl Worker {
         let now = Instant::now();
         let count = client.saved.count()?;
         let check = checkup::Notes::read(client.saved.checkup()?);
+        // A batch from before the start may have reached the server, or not.
+        let sent_before = client.saved.outbox()?.is_some();
+        {
+            let mut c = lock(&self.common);
+            c.batch = c.batch.max(client.saved.position()?.batch);
+        }
+        let top = self.find_top(&client.saved, false)?;
         Ok(Open {
             client,
             wire,
@@ -648,6 +726,8 @@ impl Worker {
             check_run: None,
             check_wanted: false,
             check_at: now + 5 * MINUTE,
+            top,
+            sent_before,
         })
     }
 
@@ -669,7 +749,7 @@ impl Worker {
         self.shared.save(|c| {
             c.folders
                 .iter_mut()
-                .filter(|f| f.folder_id == self.folder.folder_id)
+                .filter(|f| f.key() == self.folder.key())
                 .filter_map(|f| f.everyone.as_mut())
                 .for_each(|e| (e.change, e.done) = (change, done));
         })
@@ -677,7 +757,7 @@ impl Worker {
 
     /// Makes the folder an on-demand folder, if this system can do that (docs/client.md §7).
     fn on_demand(&self, dir: &Path, store: &mut Sql, disk: &Arc<Disk>) -> Result<Option<Demand>> {
-        let (was, id) = (store.was_on_demand()?, &self.folder.folder_id);
+        let (was, id) = (store.was_on_demand()?, &self.folder.key());
         if was && !self.folder.on_demand {
             cloud::detach(dir, id)?;
         }
@@ -693,7 +773,7 @@ impl Worker {
         if !self.folder.on_demand {
             return Ok(None);
         }
-        match Demand::start(&self.shared, &self.net, disk, (dir, id, &self.folder.name), &self.tell) {
+        match Demand::start(&self.shared, &self.net, disk, (dir, &self.folder), &self.tell) {
             Ok(d) => {
                 store.set_on_demand(true)?;
                 disk.real.set_on_demand(true);
@@ -744,10 +824,10 @@ impl Worker {
         o.wire.retry(false);
         if let Some(d) = &o.demand {
             d.retry(false);
-            if now >= o.room_at {
+            if now >= o.room_at && o.is_there() {
                 o.room_at = now + MINUTE;
                 d.keep_room();
-                let days = self.shared.free_after(&self.folder.folder_id);
+                let days = self.shared.free_after(&self.folder.key());
                 // Looking at every file takes a while in a large folder.
                 let pause = if days == Some(0) { 5 * MINUTE } else { 60 * MINUTE };
                 if let Some(days) = days
@@ -756,13 +836,16 @@ impl Worker {
                 {
                     o.cleared = Some((days, now));
                     let (shared, name) = (self.shared.clone(), self.folder.name.clone());
-                    let state = self.shared.state_file(&self.folder.folder_id);
+                    let state = self.shared.state_file(&self.folder.key());
                     d.free_old(days, state, move |what| shared.log(format_args!("{name}: {what}")));
                 }
             }
         }
         if o.pull || now >= o.pull_at {
             return self.pull();
+        }
+        if matches!(o.top, Top::Unknown | Top::Gone) {
+            return Ok(());
         }
         if now >= o.push_at && o.client.saved.outbox()?.is_some() {
             return self.push();
@@ -812,6 +895,46 @@ impl Worker {
         }
     }
 
+    /// Where the directory is that this stands for. `all` says whether the server has told everything.
+    fn find_top(&self, saved: &Sql, all: bool) -> Result<Top> {
+        let Some(t) = &self.folder.top else { return Ok(Top::All) };
+        Ok(match saved.server_path(&t.id)? {
+            Some(p) => Top::At(p),
+            None if all || saved.remote(&t.id)?.is_some_and(|r| r.deleted) => Top::Gone,
+            None => Top::Unknown,
+        })
+    }
+
+    /// Follows the directory on the server that this stands for, and notices when it is deleted there.
+    fn follow_top(&mut self) -> Result<()> {
+        let o = self.open.as_ref().expect("it is open");
+        let new = self.find_top(&o.client.saved, o.informed)?;
+        let (was, is) = (matches!(o.top, Top::Gone), matches!(new, Top::Gone));
+        if was != is {
+            self.log(if is {
+                "it was deleted on the server, so nothing is synced"
+            } else {
+                "it is on the server again"
+            });
+        }
+        if let (Top::At(p), Some(t)) = (&new, &mut self.folder.top)
+            && t.path != *p
+        {
+            t.path.clone_from(p);
+            let (key, top) = (self.folder.key(), self.folder.top.clone());
+            self.shared.save(|c| {
+                c.folders.iter_mut().filter(|f| f.key() == key).for_each(|f| f.top.clone_from(&top));
+            })?;
+        }
+        let o = self.open.as_mut().expect("it is open");
+        o.top = new;
+        if !o.is_there() {
+            // It goes on when the directory is there again. Until then there is nothing to compare with.
+            (o.check_run, o.check_wanted) = (None, false);
+        }
+        Ok(())
+    }
+
     fn pull(&mut self) -> Result<()> {
         let (end, fail) = self.within(|o, line| {
             let before = o.client.saved.position()?.cursor;
@@ -848,7 +971,7 @@ impl Worker {
             }
             None => self.ask_about_held(),
         }
-        Ok(())
+        self.follow_top()
     }
 
     /// Finds out what the server wants to know about changes that it holds back. When it has its answer,
@@ -950,9 +1073,30 @@ impl Worker {
     }
 
     fn push(&mut self) -> Result<()> {
+        // One at a time of all that are the same folder to the server.
+        let common = self.common.clone();
+        let mut common = lock(&common);
+        let o = self.open.as_ref().expect("it is open");
+        if let Some(mut b) = o.client.saved.outbox()?
+            && !o.sent_before
+        {
+            if b.batch.batch <= common.batch {
+                // Another one was faster. The server would take this number for an old one.
+                b.batch.batch = common.batch + 1;
+                self.within(|o, _| {
+                    let at = o.client.saved.position()?;
+                    o.client.saved.set_position(&Position { batch: b.batch.batch, ..at })?;
+                    o.client.saved.set_outbox(Some(&b))
+                })?;
+            }
+            common.batch = b.batch.batch;
+            self.open.as_mut().expect("it is open").sent_before = true;
+        }
         let sent = self.open.as_ref().expect("it is open").client.saved.outbox()?;
         let (done, fail) = self.within(|o, line| o.client.push(line))?;
         let o = self.open.as_mut().expect("it is open");
+        // Whatever is left of it from here on was sent, and what comes next was not.
+        o.sent_before = o.client.saved.outbox()?.is_some();
         let now = Instant::now();
         if let Some(Pushed { refused, missing, held }) = done {
             o.strikes = 0;
@@ -1000,7 +1144,12 @@ impl Worker {
         match f.code() {
             // Already dealt with, or sent under a number that was used before. What is new is found again.
             "batch_stale" | "batch_reused" => {
+                if sent.is_some_and(|s| s.batch.batch >= common.batch) {
+                    // The server knows a higher number than this computer, whose clock may have been set back.
+                    common.batch += 3_600_000;
+                }
                 o.client.discard()?;
+                o.sent_before = false;
                 (o.pull, o.compare_at) = (true, now);
             }
             "internal" | "invalid_request" | "too_large" => {
@@ -1020,6 +1169,7 @@ impl Worker {
                         o.most = (batch.0.len() / 2).max(1);
                     }
                     o.client.discard()?;
+                    o.sent_before = false;
                     o.compare_at = now;
                 }
                 self.trouble_with(&f);
@@ -1283,7 +1433,8 @@ impl Worker {
             net: self.net.clone(),
             disk: o.wire.disk.clone(),
             folder: self.folder.folder_id.clone(),
-            state: self.shared.state_file(&self.folder.folder_id),
+            state: self.shared.state_file(&self.folder.key()),
+            top: self.folder.top.as_ref().map(|t| t.id.clone()),
             tell: self.tell.clone(),
             total: o.client.saved.count()?.1,
             due: o.check.next,
@@ -1327,7 +1478,7 @@ impl Worker {
                 }
                 Astray(ids) => {
                     // While a batch is out, or its result was not heard yet, all kinds of things look wrong.
-                    if o.client.saved.outbox()?.is_none() && client::seq(&position.cursor) >= position.need {
+                    if o.client.saved.outbox()?.is_none() && seq(&position.cursor) >= position.need {
                         for id in ids {
                             if checkup::is_astray(&o.client.saved, &id)? {
                                 o.client.saved.add_pending(&id)?;
@@ -1440,6 +1591,9 @@ impl Worker {
                 v.progress.down_bytes += bytes;
             }
             (v.files, v.bytes) = o.count;
+            if let Top::At(p) = &o.top {
+                v.top = Some(p.clone());
+            }
             v.synced_at = o.synced_at;
             v.check = o.check_view();
             v.on_demand = o.demand.is_some();
@@ -1451,6 +1605,9 @@ impl Worker {
             ("stopped", self.trouble.1.clone())
         } else if !self.shared.online.load(Ordering::Relaxed) {
             ("offline", String::new())
+        } else if self.open.as_ref().is_some_and(|o| matches!(o.top, Top::Gone)) && role.is_some() {
+            v.cause = "gone";
+            ("stopped", "The folder was deleted on the server. What is here stays here".into())
         } else if role.is_none() {
             v.cause = "no_access";
             ("stopped", "Your key has no access to this folder any more. The files stay here".into())
@@ -1560,13 +1717,15 @@ impl Worker {
         };
         let cursor =
             self.open.as_ref().and_then(|o| o.client.saved.position().ok()).unwrap_or_default().cursor;
+        // The server shows paths from the top of its folder.
+        let top = self.folder.top.as_ref().map_or_else(String::new, |t| format!("/{}", t.path));
         let issues: Vec<Value> = v
             .issues
             .iter()
-            .map(|i| json!({"issue": i.issue, "path": format!("/{}", i.path), "detail": i.detail}))
+            .map(|i| json!({"issue": i.issue, "path": format!("{top}/{}", i.path), "detail": i.detail}))
             .chain(v.conflicts.iter().map(|p| {
                 let name = split(&p.path).1;
-                json!({"issue": "conflict", "path": format!("/{}", p.copy_path), "detail": format!("There are two versions of {name}")})
+                json!({"issue": "conflict", "path": format!("{top}/{}", p.copy_path), "detail": format!("There are two versions of {name}")})
             }))
             .take(200)
             .collect();
@@ -1578,11 +1737,20 @@ impl Worker {
             status["reason"] = v.reason.into();
         }
         self.report_at = now + Duration::from_secs(10);
+        if let Some(t) = v.synced_at {
+            status["synced_at"] = t.into();
+        }
+        let mut status = {
+            let mut c = lock(&self.common);
+            c.reports.insert(self.folder.key(), status);
+            c.status()
+        };
+        let synced = status.as_object_mut().and_then(|s| s.remove("synced_at")).and_then(|t| t.as_i64());
         if status == self.reported && now < self.reported_at + 60 * MINUTE {
             return;
         }
         let mut body = status.clone();
-        if let Some(t) = v.synced_at {
+        if let Some(t) = synced {
             body["synced_at"] = time::format(t).into();
         }
         let path = format!("/api/v1/folders/{}/status", self.folder.folder_id);
@@ -1617,8 +1785,13 @@ impl Api for Told {
 }
 
 impl Open {
+    /// Whether the server has what this stands for, as far as is known.
+    fn is_there(&self) -> bool {
+        matches!(self.top, Top::All | Top::At(_))
+    }
     fn check_due(&self) -> bool {
-        self.compared
+        self.is_there()
+            && self.compared
             && self.informed
             && !self.pull
             && self.marks.is_empty()
@@ -1663,6 +1836,12 @@ impl Open {
 
     /// Forgets damaged files that were changed, freed or replaced since, and sees that the others stay.
     fn still_damaged(&mut self) -> Result<()> {
+        // While the directory that this stands for is deleted on the server, all in it seems to be too.
+        if let Some(t) = self.client.saved.top()
+            && self.client.saved.server_path(t)?.is_none()
+        {
+            return Ok(());
+        }
         let fs = self.client.fs.clone();
         let mut left = Vec::new();
         for d in std::mem::take(&mut self.check.damaged) {

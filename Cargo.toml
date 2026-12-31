@@ -7,6 +7,7 @@ default-members = ["crates/client", "crates/core", "crates/engine", "crates/serv
 version = "0.5.0"
 edition = "2024"
 publish = false
+license-file = "LICENSE"
 
 [workspace.dependencies]
 trove-client = { path = "crates/client" }

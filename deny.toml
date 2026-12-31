@@ -2,12 +2,12 @@
 [graph]
 targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "i686-unknown-linux-musl", "wasm32-unknown-unknown"]
 
-# Trove is to be released under Apache 2.0, so everything in it must allow that.
+# Trove is released under Apache 2.0 with the Commons Clause, so everything in it must allow that.
 [licenses]
 allow = ["Apache-2.0", "Apache-2.0 WITH LLVM-exception", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "0BSD", "CC0-1.0", "Unicode-3.0", "Unlicense", "CDLA-Permissive-2.0"]
 private = { ignore = true }
 # Comes with the tray icon. This licence covers only its own few files, which are used unchanged, so it can
-# be part of a program under Apache 2.0.
+# be part of a program with another licence.
 exceptions = [{ allow = ["MPL-2.0"], crate = "option-ext" }]
 
 [sources]

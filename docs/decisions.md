@@ -10,7 +10,6 @@ Each has a working default, already written into the spec. Silence means the def
 |---|---|---|
 | Q1 | Should rolling a key also cut off its devices? See [D11](#d11-rolling-keeps-devices). | No, but one flag does it |
 | Q2 | How long are deleted files and old versions kept? | 30 days, less if space runs low. Versions saved close together thin out earlier ([D36](#d36-versions-thin-out-with-age)) |
-| Q3 | Which licence should Trove have once it is public? See [D29](#d29-open-source-when-it-is-ready). | Apache 2.0 |
 | Q4 | When to buy an Apple Developer account and a Windows certificate? See [platforms.md §2](platforms.md#2-computers). | Apple: probably for Phase 3, which needs it for on-demand files. Windows: before anyone but the owner installs it |
 
 ## Goals that were dropped
@@ -151,8 +150,12 @@ Docker on those systems hides file events, which ordinary files on the server de
 ### D28. Fit the machine, do not ask
 From the owner, 2026-12-29: the same server for a 2004 PC and a 64-core workstation. Trove measures the machine and adapts, so there are no performance settings, and setup asks only about things that are a matter of preference: names, places, how long to keep old files. A 32-bit x86 build is included because the oldest machines need it. It costs a build target and a test run. *Simple, fast.*
 
-### D29. Open source when it is ready
-From the owner, 2026-12-29: Trove will be open source. The repository is public since that day.
+### D29. Source available, free to use, not for sale
+From the owner, 2026-12-29 and 2026-12-30: anyone may use Trove for free, for any purpose, and nobody may sell it. The repository is public since 2026-12-29.
+
+**The licence** is Apache 2.0 with the [Commons Clause](https://commonsclause.com/) ([LICENSE](../LICENSE)). People and companies may use, change and share Trove. Nobody may sell it, or a paid service whose value comes mostly from it. Apache 2.0 alone would allow that. A licence for non-commercial use only would shut out a company that syncs its own files.
+
+**The name for this is "source available"**, not "open source", because the [usual definition](https://opensource.org/osd) of open source does not allow a ban on selling. Descriptions of Trove keep to that.
 
 | What | Where |
 |---|---|
@@ -161,7 +164,7 @@ From the owner, 2026-12-29: Trove will be open source. The repository is public 
 | Programs for each platform, with checksums | GitHub Releases |
 | Unraid template | Community Applications later. Until then, added by hand |
 
-Nothing personal or secret goes into the code, the history, the image or the logs of a build. Dependencies must have licences that allow use under Apache 2.0, which is suggested because it is permissive, common for Rust projects and includes a patent grant. *Simple, secure.*
+Nothing personal or secret goes into the code, the history, the image or the logs of a build. Dependencies must have licences that allow them to be part of a program under this licence: permissive ones, and no GPL or AGPL. Their texts come with every program in `THIRD-PARTY-LICENSES.txt`, which `deploy/licences.py` writes. *Simple, secure.*
 
 ### D30. Connecting starts in the app
 From the owner, 2026-12-29: finding the link on the server's page was not obvious. The app now asks for the address, which people know, and the browser hands the link over by itself. The long keys stay, and nobody has to copy one from place to place. QR codes are gone, because nothing that runs Trove could scan them. *Simple, secure.*
@@ -284,7 +287,16 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 
 **One switch to opt out.** A small laptop and a large desktop may want different settings for freeing space. One switch for the whole computer is easier to understand than one beside each setting. *Simple.*
 
-### D46. Shared computers clear themselves
+### D45. A folder here can be a subfolder there
+**Adds**, asked for by the owner, 2026-12-31: Desktop, Documents and any other folder of a computer can stand for any directory on the server, chosen on each computer ([client.md §5](client.md#5-desktop-documents-and-other-personal-folders)).
+
+**Not a folder of its own on the server.** Making `Home/Desktop` a folder beside `Home` would need two owners for the same files. The device looks at a part of the folder instead, with the rules for skipped subfolders, so older servers work too. *Simple.*
+
+**A loop for each place, not one with several disks.** Each place can be on another disk, and trouble in one is no trouble for the others. The cost is that each keeps the list of the whole folder. *Durable.*
+
+**Nothing empties by itself.** Deleting files in the directory deletes them everywhere, as always. Deleting the directory itself is a question, because the user of another computer may not know that it is somebody's Desktop. *Durable.*
+
+### D47. Shared computers clear themselves
 **Adds**, asked for by the owner, 2026-12-31: people empty their body cameras onto a shared computer, whoever is signed in, and Trove uploads the footage and frees the space over time ([client.md §3](client.md#3-shared-computers)).
 
 **The service frees files, not Storage Sense.** Storage Sense belongs to one Windows user, needs that user to be signed in and is off at first, so what happens would depend on who uses the computer. The service is the same for all. Both may free files, under the same mark. *Simple.*

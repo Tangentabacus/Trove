@@ -495,6 +495,11 @@ fn stopped(d: &Folder) -> Option<Problem> {
                 stop,
             ],
         ),
+        "gone" => (
+            format!("{} was deleted on the server", d.name),
+            format!("It may have been deleted on another computer or in the browser. The files in {} stay as they are, and nothing there is synced until this is settled.", d.path),
+            vec![ask("Put it back", json!({"do": "put_back", "folder_id": d.id})), stop],
+        ),
         "no_access" => (
             format!("You no longer have access to {}", d.name),
             "The person who runs the server took it away, or removed the folder there. The files on this computer stay. If access comes back, Trove goes on by itself.".into(),

@@ -24,11 +24,13 @@ ARG TARGETARCH
 RUN CGO_ENABLED=0 GOARCH=$TARGETARCH go build -trimpath -ldflags '-s -w' -o /out/trove-away .
 
 FROM scratch
+COPY LICENSE THIRD-PARTY-LICENSES.txt /
 COPY --from=build /out/trove-server /trove-server
 COPY --from=away /out/trove-away /trove-away
 LABEL org.opencontainers.image.title="Trove" \
       org.opencontainers.image.description="Keeps folders of ordinary files in step between computers" \
-      org.opencontainers.image.source="https://github.com/Tangentabacus/Trove"
+      org.opencontainers.image.source="https://github.com/Tangentabacus/Trove" \
+      org.opencontainers.image.licenses="Apache-2.0 AND LicenseRef-Commons-Clause"
 ENV TROVE_DATA=/data
 VOLUME /data
 EXPOSE 8443

@@ -1307,6 +1307,8 @@ async fn a_check_finds_damage() {
     // The odd one is kept for a while.
     let kept: Vec<_> = fs::read_dir(a.at(".trove/kept")).unwrap().map(|e| e.unwrap().path()).collect();
     let mut kept: Vec<_> = kept.iter().map(|p| fs::read(p).unwrap()).collect();
+    // The server may have seen the newer one while it was still empty, which is kept too then.
+    kept.retain(|k| !k.is_empty());
     kept.sort_by_key(|k| *k != body(200_000, 11));
     assert!(kept == [body(200_000, 11), body(200_000, 13)]);
     a.ask(mend("mine.bin", false)).await;

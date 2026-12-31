@@ -4,9 +4,9 @@ use crate::{
     Result, VERSION,
     away::{self, Away},
     cloud,
-    config::{self, Config, Everyone, Folder, Server, Settings},
+    config::{self, Config, Everyone, Folder, Server, Settings, Top},
     disk::{Disk, Freed},
-    folder::{self, Fix, Handle, Keep, Msg, View},
+    folder::{self, Common, Fix, Handle, Keep, Msg, View},
     health::{self, Since},
     lock,
     net::{self, Broken, Fail, Net},
@@ -42,7 +42,7 @@ pub struct Newsreel(Mutex<VecDeque<(i64, String, &'static str, String)>>);
 impl Newsreel {
     pub fn add(&self, f: &Folder, what: &'static str, path: &str) {
         let mut all = lock(&self.0);
-        all.push_front((now_ms(), f.name.clone(), what, path.into()));
+        all.push_front((now_ms(), f.title(), what, path.into()));
         all.truncate(200);
     }
     fn json(&self, most: usize) -> Value {
@@ -74,7 +74,9 @@ pub struct Shared {
     problem: Mutex<(String, String)>,
     refresh: AtomicBool,
     log: Mutex<Option<fs::File>>,
-    /// How to reach each folder's thread.
+    /// What belongs together because it is one folder to the server, by its ID.
+    common: Mutex<HashMap<String, Arc<Mutex<Common>>>>,
+    /// How to reach each folder's thread, by [`Folder::key`].
     tells: Mutex<HashMap<String, Sender<Msg>>>,
 }
 
@@ -93,7 +95,7 @@ impl Shared {
     /// After how many days without use the files of a folder for everybody leave this computer.
     pub fn free_after(&self, folder: &str) -> Option<u32> {
         let c = lock(&self.config);
-        c.folders.iter().find(|f| f.folder_id == folder)?.everyone.as_ref()?.free_after
+        c.folders.iter().find(|f| f.key() == folder)?.everyone.as_ref()?.free_after
     }
     /// Notes whether the server is there, and what is wrong. A connection that was given up may find out late
     /// that its server is gone, and has no say about the one that took its place.
@@ -104,8 +106,12 @@ impl Shared {
             *p = problem;
         }
     }
-    pub fn state_file(&self, folder: &str) -> PathBuf {
-        self.home.join("folders").join(format!("{folder}.db"))
+    /// Where the state of a folder is, by [`Folder::key`].
+    pub fn state_file(&self, key: &str) -> PathBuf {
+        self.home.join("folders").join(format!("{key}.db"))
+    }
+    pub fn common(&self, folder: &str) -> Arc<Mutex<Common>> {
+        lock(&self.common).entry(folder.into()).or_default().clone()
     }
     /// The server treats a folder differently than expected, so our rights may have changed.
     pub fn access_changed(&self) {
@@ -209,6 +215,7 @@ impl Engine {
             problem: Mutex::default(),
             refresh: AtomicBool::new(false),
             log: Mutex::new(None),
+            common: Mutex::default(),
             tells: Mutex::default(),
         });
         shared.pool.hold(true);
@@ -227,7 +234,7 @@ impl Engine {
             alone,
         });
         // What was removed while something went wrong.
-        let ours: Vec<String> = lock(&e.shared.config).folders.iter().map(|f| f.folder_id.clone()).collect();
+        let ours: Vec<String> = lock(&e.shared.config).folders.iter().map(Folder::key).collect();
         cloud::detach_others(&ours);
         e.join();
         e.connect()?;
@@ -306,6 +313,7 @@ impl Engine {
         old.iter().for_each(Handle::halt);
         drop(old);
         lock(&self.shared.tells).clear();
+        lock(&self.shared.common).clear();
         self.shared.streaming.store(false, Ordering::Relaxed);
         *lock(&self.shared.me) = Value::Null;
         self.shared.reached(None, false, ("connecting".into(), String::new()));
@@ -536,7 +544,7 @@ impl Engine {
     }
     fn may_change(&self, id: &str) -> bool {
         let c = lock(&self.shared.config);
-        c.folders.iter().any(|f| f.folder_id == id && f.everyone.as_ref().is_some_and(|e| e.change))
+        c.folders.iter().any(|f| f.key() == id && f.everyone.as_ref().is_some_and(|e| e.change))
     }
 
     pub fn handle(&self, v: &Value) -> Reply {
@@ -573,12 +581,11 @@ impl Engine {
             "answer" => {
                 let (folder, id, allow) = (text("folder_id"), text("hold_id"), v["allow"] == true);
                 // Only what was asked about this folder.
-                let known = lock(&self.folders).iter().any(|h| {
-                    h.folder.folder_id == folder && lock(&h.view).questions.iter().any(|q| q.hold_id == id)
-                });
-                if !known {
-                    return Err(("not_found", "That is settled already".into()));
-                }
+                let known = |h: &&Handle| {
+                    h.folder.key() == folder && lock(&h.view).questions.iter().any(|q| q.hold_id == id)
+                };
+                let folder = lock(&self.folders).iter().find(known).map(|h| h.folder.folder_id.clone());
+                let folder = folder.ok_or(("not_found", "That is settled already".to_string()))?;
                 let body = json!({"answer": if allow { "allow" } else { "undo" }});
                 self.net()?.call("POST", &format!("/api/v1/holds/{id}/answer"), &body).map_err(refused)?;
                 self.shared.tell(Some(&folder), || Msg::Pull);
@@ -609,6 +616,8 @@ impl Engine {
                 Ok(json!({}))
             }
             "add_folder" => self.add_folder(v),
+            "browse" => self.browse(&text("folder_id"), v["parent"].as_str()),
+            "put_back" => self.put_back(&text("folder_id")),
             "remove_folder" => self.remove_folder(&text("folder_id")),
             "key" => self.use_key(&text("key")),
             "setup_done" => {
@@ -655,9 +664,10 @@ impl Engine {
         let problem = lock(&self.shared.problem).clone();
         let paused = self.shared.paused();
         let address = c.server.as_ref().and_then(|s| s.addresses.first()).map_or("", String::as_str);
-        let folders = views.iter().map(|(f, view)| health::Folder {
-            id: &f.folder_id,
-            name: &f.name,
+        let names: Vec<(String, String)> = views.iter().map(|(f, v)| (f.key(), title(f, v))).collect();
+        let folders = views.iter().zip(&names).map(|((f, view), (id, name))| health::Folder {
+            id,
+            name,
             path: f.path.display().to_string(),
             disk: view.cause != "missing" || f.path.ancestors().last().is_some_and(Path::exists),
             view,
@@ -698,13 +708,15 @@ impl Engine {
         let views: Vec<(Folder, View)> =
             lock(&self.folders).iter().map(|h| (h.folder.clone(), lock(&h.view).clone())).collect();
         let health = self.health_of(&views);
+        // What has a place of its own here is not left out.
+        let elsewhere = |i: &str| c.folders.iter().any(|f| f.top.as_ref().is_some_and(|t| t.id == i));
         for (f, v) in views {
             moving.extend(v.moving.iter().map(|m| {
                 let way = if m.up { "up" } else { "down" };
-                json!({"folder": f.name, "path": m.path, "way": way, "size": m.size, "moved": m.moved})
+                json!({"folder": title(&f, &v), "path": m.path, "way": way, "size": m.size, "moved": m.moved})
             }));
             if !v.reading_now.is_empty() {
-                moving.push(json!({"folder": f.name, "path": v.reading_now, "way": "read"}));
+                moving.push(json!({"folder": title(&f, &v), "path": v.reading_now, "way": "read"}));
             }
             let issues: Vec<Value> = v
                 .issues
@@ -713,10 +725,11 @@ impl Engine {
                 .map(|i| json!({"issue": i.issue, "path": i.path, "detail": i.detail}))
                 .collect();
             folders.push(json!({
-                "folder_id": f.folder_id, "name": f.name, "path": f.path,
+                // The window names a folder by its key. For most of them it is the server's ID.
+                "folder_id": f.key(), "name": title(&f, &v), "path": f.path, "part": f.top.is_some(),
                 "role": self.shared.role(&f.folder_id), "state": v.state, "reason": v.reason, "cause": v.cause,
                 "issues": issues, "issue_count": v.issues.len(), "reading": v.reading, "synced_at": v.synced_at,
-                "free_after": self.shared.free_after(&f.folder_id), "left_out": f.skip.len(), "files": v.files, "bytes": v.bytes, "up": v.progress.up, "up_bytes": v.progress.up_bytes,
+                "free_after": self.shared.free_after(&f.key()), "left_out": f.skip.iter().filter(|i| !elsewhere(i)).count(), "files": v.files, "bytes": v.bytes, "up": v.progress.up, "up_bytes": v.progress.up_bytes,
                 "down": v.progress.down, "down_bytes": v.progress.down_bytes, "on_demand": v.on_demand,
                 "check": {
                     "running": v.check.running.map(|(done, all)| json!({"done": done, "all": all, "by_hand": v.check.by_hand})),
@@ -724,7 +737,8 @@ impl Engine {
                 },
             }));
         }
-        let mine = |f: &Value| c.folders.iter().any(|m| f["folder_id"] == m.folder_id.as_str());
+        let mine =
+            |f: &Value| c.folders.iter().any(|m| m.top.is_none() && f["folder_id"] == m.folder_id.as_str());
         let available: Vec<Value> =
             me["access"].as_array().into_iter().flatten().filter(|f| !mine(f)).cloned().collect();
         let (code, words) = lock(&self.shared.problem).clone();
@@ -788,8 +802,8 @@ impl Engine {
             label: me["label"].as_str().unwrap_or("").into(),
         };
         for f in &old.folders {
-            if folder::owner(&f.path).is_some_and(|o| o.0 == f.folder_id) {
-                let _ = folder::claim(&f.path, &f.folder_id, id);
+            if folder::owner(&f.path).is_some_and(|o| o.0 == f.key()) {
+                let _ = folder::claim(&f.path, &f.key(), id);
             }
         }
         self.shared
@@ -896,7 +910,7 @@ impl Engine {
             if here.starts_with(&other) || other.starts_with(&here) {
                 return Err((
                     "place",
-                    format!("{} is there already, and one folder cannot be inside another", f.name),
+                    format!("{} is there already, and one folder cannot be inside another", f.title()),
                 ));
             }
         }
@@ -1013,7 +1027,9 @@ impl Engine {
         let net = self.net()?;
         let path = PathBuf::from(v["path"].as_str().unwrap_or(""));
         let free_after = days(&v["free_after"])?;
-        self.check_place(&path, v["folder_id"].as_str(), v["force"] == true)?;
+        // Whether it was the very same part before shows only later, so that is asked about.
+        let whole = v["folder_id"].as_str().filter(|_| v["into"].is_null());
+        self.check_place(&path, whole, v["force"] == true)?;
         fs::create_dir_all(&path).map_err(|e| ("place", format!("The folder cannot be made there: {e}")))?;
         let everyone = self.open_for_all(&path, &id_or_empty(v), &v["place"])?;
         // Finds out now, and not later, whether files can be written there.
@@ -1056,26 +1072,116 @@ impl Engine {
             f.and_then(|f| f["name"].as_str().map(String::from))
         };
         let name = name.ok_or(("not_found", "The server does not offer this folder".to_string()))?;
-        if lock(&self.shared.config).folders.iter().any(|f| f.folder_id == id) {
-            return Err(("place", format!("{name} is on this computer already")));
+        let top = self.find_top(&net, &id, &v["into"])?;
+        let mut f =
+            Folder { folder_id: id, name, path, on_demand: true, everyone: None, skip: BTreeSet::new(), top };
+        let others: Vec<Folder> = {
+            let c = lock(&self.shared.config);
+            c.folders.iter().filter(|o| o.folder_id == f.folder_id).cloned().collect()
+        };
+        if let Some(o) = others.iter().find(|o| o.key() == f.key()) {
+            return Err((
+                "place",
+                format!("{} is on this computer already, at {}", o.title(), o.path.display()),
+            ));
         }
+        // What has a place of its own here is not in this one too.
+        f.skip = others.iter().filter_map(|o| Some(o.top.as_ref()?.id.clone())).collect();
+        let key = f.key();
         let device =
             lock(&self.shared.config).server.as_ref().map(|s| s.device_id.clone()).unwrap_or_default();
         // What was remembered from an earlier time is of no use, because the directory may be another.
-        self.forget_state(&id);
-        folder::claim(&path, &id, &device)
+        self.forget_state(&key);
+        folder::claim(&f.path, &key, &device)
             .map_err(|e| ("place", format!("Trove cannot write there: {e}")))?;
         // The role was not known before.
-        let everyone = everyone.map(|e| Everyone {
-            change: self.shared.role(&id).as_deref() != Some("viewer"),
+        f.everyone = everyone.map(|e| Everyone {
+            change: self.shared.role(&f.folder_id).as_deref() != Some("viewer"),
             free_after,
             ..e
         });
-        let f = Folder { folder_id: id, name, path, on_demand: true, everyone, skip: BTreeSet::new() };
         self.shared.save(|c| c.folders.push(f.clone())).map_err(wrong)?;
-        self.shared.log(format_args!("added {} at {}", f.name, f.path.display()));
-        self.open_folder(f, net).map_err(wrong)?;
+        self.shared.log(format_args!("added {} at {}", f.title(), f.path.display()));
+        self.open_folder(f.clone(), net).map_err(wrong)?;
+        if let Some(t) = &f.top {
+            for o in others {
+                self.set_skip(&o.key(), |s| s.extend([t.id.clone()]))?;
+            }
+        }
         Ok(self.status())
+    }
+
+    /// The directory of a folder that a place on this computer is going to stand for, if it is not all of it:
+    /// one that is there, by its ID, or one by its path, which is made if need be.
+    fn find_top(
+        &self,
+        net: &Net,
+        folder: &str,
+        into: &Value,
+    ) -> std::result::Result<Option<Top>, (&'static str, String)> {
+        let at = format!("/api/v1/folders/{folder}/entries");
+        let e = match (into["id"].as_str(), into["path"].as_str().map(|p| p.trim_matches('/'))) {
+            _ if into.is_null() => return Ok(None),
+            _ if self.shared.everyone => {
+                return Err(("invalid", "Only a whole folder can be there for everyone".into()));
+            }
+            (Some(id), _) => net.call("GET", &format!("{at}/{id}"), &Value::Null),
+            (None, Some("")) => return Ok(None),
+            (None, Some(path)) => net.call("POST", &at, &json!({ "path": path })),
+            (None, None) => return Err(("invalid", "Choose a folder on the server".into())),
+        };
+        let e = e.map_err(refused)?;
+        let path = e["path"].as_str().unwrap_or("").trim_matches('/').to_string();
+        match e["entry_id"].as_str() {
+            Some(id) if e["type"] == "dir" && e["deleted_at"].is_null() => {
+                Ok(Some(Top { id: id.into(), path }))
+            }
+            _ => Err(("not_found", "This folder is not on the server any more".into())),
+        }
+    }
+
+    /// The directories that the server has in a directory of one of its folders, whether that is on this
+    /// computer or not.
+    fn browse(&self, folder: &str, parent: Option<&str>) -> Reply {
+        let net = self.net()?;
+        let c = lock(&self.shared.config).clone();
+        let here = |id: &str| {
+            let same = |f: &&Folder| f.folder_id == folder && f.top.as_ref().is_some_and(|t| t.id == id);
+            c.folders.iter().find(same).map(|f| f.path.clone())
+        };
+        let (mut all, mut page) = (Vec::new(), String::new());
+        // Far more than anybody looks through. It is only a stop for a server that never comes to an end.
+        for _ in 0..200 {
+            let mut at = format!("/api/v1/folders/{folder}/entries?limit=1000");
+            if let Some(p) = parent {
+                at += &format!("&parent_id={p}");
+            }
+            if !page.is_empty() {
+                at += &format!("&page={}", in_url(&page));
+            }
+            let v = net.call("GET", &at, &Value::Null).map_err(refused)?;
+            for e in v["items"].as_array().into_iter().flatten().filter(|e| e["type"] == "dir") {
+                let id = e["entry_id"].as_str().unwrap_or("");
+                all.push(json!({"id": id, "name": e["name"], "path": e["path"], "here": here(id)}));
+            }
+            match v["next"].as_str() {
+                Some(n) => page = n.into(),
+                None => break,
+            }
+        }
+        Ok(json!({ "directories": all }))
+    }
+
+    /// Has the server bring back the directory that a place here stands for, with what was deleted with it.
+    fn put_back(&self, key: &str) -> Reply {
+        let f = lock(&self.shared.config).folders.iter().find(|f| f.key() == key).cloned();
+        let Some((id, Some(t))) = f.map(|f| (f.folder_id, f.top)) else {
+            return Err(("not_found", "This folder is not synced here".into()));
+        };
+        let at = format!("/api/v1/folders/{id}/entries/{}/restore", t.id);
+        self.net()?.call("POST", &at, &json!({})).map_err(refused)?;
+        self.shared.tell(Some(&id), || Msg::Pull);
+        Ok(json!({}))
     }
 
     /// In the engine that works for everybody, takes a directory that an administrator has prepared
@@ -1102,7 +1208,7 @@ impl Engine {
 
     fn open_folder(&self, f: Folder, net: Arc<Net>) -> Result<()> {
         let h = Handle::start(self.shared.clone(), net, f)?;
-        lock(&self.shared.tells).insert(h.folder.folder_id.clone(), h.sender());
+        lock(&self.shared.tells).insert(h.folder.key(), h.sender());
         lock(&self.folders).push(h);
         Ok(())
     }
@@ -1122,13 +1228,17 @@ impl Engine {
 
     /// The directories that the server has in a directory of a folder, to choose which ones to sync here.
     fn subfolders(&self, id: &str, parent: Option<&str>) -> Reply {
-        let skip =
-            lock(&self.shared.config).folders.iter().find(|f| f.folder_id == id).map(|f| f.skip.clone());
-        let skip = skip.ok_or(("not_found", "This folder is not synced here".to_string()))?;
+        let c = lock(&self.shared.config).clone();
+        let f = c.folders.iter().find(|f| f.key() == id);
+        let f = f.ok_or(("not_found", "This folder is not synced here".to_string()))?;
         let all = Sql::open_to_read(&self.shared.state_file(id))
-            .and_then(|s| s.subfolders(parent))
+            .and_then(|s| s.with_top(f.top.as_ref().map(|t| t.id.clone())).subfolders(parent))
             .map_err(wrong)?;
-        let one = |s: &Subfolder| json!({"id": s.id, "name": s.name, "sync": !skip.contains(&s.id), "more": s.more, "files": s.files, "bytes": s.bytes});
+        // Some have a place of their own on this computer.
+        let place = |s: &Subfolder| {
+            c.folders.iter().find(|o| o.top.as_ref().is_some_and(|t| t.id == s.id)).map(|o| o.path.clone())
+        };
+        let one = |s: &Subfolder| json!({"id": s.id, "name": s.name, "sync": !f.skip.contains(&s.id), "more": s.more, "files": s.files, "bytes": s.bytes, "place": place(s)});
         Ok(json!({"subfolders": all.iter().map(one).collect::<Vec<_>>()}))
     }
 
@@ -1140,12 +1250,23 @@ impl Engine {
             v[n].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(String::from)).collect()
         };
         let (leave_out, sync) = (ids("leave_out"), ids("sync"));
+        let elsewhere: Vec<String> = {
+            let c = lock(&self.shared.config);
+            c.folders.iter().filter_map(|f| Some(f.top.as_ref()?.id.clone())).collect()
+        };
+        self.set_skip(id, |skip| {
+            skip.retain(|i| !sync.contains(i) || elsewhere.contains(i));
+            skip.extend(leave_out);
+        })
+    }
+
+    /// Changes which directories a folder leaves out, by [`Folder::key`].
+    fn set_skip(&self, id: &str, change: impl FnOnce(&mut BTreeSet<String>)) -> Reply {
         let mut new = None;
         self.shared
             .save(|c| {
-                if let Some(f) = c.folders.iter_mut().find(|f| f.folder_id == id) {
-                    f.skip.retain(|i| !sync.contains(i));
-                    f.skip.extend(leave_out);
+                if let Some(f) = c.folders.iter_mut().find(|f| f.key() == id) {
+                    change(&mut f.skip);
                     new = Some(f.skip.clone());
                 }
             })
@@ -1153,9 +1274,11 @@ impl Engine {
         let new = new.ok_or(("not_found", "This folder is not synced here".to_string()))?;
         lock(&self.folders)
             .iter_mut()
-            .filter(|h| h.folder.folder_id == id)
+            .filter(|h| h.folder.key() == id)
             .for_each(|h| h.folder.skip = new.clone());
-        self.shared.tell(Some(id), || Msg::Skip(new.clone()));
+        if let Some(t) = lock(&self.shared.tells).get(id) {
+            let _ = t.send(Msg::Skip(new));
+        }
         Ok(json!({}))
     }
 
@@ -1242,9 +1365,7 @@ impl Engine {
         let (after, mut found) = (days(v)?, false);
         self.shared
             .save(|c| {
-                for e in
-                    c.folders.iter_mut().filter(|f| f.folder_id == id).filter_map(|f| f.everyone.as_mut())
-                {
+                for e in c.folders.iter_mut().filter(|f| f.key() == id).filter_map(|f| f.everyone.as_mut()) {
                     (e.free_after, found) = (after, true);
                 }
             })
@@ -1259,7 +1380,7 @@ impl Engine {
     fn ignore(&self, v: &Value) -> Reply {
         let id = v["folder_id"].as_str().unwrap_or("");
         let mut keys = Vec::new();
-        for h in lock(&self.folders).iter().filter(|h| h.folder.folder_id == id) {
+        for h in lock(&self.folders).iter().filter(|h| h.folder.key() == id) {
             let same = |i: &&trove_engine::Issue| {
                 v["issue"] == i.issue
                     && (v["path"].is_null() || v["path"] == i.path.as_str())
@@ -1278,26 +1399,25 @@ impl Engine {
         change: impl FnOnce(&mut Folder) -> std::result::Result<(), (&'static str, String)>,
     ) -> Reply {
         let net = self.net()?;
-        let folder = lock(&self.shared.config).folders.iter().find(|f| f.folder_id == id).cloned();
+        let folder = lock(&self.shared.config).folders.iter().find(|f| f.key() == id).cloned();
         let mut folder = folder.ok_or(("not_found", "This folder is not synced here".to_string()))?;
         let old = {
             let mut all = lock(&self.folders);
-            all.iter().position(|h| h.folder.folder_id == id).map(|i| all.remove(i))
+            all.iter().position(|h| h.folder.key() == id).map(|i| all.remove(i))
         };
         // Waits for its thread.
         drop(old);
         let mut new = folder.clone();
         let done = change(&mut new).and_then(|()| {
             self.shared
-                .save(|c| c.folders.iter_mut().filter(|f| f.folder_id == id).for_each(|f| *f = new.clone()))
+                .save(|c| c.folders.iter_mut().filter(|f| f.key() == id).for_each(|f| *f = new.clone()))
                 .map_err(wrong)?;
             folder = new;
             Ok(())
         });
         self.open_folder(folder, net).map_err(wrong)?;
-        let order: Vec<String> =
-            lock(&self.shared.config).folders.iter().map(|f| f.folder_id.clone()).collect();
-        lock(&self.folders).sort_by_key(|h| order.iter().position(|o| *o == h.folder.folder_id));
+        let order: Vec<String> = lock(&self.shared.config).folders.iter().map(Folder::key).collect();
+        lock(&self.folders).sort_by_key(|h| order.iter().position(|o| *o == h.folder.key()));
         done?;
         Ok(self.status())
     }
@@ -1341,7 +1461,7 @@ impl Engine {
             // Windows learns about it when a folder is opened.
             let all = lock(&self.shared.config).folders.clone();
             for f in all.iter().filter(|f| f.on_demand) {
-                self.reopen(&f.folder_id, |_| Ok(()))?;
+                self.reopen(&f.key(), |_| Ok(()))?;
             }
         }
         Ok(())
@@ -1486,41 +1606,41 @@ impl Engine {
         let _one = lock(&self.changing);
         let handle = {
             let mut all = lock(&self.folders);
-            all.iter().position(|h| h.folder.folder_id == id).map(|i| all.remove(i))
+            all.iter().position(|h| h.folder.key() == id).map(|i| all.remove(i))
         };
         lock(&self.shared.tells).remove(id);
-        let folder = lock(&self.shared.config).folders.iter().find(|f| f.folder_id == id).cloned();
+        let folder = lock(&self.shared.config).folders.iter().find(|f| f.key() == id).cloned();
         drop(handle);
         if let Some(f) = folder {
             self.shared
                 .save(|c| {
-                    c.folders.retain(|f| f.folder_id != id);
+                    c.folders.retain(|f| f.key() != id);
                     // It does not come back by itself.
-                    c.known.get_or_insert_default().insert(id.into());
+                    c.known.get_or_insert_default().insert(f.folder_id.clone());
                 })
                 .map_err(wrong)?;
             // Only now, because this takes files away that are online only, and nobody may take that for a
             // deletion.
             self.forget_state(id);
+            lock(&self.shared.common(&f.folder_id)).leave(id);
             self.detach(&f);
             if folder::owner(&f.path).is_some_and(|o| o.0 == id) {
                 unclaim(&f.path);
             }
-            self.shared.log(format_args!("removed {}", f.name));
+            self.shared.log(format_args!("removed {}", f.title()));
         }
         Ok(self.status())
     }
 
     fn detach(&self, f: &Folder) {
-        if let Err(e) = cloud::detach(&f.path, &f.folder_id) {
-            self.shared.log(format_args!("{} stays an on-demand folder: {e}", f.name));
+        if let Err(e) = cloud::detach(&f.path, &f.key()) {
+            self.shared.log(format_args!("{} stays an on-demand folder: {e}", f.title()));
         }
     }
 
     /// Forgets the server. All files stay, except those that are online only.
     fn disconnect(&self) -> Reply {
-        let ids: Vec<String> =
-            lock(&self.shared.config).folders.iter().map(|f| f.folder_id.clone()).collect();
+        let ids: Vec<String> = lock(&self.shared.config).folders.iter().map(Folder::key).collect();
         for id in ids {
             self.remove_folder(&id)?;
         }
@@ -1581,6 +1701,23 @@ fn refused(f: Fail) -> (&'static str, String) {
     }
 }
 
+/// What people call a folder, with where it is on the server now.
+fn title(f: &Folder, v: &View) -> String {
+    match (&f.top, &v.top) {
+        (Some(_), Some(now)) => format!("{}/{now}", f.name),
+        _ => f.title(),
+    }
+}
+
+/// Text as a part of an address.
+fn in_url(s: &str) -> String {
+    let one = |b: u8| match b {
+        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+        _ => format!("%{b:02X}"),
+    };
+    s.bytes().map(one).collect()
+}
+
 /// What Desktop and so on are called on the server.
 fn personal_name(kind: &str, label: &str) -> String {
     if label.is_empty() { kind.into() } else { format!("{kind} ({label})") }
@@ -1599,9 +1736,10 @@ impl Shared {
     pub fn device(&self) -> Option<String> {
         lock(&self.config).server.as_ref().map(|s| s.device_id.clone())
     }
+    /// Tells every place here that belongs to a folder of the server, or to any.
     fn tell(&self, folder: Option<&str>, m: impl Fn() -> Msg) {
-        for (id, t) in lock(&self.tells).iter() {
-            if folder.is_none_or(|f| f == id) {
+        for (key, t) in lock(&self.tells).iter() {
+            if folder.is_none_or(|f| key.split('.').next() == Some(f)) {
                 let _ = t.send(m());
             }
         }
