@@ -309,6 +309,13 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 
 **An unreachable server is no failure.** Computers are often set up elsewhere. An installation that fails there would be tried again for days. *Durable.*
 
+### D47. Shared computers clear themselves
+**Adds**, asked for by the owner, 2026-12-31: people empty their body cameras onto a shared computer, whoever is signed in, and Trove uploads the footage and frees the space over time ([client.md §3](client.md#3-shared-computers)).
+
+**The service frees files, not Storage Sense.** Storage Sense belongs to one Windows user, needs that user to be signed in and is off at first, so what happens would depend on who uses the computer. The service is the same for all. Both may free files, under the same mark. *Simple.*
+
+**A choice for each folder, off at first.** A media library that people work in all day and a drop place for footage want opposite things. *Simple.*
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.

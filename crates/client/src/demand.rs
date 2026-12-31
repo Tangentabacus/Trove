@@ -80,6 +80,7 @@ pub struct Demand {
     fills: Arc<Mutex<Fills>>,
     stop: Arc<AtomicBool>,
     tidying: Arc<AtomicBool>,
+    clearing: Arc<AtomicBool>,
     disk: Arc<Disk>,
 }
 
@@ -113,6 +114,7 @@ impl Demand {
             fills: Arc::default(),
             stop: Arc::default(),
             tidying: Arc::default(),
+            clearing: Arc::default(),
             disk: disk.clone(),
         };
         for _ in 0..FILLERS {
@@ -175,6 +177,30 @@ impl Demand {
         });
         if began.is_err() {
             self.tidying.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// Frees files that the server has and nobody used for so many days, on a thread of its own too.
+    pub fn free_old(&self, days: u32, state: PathBuf, log: impl Fn(String) + Send + 'static) {
+        if self.clearing.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let (disk, stop, clearing) = (self.disk.clone(), self.stop.clone(), self.clearing.clone());
+        let began = std::thread::Builder::new().name("clear".into()).spawn(move || {
+            match Sql::open_to_read(&state) {
+                Ok(saved) => {
+                    let go = || !stop.load(Ordering::Relaxed);
+                    let (files, bytes) = disk.free_old(i64::from(days) * 86_400_000, &saved, go);
+                    if files > 0 {
+                        log(format!("freed {bytes} bytes of {files} files that the server has"));
+                    }
+                }
+                Err(e) => log(format!("no space could be freed: {e}")),
+            }
+            clearing.store(false, Ordering::Relaxed);
+        });
+        if began.is_err() {
+            self.clearing.store(false, Ordering::Relaxed);
         }
     }
 }

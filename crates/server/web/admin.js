@@ -133,6 +133,8 @@ async function deploy(me, key) {
           [['', 'Not there'], ['editor', 'Everyone can change files'], ['viewer', 'Everyone can look']].map(([a, b]) => h('option', { value: a }, b))))))) : h('p.small.soft', 'There is no folder yet.'),
         h('p.small.soft', 'You can change this later, and the computers follow.'))],
     field('Where on each computer?', h('input.mono', { name: 'root', required: true, value: 'C:\\Trove', pattern: '[A-Za-z]:[\\\\\\/][^<>:"\\|?*]+' }), 'Each folder is made in here, such as C:\\Trove\\Team. Choose another disk if that has more room.'),
+    field('Make files online only', h('select', { name: 'free_after' }, [['', 'When the disk is nearly full'], ['0', 'As soon as they are on the server'], ['1', 'After a day without use'], ['7', 'After a week without use'], ['30', 'After a month without use']].map(([a, b]) => h('option', { value: a }, b))),
+      'They stay in the list and download again when somebody opens them. This never touches a file that is not on the server yet.'),
   ], key ? 'Make the link' : 'Next', async v => {
     let k = key;
     if (!k) {
@@ -144,7 +146,7 @@ async function deploy(me, key) {
     // The address that this page came from is known to work.
     const at = /^(localhost|127\.|\[::1\])/.test(location.host) ? link : link.replace(/^trove:\/\/[^/]+/, `trove://${here}`);
     const root = v.root.trim().replace(/\\/g, '/').replace(/\/+$/, '');
-    return { label: k.label, link: at + (/^c:\/trove$/i.test(root) ? '' : `&root=${enc(root).replace(/%2F/g, '/').replace(/%3A/g, ':')}`) };
+    return { label: k.label, link: at + (/^c:\/trove$/i.test(root) ? '' : `&root=${enc(root).replace(/%2F/g, '/').replace(/%3A/g, ':')}`) + (v.free_after ? `&free_after=${v.free_after}` : '') };
   });
   if (!made) return;
   const line = `LINK="${made.link}"`;

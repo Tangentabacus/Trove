@@ -140,6 +140,24 @@ impl Disk {
             }
         }
     }
+    /// The same by itself, for as long as `go` says so. A file also counts as used when it came here or when
+    /// the server got it, because Windows does not always note when one is opened. Returns how many files
+    /// that were, and how many bytes.
+    pub fn free_old(&self, unused_for: i64, saved: &Sql, go: impl Fn() -> bool) -> (u64, u64) {
+        let before = trove_core::time::now_ms() - unused_for.max(600_000);
+        let (mut files, mut bytes) = (0, 0);
+        // Tiny files give no space.
+        for (_, size, path) in self.unused(unused_for, 64 << 10) {
+            if !go() {
+                break;
+            }
+            let old = matches!(self.real.stat(&path), Ok(Some(m)) if m.stat.change_ns / 1_000_000 < before);
+            if old && saved.is_safe(&path).unwrap_or(false) && self.real.free(&path).is_ok() {
+                (files, bytes) = (files + 1, bytes + size);
+            }
+        }
+        (files, bytes)
+    }
     pub fn spare(&self, paths: HashSet<String>) {
         *lock(&self.spared) = paths;
     }

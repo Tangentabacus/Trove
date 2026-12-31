@@ -186,8 +186,12 @@ fn files_come_and_go() {
     let s = real.free("film.bin").unwrap();
     let m = see(&real, "film.bin");
     assert!(m.cloud.online && m.cloud.is_settled() && m.stat == s);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let gone = see(&real, "film.bin").stat.change_ns;
     real.fill("film.bin").unwrap();
     assert!(!see(&real, "film.bin").cloud.online);
+    // Disk::free_old goes by this, so that what somebody opened again is not freed at once.
+    assert!(see(&real, "film.bin").stat.change_ns > gone);
     assert_eq!(real.read("film.bin").unwrap().hash, h_big);
     assert!(real.freeable().iter().any(|f| f.2 == "film.bin"));
 

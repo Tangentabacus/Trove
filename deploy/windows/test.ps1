@@ -683,6 +683,28 @@ Expect 'Nor takes the folder away' (As ben "Rename-Item $team Other; Test-Path $
 As ben "attrib +U -P $team\free.txt; attrib +P -U $team\minutes.txt" | Out-Null
 Until 'Ben frees a file for everyone' 60 { Online "$team\free.txt" }
 Expect 'and Explorer has its status icon for Ben' (As ben "`$d = (New-Object -ComObject Shell.Application).Namespace('$team'); `$d.ParseName('free.txt').ExtendedProperty('System.FilePlaceholderStatus'); 'end'") '(?s)8.*end'
+# Footage that people copy here leaves again once the server has it. Files that were just used stay for 10
+# minutes, so the clock goes forward for a moment.
+As anna "`$b = [byte[]]::new(3000000); [Random]::new(5).NextBytes(`$b); [IO.File]::WriteAllBytes('$team\camera.mp4', `$b)" | Out-Null
+As ben "`$b = [byte[]]::new(2000000); [Random]::new(6).NextBytes(`$b); [IO.File]::WriteAllBytes('$team\keep.mp4', `$b); attrib +P $team\keep.mp4" | Out-Null
+$footage = (Get-FileHash "$team\camera.mp4").Hash
+Until 'the footage is on the server' 60 { ((wsl -u root -- sh -c 'sha256sum /root/trove/files/Team/camera.mp4 /root/trove/files/Team/keep.mp4 2>/dev/null') -join ' ') -match $footage -and (Shared).folders[0].state -eq 'ok' }
+$held = [IO.File]::Open("$team\recording.mp4", 'Create', 'Write', 'Read')
+$held.Write([byte[]]::new(1000000), 0, 1000000); $held.Flush()
+Everyone @{ do = 'free_after'; folder_id = $teamId; free_after = 1 }
+Start-Sleep 70
+if (Online "$team\camera.mp4") { throw 'It was freed a day too early' }
+try {
+    Set-Date -Date ((Get-Date).AddMinutes(12)) | Out-Null
+    Everyone @{ do = 'free_after'; folder_id = $teamId; free_after = 0 }
+    Until 'the footage leaves this computer by itself' 150 { Online "$team\camera.mp4" }
+    if (Online "$team\keep.mp4") { throw 'A file that always stays was freed' }
+    if ((Get-Item "$team\recording.mp4").Length -ne 1000000 -or (Online "$team\recording.mp4")) { throw 'A file that is still being written was freed' }
+}
+finally { Set-Date -Date ((Get-Date).AddMinutes(-12)) | Out-Null; $held.Close() }
+Expect 'and comes back when Ben opens it' (As ben "[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes('$team\camera.mp4'))) -replace '-', ''") $footage
+Until 'what was still being written arrives when it is done' 180 { (wsl -u root -- stat -c %s /root/trove/files/Team/recording.mp4) -eq 1000000 }
+Everyone @{ do = 'free_after'; folder_id = $teamId; free_after = $null }
 # A choice that Trove refuses leaves everything as it was, above all a folder that is in use already.
 $before = (Get-Acl $team).Sddl
 $other = (Api POST folders @{ name = 'Other' }).folder_id
@@ -843,6 +865,8 @@ Api PUT "folders/$cams/access/$($fleet.key_id)" @{ role = 'editor' } | Out-Null
 Until 'a folder that the key gets later comes by itself' 60 { Test-Path "$root\Footage\.trove" }
 As anna "Set-Content '$root\Footage\clip.mp4' clip -NoNewline" | Out-Null
 Until 'and syncs' 60 { (There 'Footage/clip.mp4') -match 'clip' }
+$days = { ((Shared).folders | ForEach-Object { "$($_.free_after)" }) -join ' ' }
+Expect 'Both clear themselves after the days in the link' (& $days) '^30 30$'
 Explorer "$root\Footage" '9-managed'
 $apps = Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\* | Where-Object { $_.DisplayName -like 'Trove*' -and -not $_.SystemComponent }
 if (@($apps).Count -ne 1) { throw "Windows lists Trove more than once: $($apps.DisplayName -join ', ')" }
@@ -855,9 +879,10 @@ $code = Package "/i `"$Managed`" LINK=`"$link$tail`" REINSTALL=ALL REINSTALLMODE
 if ($code) { throw "Installing it again failed with $code`: $(& $problem)" }
 if ((Shared).version -ne '99.0.0') { throw 'An older package replaced a newer program' }
 $newer = (Get-Item "$Updates\download\v99.0.0\Trove-Managed-99.0.0.msi").FullName
-$code = Package "/i `"$newer`" LINK=`"$link$tail`""
+$code = Package "/i `"$newer`" LINK=`"$link$($tail -replace '=30', '=7')`""
 if ($code) { throw "A newer package failed with $code`: $(& $problem)" }
 Until 'a newer package leaves the connection alone' 30 { (Shared).connection.state -eq 'online' }
+Expect 'and changes the days' (& $days) '^7 7$'
 if ((& $mine) -ne 1) { throw 'The server lists the computer more than once' }
 As ben "Set-Content '$root\Team\later.txt' 'after the package' -NoNewline" | Out-Null
 Until 'and it still syncs' 60 { (There 'Team/later.txt') -match 'after the package' }

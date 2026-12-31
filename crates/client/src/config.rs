@@ -184,6 +184,10 @@ pub struct Everyone {
     pub change: bool,
     /// Whether everything in the folder has the permissions for that.
     pub done: bool,
+    /// Files become online only once the server has them and nobody used them here for so many days. Without
+    /// it, only when the disk is nearly full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_after: Option<u32>,
 }
 fn yes() -> bool {
     true

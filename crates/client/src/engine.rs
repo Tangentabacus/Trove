@@ -97,6 +97,20 @@ impl Shared {
         let all = me["access"].as_array()?;
         Some(all.iter().find(|a| a["folder_id"] == folder)?["role"].as_str()?.into())
     }
+    /// After how many days without use the files of a folder for everybody leave this computer.
+    pub fn free_after(&self, folder: &str) -> Option<u32> {
+        let c = lock(&self.config);
+        c.folders.iter().find(|f| f.key() == folder)?.everyone.as_ref()?.free_after
+    }
+    /// Notes whether the server is there, and what is wrong. A connection that was given up may find out late
+    /// that its server is gone, and has no say about the one that took its place.
+    fn reached(&self, link: Option<&Link>, online: bool, problem: (String, String)) {
+        let mut p = lock(&self.problem);
+        if link.is_none_or(|l| !l.stop.load(Ordering::Relaxed)) {
+            self.online.store(online, Ordering::Relaxed);
+            *p = problem;
+        }
+    }
     /// Where the state of a folder is, by [`Folder::key`].
     pub fn state_file(&self, key: &str) -> PathBuf {
         self.home.join("folders").join(format!("{key}.db"))
@@ -318,10 +332,9 @@ impl Engine {
         drop(old);
         lock(&self.shared.tells).clear();
         lock(&self.shared.common).clear();
-        self.shared.online.store(false, Ordering::Relaxed);
         self.shared.streaming.store(false, Ordering::Relaxed);
         *lock(&self.shared.me) = Value::Null;
-        *lock(&self.shared.problem) = ("connecting".into(), String::new());
+        self.shared.reached(None, false, ("connecting".into(), String::new()));
         let c = lock(&self.shared.config).clone();
         let Some(s) = &c.server else { return Ok(()) };
         let net = Arc::new(self.net_of(s));
@@ -633,6 +646,7 @@ impl Engine {
                 self.shared.save(|c| c.ignored.clear()).map_err(wrong)?;
                 Ok(json!({}))
             }
+            "free_after" => self.set_free_after(&text("folder_id"), &v["free_after"]),
             "locate" => self.locate(&text("folder_id"), Path::new(&text("path")), &v["place"]),
             "download_again" => self.download_again(&text("folder_id"), &v["place"]),
             "address" => self.move_server(&text("address")),
@@ -762,7 +776,7 @@ impl Engine {
                 "folder_id": f.key(), "name": title(&f, &v), "path": f.path, "part": f.top.is_some(),
                 "role": self.shared.role(&f.folder_id), "state": v.state, "reason": v.reason, "cause": v.cause,
                 "issues": issues, "issue_count": v.issues.len(), "reading": v.reading, "synced_at": v.synced_at,
-                "left_out": f.skip.iter().filter(|i| !elsewhere(i)).count(), "files": v.files, "bytes": v.bytes, "up": v.progress.up, "up_bytes": v.progress.up_bytes,
+                "free_after": self.shared.free_after(&f.key()), "left_out": f.skip.iter().filter(|i| !elsewhere(i)).count(), "files": v.files, "bytes": v.bytes, "up": v.progress.up, "up_bytes": v.progress.up_bytes,
                 "down": v.progress.down, "down_bytes": v.progress.down_bytes, "on_demand": v.on_demand,
                 "check": {
                     "running": v.check.running.map(|(done, all)| json!({"done": done, "all": all, "by_hand": v.check.by_hand})),
@@ -1059,6 +1073,7 @@ impl Engine {
     fn add(&self, v: &Value) -> Reply {
         let net = self.net()?;
         let path = PathBuf::from(v["path"].as_str().unwrap_or(""));
+        let free_after = days(&v["free_after"])?;
         // Whether it was the very same part before shows only later, so that is asked about.
         let whole = v["folder_id"].as_str().filter(|_| v["into"].is_null());
         self.check_place(&path, whole, v["force"] == true)?;
@@ -1127,8 +1142,11 @@ impl Engine {
         folder::claim(&f.path, &key, &device)
             .map_err(|e| ("place", format!("Trove cannot write there: {e}")))?;
         // The role was not known before.
-        f.everyone = everyone
-            .map(|e| Everyone { change: self.shared.role(&f.folder_id).as_deref() != Some("viewer"), ..e });
+        f.everyone = everyone.map(|e| Everyone {
+            change: self.shared.role(&f.folder_id).as_deref() != Some("viewer"),
+            free_after,
+            ..e
+        });
         self.shared.save(|c| c.folders.push(f.clone())).map_err(wrong)?;
         self.shared.log(format_args!("added {} at {}", f.title(), f.path.display()));
         self.open_folder(f.clone(), net).map_err(wrong)?;
@@ -1232,7 +1250,7 @@ impl Engine {
         }
         let change = self.shared.role(id).as_deref() != Some("viewer");
         real.share(change).map_err(gone)?;
-        Ok(Some(Everyone { place: here, change, done: false }))
+        Ok(Some(Everyone { place: here, change, done: false, free_after: self.shared.free_after(id) }))
     }
 
     fn open_folder(&self, f: Folder, net: Arc<Net>) -> Result<()> {
@@ -1385,6 +1403,24 @@ impl Engine {
         let Freed { files, bytes, busy, more } = sum;
         self.shared.log(format_args!("freed {bytes} bytes of {files} files, because somebody asked for it"));
         Ok(json!({"files": files, "bytes": bytes, "busy": busy, "more": more && files > 0}))
+    }
+
+    /// Chooses how long files that nobody uses stay in a folder for everybody. The folder looks at it once a
+    /// minute.
+    fn set_free_after(&self, id: &str, v: &Value) -> Reply {
+        let _one = lock(&self.changing);
+        let (after, mut found) = (days(v)?, false);
+        self.shared
+            .save(|c| {
+                for e in c.folders.iter_mut().filter(|f| f.key() == id).filter_map(|f| f.everyone.as_mut()) {
+                    (e.free_after, found) = (after, true);
+                }
+            })
+            .map_err(wrong)?;
+        if !found {
+            return Err(("not_found", "This folder is not here for everyone".into()));
+        }
+        Ok(self.status())
     }
 
     /// Says nothing more about a problem that the user knows of.
@@ -1677,6 +1713,14 @@ impl Engine {
     }
 }
 
+/// A number of days, or `null` for never.
+fn days(v: &Value) -> std::result::Result<Option<u32>, (&'static str, String)> {
+    match v.as_u64() {
+        Some(d @ 0..=3650) => Ok(Some(d as u32)),
+        None if v.is_null() => Ok(None),
+        _ => Err(("invalid", "Say after how many days, up to 3650".into())),
+    }
+}
 fn id_or_empty(v: &Value) -> String {
     v["folder_id"].as_str().unwrap_or("").into()
 }
@@ -1820,8 +1864,7 @@ fn listen(shared: &Shared, link: &Link) {
     while !link.stop.load(Ordering::Relaxed) {
         let fail = match look_up(shared, &link.net) {
             Ok(()) => {
-                shared.online.store(true, Ordering::Relaxed);
-                *lock(&shared.problem) = Default::default();
+                shared.reached(Some(link), true, Default::default());
                 if !said.is_empty() {
                     shared.log("the server is back");
                     said.clear();
@@ -1842,9 +1885,8 @@ fn listen(shared: &Shared, link: &Link) {
             // One lost stream is not a lost server. The next round finds out.
             let again = look_up(shared, &link.net);
             if again.is_err() {
-                shared.online.store(false, Ordering::Relaxed);
                 let (code, words) = refused(f.clone());
-                *lock(&shared.problem) = (code.into(), words.clone());
+                shared.reached(Some(link), false, (code.into(), words.clone()));
                 if said != words {
                     shared.log(&words);
                     said = words;

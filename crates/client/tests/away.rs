@@ -141,7 +141,11 @@ async fn leaving_and_coming_home() {
     let sam = w.key("Sam", "editor").await;
     assert_eq!(sam.call("GET", "/api/v1/away", Value::Null).await.status, 403);
     tailscale.confirm(a["sign_in_url"].as_str().unwrap());
-    let a = soon("the server is connected", 30, || state(&w, "on")).await;
+    // So does its own address, which is written down first.
+    let a = soon("the server is connected", 30, async || {
+        state(&w, "on").await.filter(|a| a["address"].is_string())
+    })
+    .await;
     let afar = a["address"].as_str().unwrap().to_string();
     assert!(afar.starts_with("100.64."), "{a}");
 

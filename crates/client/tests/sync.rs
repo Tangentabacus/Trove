@@ -1085,6 +1085,18 @@ async fn for_everybody() {
     c.has("a.txt", b"there").await;
     fs::write(c.at("b.txt"), "here").unwrap();
     has(&w.files().join("b.txt"), b"here", || c.status()).await;
+
+    // How long files stay that nobody uses.
+    let keep = |days: Value| json!({"do": "free_after", "folder_id": w.folder, "free_after": days});
+    assert_eq!(c.status()["folders"][0]["free_after"], Value::Null);
+    for wrong in [json!(-1), json!(3651), json!("7"), json!(1.5)] {
+        assert_eq!(c.try_ask(keep(wrong)).await.unwrap_err().0, "invalid");
+    }
+    c.ask(keep(json!(0))).await;
+    assert_eq!(c.status()["folders"][0]["free_after"], 0);
+    c.ask(keep(Value::Null)).await;
+    assert_eq!(c.status()["folders"][0]["free_after"], Value::Null);
+    c.ask(keep(json!(7))).await;
     let devices = w.admin.get("/api/v1/devices").await;
     let all = devices["items"].as_array().unwrap();
     assert!(all.iter().any(|d| d["name"] == "Reception" && d["shared"] == true), "{devices:#}");
@@ -1100,9 +1112,18 @@ async fn for_everybody() {
         (&c.status()["folders"][0]["name"], &Value::Null)
     );
     assert!(ask(json!({"do": "sync"})).await.unwrap()["ok"].is_object());
-    for what in
-        ["invite", "pause", "remove_folder", "disconnect", "quit", "add_folder", "places", "pair", "locate"]
-    {
+    for what in [
+        "invite",
+        "pause",
+        "remove_folder",
+        "disconnect",
+        "quit",
+        "add_folder",
+        "places",
+        "pair",
+        "locate",
+        "free_after",
+    ] {
         let a = ask(json!({"do": what, "folder_id": w.folder})).await.unwrap();
         assert_eq!(a["error"]["code"], "forbidden", "{what}: {a}");
     }
@@ -1125,6 +1146,7 @@ async fn for_everybody() {
     fs::rename(&away, c.at("")).unwrap();
     c.ask(json!({"do": "sync"})).await;
     c.settled().await;
+    assert_eq!(c.status()["folders"][0]["free_after"], 7);
 
     // Whoever may only look cannot settle anything either.
     let me = key.get("/api/v1/self").await;
@@ -1168,7 +1190,11 @@ async fn managed() {
         v["link"].as_str().unwrap().replace("nas.test", "127.0.0.1")
     };
     let right = |l: &str| l.replace(":9443", &format!(":{}", w.addr.port()));
-    let order = |l: &str| json!({"do": "manage", "link": l, "root": root, "place": place});
+    let after = |l: &str, days: Value| json!({"do": "manage", "link": l, "root": root, "place": place, "free_after": days});
+    let order = |l: &str| after(l, json!(30));
+    let days = |c: &Computer| -> Vec<Value> {
+        c.status()["folders"].as_array().unwrap().iter().map(|f| f["free_after"].clone()).collect()
+    };
     let live = async || {
         let all = w.admin.get("/api/v1/devices").await["items"].as_array().unwrap().clone();
         all.iter().filter(|d| d["kind"] == "sync" && d["revoked_at"].is_null()).count()
@@ -1207,6 +1233,12 @@ async fn managed() {
     until("the new folder is here", || root.join("Policies/.trove/root").exists()).await;
     let stop = json!({"do": "remove_folder", "folder_id": more});
     assert_eq!(c.try_ask(stop).await.unwrap_err().0, "managed");
+    // Files leave after as many days as the link says, and a new link changes it for every folder.
+    assert_eq!(days(&c), [30, 30]);
+    c.ask(after(&l, json!(7))).await;
+    assert_eq!(days(&c), [7, 7]);
+    c.ask(after(&l, Value::Null)).await;
+    assert_eq!(days(&c), [Value::Null, Value::Null]);
 
     // Removed and installed again, it goes on with the same directories.
     c.ask(json!({"do": "disconnect"})).await;
