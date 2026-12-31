@@ -231,6 +231,35 @@ async fn keys_and_devices() {
     assert_eq!(gone["revoked"].as_array().unwrap().len(), 2);
     assert_eq!(two.call("GET", "/api/v1/self", Value::Null).await.code(), "unauthorized");
 
+    // One link connects many computers, and does nothing else.
+    let made = w.admin.post(&format!("/api/v1/keys/{vera}/deploy-link"), json!({})).await;
+    let code = made["link"].as_str().unwrap().split("key=").nth(1).unwrap().to_string();
+    let deploy = w.admin.with(&code);
+    for what in ["/api/v1/self", "/api/v1/folders", "/api/v1/devices"] {
+        assert_eq!(deploy.call("GET", what, Value::Null).await.code(), "unauthorized");
+    }
+    let page = json!({"kind": "browser", "name": "a page"});
+    assert_eq!(deploy.call("POST", "/api/v1/devices", page).await.code(), "invalid_request");
+    let mut fleet = vec![];
+    for name in ["pc-1", "pc-2"] {
+        let d = deploy.post("/api/v1/devices", json!({"kind": "sync", "name": name, "shared": true})).await;
+        fleet.push(w.admin.with(d["token"].as_str().unwrap()));
+        assert_eq!(fleet.last().unwrap().get("/api/v1/self").await["key_id"], vera);
+    }
+    assert!(w.admin.get(&format!("/api/v1/keys/{vera}")).await["deploy_link_since"].is_string());
+    let path = format!("/api/v1/keys/{vera}/deploy-link");
+    assert_eq!(vera_c.call("POST", &path, json!({})).await.code(), "forbidden");
+    let more = async |code: &str| {
+        let c = w.admin.with(code);
+        c.call("POST", "/api/v1/devices", json!({"kind": "sync", "name": "pc-3"})).await.code()
+    };
+    let next = w.admin.post(&path, json!({})).await["link"].as_str().unwrap().to_string();
+    assert_eq!(more(&code).await, "unauthorized", "the link before still works");
+    w.admin.delete(&path).await;
+    assert_eq!(more(next.split("key=").nth(1).unwrap()).await, "unauthorized", "it still works");
+    // What it connected stays.
+    fleet[0].get("/api/v1/self").await;
+
     // Codes that nobody used yet end with the device or the secret that made them.
     let late = async |code: &Value| {
         let c = w.admin.with(code.as_str().unwrap());
@@ -258,6 +287,7 @@ async fn keys_and_devices() {
     for t in [
         "key.created",
         "key.rolled",
+        "key.deploy_link",
         "device.registered",
         "device.revoked",
         "key.revoked",
@@ -266,7 +296,7 @@ async fn keys_and_devices() {
     ] {
         assert!(log.contains(&format!("\"type\":\"{t}\"")), "{t} is not in the log");
     }
-    for p in ["trv_", "trd_", "trh_", "trl_"] {
+    for p in ["trv_", "trd_", "trh_", "tre_", "trl_"] {
         assert!(!log.contains(p), "a secret is in the log");
     }
 }

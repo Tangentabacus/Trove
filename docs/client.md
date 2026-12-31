@@ -313,3 +313,24 @@ Windows only so far. `Trove.exe` looks for a new release half a minute after it 
 Some things always belong to one computer: which folders and subfolders it syncs and where they are, pausing, signing in for away from home, and problems that somebody chose to ignore. The service for everyone who uses a computer (§3) takes no part.
 
 The settings are in `config.json` under `settings`, and survive disconnecting from a server. Whether to update automatically is also in `update.json`, which the window's program goes by. Server 0.4.0 and older cannot keep settings, so each computer then has its own, and the first switch is not shown. A switch earns its place only if people would reasonably want both positions. That is why there is none for starting at sign-in: a computer that quietly stopped syncing is the failure this client exists to prevent (§1).
+
+## 13. Computers that IT sets up
+
+One package and one line set up a computer with nobody signed in and no question asked. Every folder of the key is then there for everyone who uses the computer (§3).
+
+`msiexec /i Trove-Managed-<version>.msi /qn LINK="trove://…"`
+
+The server's page makes the line, under **Connect a computer** and **Set up many computers**. It creates a key for these computers with the folders that were chosen, and a link that can only connect computers ([keys.md §4](keys.md#4-lifecycle-of-a-device)). The choices are in the link, so that there is one thing to paste:
+
+| In the link | Means | Without it |
+|---|---|---|
+| `root` | Where the folders go. Each becomes a directory in there, such as `C:\Trove\Team` | `C:\Trove` |
+| `free_after` | Days without use until files become online only | When the disk is nearly full (§7) |
+
+- **The server may be out of reach.** The computer then remembers the link and connects itself as soon as it can. Once it is connected it forgets the link. A link that was ended, or that is damaged, makes the installation fail, and the reason is in the registry: `HKLM\SOFTWARE\Trove`, value `Problem`.
+- **The server decides about folders.** A folder that the key gets later comes within seconds. Nobody can stop one on the computer. If the key loses a folder, the computer stops syncing it and keeps what is on it.
+- **Safe to run again.** Intune may install the package at any time. A connection that works is left alone, and an older package never replaces a newer program. A line with a new link connects the computer with that one.
+- **It updates itself** like every service (§11), and looks for updates on its own because there may be no app to tell it.
+- **Only the service comes with it**: no window and no icon next to the clock. Explorer shows the folders in the sidebar, under **Trove**, and the state of each file. Problems show on the server's page. Somebody who installs the ordinary app as well sees these folders in it.
+- **Removing the package** removes the service and leaves the files that are on the computer. A list in `.trove` inside `root` remembers which directory belonged to which folder, so installing it again goes on with the same ones.
+- **Disk images.** Install the package on each computer and not in an image that is copied. Copies would share one token, and the server would take them for one computer.

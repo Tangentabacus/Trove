@@ -35,6 +35,12 @@ CREATE TABLE IF NOT EXISTS key_request (          -- somebody lost their key; ke
   approved_by TEXT REFERENCES key
 ) WITHOUT ROWID;
 
+CREATE TABLE IF NOT EXISTS deploy_code (          -- adds computers to a key, and does nothing else; keys.md §4
+  key_id     TEXT PRIMARY KEY REFERENCES key,
+  code_hash  BLOB NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS key_setting (          -- what a person wants on all their computers; client.md §12
   key_id  TEXT NOT NULL REFERENCES key,
   name    TEXT NOT NULL,                          -- only the app knows what it means

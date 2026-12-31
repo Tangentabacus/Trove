@@ -1,10 +1,10 @@
 # Tries the installer on this computer, against a real server that runs in WSL, and takes pictures.
 #   test.ps1 -Setup Trove-Setup-1.2.3.exe -Server trove-server-1.2.3-linux-x86_64 -Updates dir
-#     -Away trove-away-1.2.3-linux-x86_64 -Testnet testnet [-Pictures dir]
+#     -Away trove-away-1.2.3-linux-x86_64 -Testnet testnet -Managed Trove-Managed-1.2.3.msi [-Pictures dir]
 # The last one stands in for Tailscale's service (away/testnet), built for Linux.
 # The updates are laid out as on GitHub, with version 99.0.0 as the latest, and their public key is in the file "key".
 # Only for throwaway machines: it installs Trove, syncs folders of this user, and removes Trove again.
-param([Parameter(Mandatory)] $Setup, [Parameter(Mandatory)] $Server, [Parameter(Mandatory)] $Updates, [Parameter(Mandatory)] $Away, [Parameter(Mandatory)] $Testnet, $Pictures = 'pictures')
+param([Parameter(Mandatory)] $Setup, [Parameter(Mandatory)] $Server, [Parameter(Mandatory)] $Updates, [Parameter(Mandatory)] $Away, [Parameter(Mandatory)] $Testnet, [Parameter(Mandatory)] $Managed, $Pictures = 'pictures')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 New-Item -ItemType Directory -Force $Pictures | Out-Null
@@ -489,8 +489,8 @@ wsl -u root -- sh -c "echo minutes of the meeting > /root/trove/files/Team/minut
 $pc = Api POST keys @{ label = 'Reception'; access = @(@{ folder_id = $teamId; role = 'editor' }) }
 function Everyone($what) { Trove everyone ($what | ConvertTo-Json -Depth 5 -Compress) | Out-Null }
 function Shared { try { Trove everyone status | ConvertFrom-Json } catch { $null } }
-$admin = $key; $key = $pc.secret; $link = (Api POST handoff @{ kind = 'sync' }).link; $key = $admin
-Everyone @{ do = 'share'; folder_id = $teamId; path = $team; link = $link }
+$admin = $key; $key = $pc.secret; $once = (Api POST handoff @{ kind = 'sync' }).link; $key = $admin
+Everyone @{ do = 'share'; folder_id = $teamId; path = $team; link = $once }
 Until 'its files are listed' 60 { Test-Path "$team\minutes.txt" }
 $service = Get-CimInstance Win32_Service -Filter "Name='TroveShared'"
 Write-Host "The service runs as $($service.StartName) from $($service.PathName)"
@@ -638,10 +638,81 @@ Everyone @{ do = 'remove_folder'; folder_id = $teamId }
 if (Get-Service TroveShared -ErrorAction SilentlyContinue) { throw 'The service stays although it has nothing to do' }
 if (Test-Path "$env:ProgramFiles\Trove") { Get-ChildItem "$env:ProgramFiles\Trove" -Recurse | Out-String | Write-Host; throw 'The service left something behind' }
 if (-not (Test-Path "$team\newer.txt") -or (There 'Team/newer.txt') -notmatch 'newer') { throw 'Files went with it' }
+
+Say 'A computer that IT sets up'
+# Runs the package as Intune does: silently, and as the system.
+function Package($what) {
+    $log = "$env:TEMP\package.log"
+    Unregister-ScheduledTask package -Confirm:$false -ErrorAction SilentlyContinue
+    Register-ScheduledTask package -User SYSTEM -RunLevel Highest -Action (New-ScheduledTaskAction -Execute msiexec.exe -Argument "$what /qn /l*v `"$log`"") | Out-Null
+    Start-ScheduledTask package
+    Start-Sleep 1
+    $end = (Get-Date).AddSeconds(150)
+    while ((Get-ScheduledTask package).State -eq 'Running') { if ((Get-Date) -gt $end) { throw 'The package does not end' }; Start-Sleep -Milliseconds 300 }
+    $code = (Get-ScheduledTaskInfo package).LastTaskResult
+    $said = Get-Content $log -Raw
+    if ($said -match 'tre_') { throw 'The code is in the log' }
+    if ($code) { ($said -split "`r?`n" | Select-String 'error|Deploy|Remove|return value 3' | Select-Object -Last 25) -join "`n" | Write-Host }
+    $code
+}
+$problem = { (Get-ItemProperty HKLM:\SOFTWARE\Trove -ErrorAction SilentlyContinue).Problem }
+wsl -u root -- sh -c "echo monday > /root/trove/files/Team/monday.txt"
+$cams = (Api POST folders @{ name = 'Footage' }).folder_id
+$fleet = Api POST keys @{ label = 'Evidence room'; access = @(@{ folder_id = $teamId; role = 'editor' }) }
+$link = (Api POST "keys/$($fleet.key_id)/deploy-link" @{}).link
+if ((Package "/i `"$Managed`"") -eq 0) { throw 'It installs without a link' }
+$ended = $link
+$link = (Api POST "keys/$($fleet.key_id)/deploy-link" @{}).link
+if ((Package "/i `"$Managed`" LINK=`"$ended`"") -eq 0) { throw 'It installs with a link that has ended' }
+Expect 'A link that has ended is refused, and the registry says why' (& $problem) 'does not accept'
+if (Get-Service TroveShared -ErrorAction SilentlyContinue) { throw 'It left a service behind' }
+# The computer is set up somewhere without the server.
+$root = 'C:\Managed Trove'
+$tail = '&root=C:/Managed%20Trove&free_after=30'
+Stop-Process -Id $serve.Id -Force -ErrorAction SilentlyContinue
+wsl -u root -- pkill trove-server
+Until 'the server is off' 20 { curl.exe -ksf "$at/api/v1/health" -o NUL; $LASTEXITCODE -ne 0 }
+$code = Package "/i `"$Managed`" LINK=`"$link$tail`""
+if ($code) { throw "The package failed with $code`: $(& $problem)" }
+$serve = Start-Process wsl -PassThru -WindowStyle Hidden -ArgumentList '-u root -- env TROVE_DATA=/root/trove TROVE_LISTEN=0.0.0.0:18443 TROVE_AWAY_CONTROL=http://127.0.0.1:18460 /root/trove-server'
+Until 'the computer connects itself and has the folder' 150 { Test-Path "$root\Team\monday.txt" }
+if ((Get-Content "$env:ProgramFiles\Trove\data\config.json" -Raw) -match 'tre_') { throw 'The code stays on the computer' }
+Expect 'Anna opens a file that nobody has opened' (As anna "Get-Content '$root\Team\monday.txt'") 'monday'
+As ben "Set-Content '$root\Team\from ben.txt' ben -NoNewline" | Out-Null
+Until 'what Ben puts there is on the server' 60 { (There 'Team/from ben.txt') -match 'ben' }
+Expect 'Nobody puts anything beside the folders' (As ben "New-Item -ItemType Directory '$root\Mine'; Test-Path '$root\Mine'") '(?s)denied.*False'
+Api PUT "folders/$cams/access/$($fleet.key_id)" @{ role = 'editor' } | Out-Null
+Until 'a folder that the key gets later comes by itself' 60 { Test-Path "$root\Footage\.trove" }
+As anna "Set-Content '$root\Footage\clip.mp4' clip -NoNewline" | Out-Null
+Until 'and syncs' 60 { (There 'Footage/clip.mp4') -match 'clip' }
+Explorer "$root\Footage" '9-managed'
+$apps = Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\* | Where-Object { $_.DisplayName -like 'Trove*' -and -not $_.SystemComponent }
+if (@($apps).Count -ne 1) { throw "Windows lists Trove more than once: $($apps.DisplayName -join ', ')" }
+$mine = { @((Api GET "devices?key_id=$($fleet.key_id)").items | Where-Object { $_.shared -and -not $_.revoked_at }).Count }
+New-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\TroveShared -Name Environment -PropertyType MultiString -Value "TROVE_UPDATES=$env:TROVE_UPDATES" -Force | Out-Null
+Restart-Service TroveShared
+Until 'the service updates itself' 180 { (Shared).version -eq '99.0.0' }
+# Intune may install the package once more at any time.
+$code = Package "/i `"$Managed`" LINK=`"$link$tail`" REINSTALL=ALL REINSTALLMODE=amus"
+if ($code) { throw "Installing it again failed with $code`: $(& $problem)" }
+if ((Shared).version -ne '99.0.0') { throw 'An older package replaced a newer program' }
+$newer = (Get-Item "$Updates\download\v99.0.0\Trove-Managed-99.0.0.msi").FullName
+$code = Package "/i `"$newer`" LINK=`"$link$tail`""
+if ($code) { throw "A newer package failed with $code`: $(& $problem)" }
+Until 'a newer package leaves the connection alone' 30 { (Shared).connection.state -eq 'online' }
+if ((& $mine) -ne 1) { throw 'The server lists the computer more than once' }
+As ben "Set-Content '$root\Team\later.txt' 'after the package' -NoNewline" | Out-Null
+Until 'and it still syncs' 60 { (There 'Team/later.txt') -match 'after the package' }
+$code = Package "/x `"$newer`""
+if ($code) { throw "Removing it failed with $code" }
+if ((Get-Service TroveShared -ErrorAction SilentlyContinue) -or (Test-Path "$env:ProgramFiles\Trove")) { throw 'It left something behind' }
+if (-not (Test-Path "$root\Team\later.txt")) { throw 'Files went with it' }
+if ((& $mine) -ne 0) { throw 'The server still lists the computer' }
+Unregister-ScheduledTask package -Confirm:$false
 Stop-Process -Id $web.Id -ErrorAction SilentlyContinue
 
 Say 'A link opens the window'
-Start-Process $link
+Start-Process $once
 Start-Sleep 5
 Picture '9-link'
 

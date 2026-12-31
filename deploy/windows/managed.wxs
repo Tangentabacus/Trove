@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The package with which IT installs Trove on many computers (docs/client.md, section 13). build.ps1 builds it.
+     It has no files of its own. It runs the background program once as the system, with the link that the server's
+     page gives: msiexec /i Trove-Managed-1.2.3.msi /qn LINK="trove://…". That puts a service in place, which updates
+     itself, so Windows Installer must not hold on to its files. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Trove" Language="1033" Version="$(var.Version)" Manufacturer="Trove"
+           UpgradeCode="5D1C0F0B-6B0E-4F0C-9C1D-0B2B5D8E7A43">
+    <Package InstallerVersion="500" InstallScope="perMachine" Platform="x64" Compressed="yes"
+             Description="Trove for everyone on a computer" />
+    <MediaTemplate EmbedCab="yes" />
+    <!-- A new version leaves the service in place, and the program decides which one is newer. -->
+    <MajorUpgrade AllowDowngrades="yes" Schedule="afterInstallInitialize" />
+    <Condition Message="Trove needs Windows 10, version 1809, or later.">Installed OR BUILD &gt;= 17763</Condition>
+    <Property Id="BUILD">
+      <RegistrySearch Id="Build" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" Type="raw" Win64="yes" />
+    </Property>
+    <Condition Message="The link is missing. Add LINK=&quot;trove://…&quot; to the command, as the page “Set up many computers” on your server shows it."><![CDATA[Installed OR LINK]]></Condition>
+
+    <!-- Kept out of the logs. -->
+    <Property Id="LINK" Secure="yes" Hidden="yes" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+    <Property Id="ARPPRODUCTICON" Value="trove.ico" />
+    <Icon Id="trove.ico" SourceFile="$(var.Icon)" />
+    <Binary Id="Engine" SourceFile="$(var.Programs)\trove-engine.exe" />
+
+    <CustomAction Id="Deploy" BinaryKey="Engine" ExeCommand="shared deploy &quot;[LINK]&quot;" Execute="deferred"
+                  Impersonate="no" Return="check" HideTarget="yes" />
+    <CustomAction Id="Remove" BinaryKey="Engine" ExeCommand="shared remove" Execute="deferred" Impersonate="no"
+                  Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="Remove" Before="RemoveRegistryValues"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE]]></Custom>
+      <Custom Action="Deploy" After="WriteRegistryValues">LINK AND NOT REMOVE</Custom>
+    </InstallExecuteSequence>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Component Id="Mark" Guid="B7B0F3B2-3B0E-4D47-9C57-0C1C1B3B6E55" Win64="yes">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Trove Managed" Name="Version" Type="string" Value="$(var.Version)" KeyPath="yes" />
+      </Component>
+    </Directory>
+    <Feature Id="All" Level="1"><ComponentRef Id="Mark" /></Feature>
+  </Product>
+</Wix>

@@ -1,6 +1,6 @@
 // Everything about the server itself: health, computers, people, activity and settings.
 import { brief } from '/backup.js';
-import { api, all, h, add, icon, sign, button, toast, attempt, dialog, confirm, form, field, menu, query, size, count, moment, ago, newKey, copy, session, save } from '/lib.js';
+import { api, all, enc, Failure, h, add, icon, sign, button, toast, attempt, dialog, confirm, form, field, menu, query, size, count, moment, ago, newKey, copy, session, save } from '/lib.js';
 import { holds, question } from '/rewind.js';
 
 const title = (main, text, ...more) => { document.title = `${text} – Trove`; add(main, h('div.head', h('h1.grow', text), ...more)); };
@@ -103,6 +103,9 @@ export async function connect(main, me, name) {
         wait();
       }, 'main')), hint));
   }
+  if (!name && me.scopes.includes('admin')) add(main, h('div.card', h('h2', 'Many computers'),
+    h('p', 'For a team or a shared computer. Trove installs without questions, with Microsoft Intune for example, and everyone who uses the computer has the folders you choose. Nobody has to sign in to Trove.'),
+    button('Set up many computers', () => deploy(me))));
   if (!name) {
     const box = h('div');
     add(main, h('div.card', h('h2', 'Another computer'),
@@ -117,6 +120,47 @@ export async function connect(main, me, name) {
       })));
   }
   add(main, h('p', h('a', { href: '#/' }, name ? 'Not now' : 'Back to my files')));
+}
+
+// Makes the line for an install command. `key` is there when a key gets a new one.
+async function deploy(me, key) {
+  const folders = key ? [] : await attempt(() => all('folders'));
+  if (!folders) return;
+  const made = await form(key ? `A new link for ${key.label}` : 'Set up many computers', [
+    key ? h('p', 'The link before stops working. Computers that it has connected stay connected.')
+      : [field('What are these computers?', h('input', { name: 'label', required: true, placeholder: 'Front desk computers', autocomplete: 'off', maxlength: '100' })),
+        h('fieldset.plain', h('legend', 'Folders on them'), folders.length ? h('table', folders.map(f => h('tr', h('td', f.name), h('td', h('select', { name: `role ${f.folder_id}`, 'aria-label': `Use of ${f.name}` },
+          [['', 'Not there'], ['editor', 'Everyone can change files'], ['viewer', 'Everyone can look']].map(([a, b]) => h('option', { value: a }, b))))))) : h('p.small.soft', 'There is no folder yet.'),
+        h('p.small.soft', 'You can change this later, and the computers follow.'))],
+    field('Where on each computer?', h('input.mono', { name: 'root', required: true, value: 'C:\\Trove', pattern: '[A-Za-z]:[\\\\\\/][^<>:"\\|?*]+' }), 'Each folder is made in here, such as C:\\Trove\\Team. Choose another disk if that has more room.'),
+    field('Make files online only', h('select', { name: 'free_after' }, [['', 'When the disk is nearly full'], ['0', 'As soon as they are on the server'], ['1', 'After a day without use'], ['7', 'After a week without use'], ['30', 'After a month without use']].map(([a, b]) => h('option', { value: a }, b))),
+      'They stay in the list and download again when somebody opens them. This never touches a file that is not on the server yet.'),
+  ], key ? 'Make the link' : 'Next', async v => {
+    let k = key;
+    if (!k) {
+      const access = folders.filter(f => v[`role ${f.folder_id}`]).map(f => ({ folder_id: f.folder_id, role: v[`role ${f.folder_id}`] }));
+      if (!access.length) throw new Failure(0, { message: 'Choose at least one folder.' });
+      k = await api('POST', 'keys', { label: v.label, access });
+    }
+    const { link } = await api('POST', `keys/${k.key_id}/deploy-link`, {});
+    // The address that this page came from is known to work.
+    const at = /^(localhost|127\.|\[::1\])/.test(location.host) ? link : link.replace(/^trove:\/\/[^/]+/, `trove://${here}`);
+    const root = v.root.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+    return { label: k.label, link: at + (/^c:\/trove$/i.test(root) ? '' : `&root=${enc(root).replace(/%2F/g, '/').replace(/%3A/g, ':')}`) + (v.free_after ? `&free_after=${v.free_after}` : '') };
+  });
+  if (!made) return;
+  const line = `LINK="${made.link}"`;
+  await dialog(close => [h('h2', `Install Trove on ${made.label}`),
+    h('ol', h('li', 'Download ', h('b', 'Trove-Managed'), ' from the ', getApp('latest release'), '.'),
+      h('li', 'In Intune, open Apps, All Apps, Create. Choose Windows and ', h('b', 'Line-of-business app'), ', and select the file.'),
+      h('li', 'Paste this under ', h('b', 'Command-line arguments'), ' and set ', h('b', 'Ignore app version'), ' to Yes, because Trove updates itself.', h('code.secret.mono.small', line), button('Copy', () => copy(line), 'main')),
+      h('li', 'Assign it as ', h('b', 'Required'), ' to a group of devices. The computers appear here by themselves.')),
+    h('details', h('summary', 'Without Intune'), h('p.small', 'Run this as an administrator, or give it to the tool you use:'), h('code.secret.mono.small', `msiexec /i Trove-Managed.msi /qn ${line}`)),
+    h('p.small.soft', `The computers look for this server at ${made.link.slice(8).split('/')[0]}.`),
+    h('p.warn', 'This is shown only now. Whoever has it can connect a computer and open these folders, and nothing else. When all computers are set up, end the link under “Keys and computers”.'),
+    h('div.actions', button('Done', () => close(), 'main'))]);
+  if (location.hash === '#/keys') dispatchEvent(new Event('hashchange'));
+  else location.hash = '#/keys';
 }
 
 const state = (d, f) => f.state === 'stopped' ? ['bad', f.reason || 'Stopped'] : f.state === 'paused' ? ['warn', 'Paused'] : f.issues?.length ? ['warn', two(f).length < f.issues.length ? count(f.issues.length - two(f).length, 'item') + ' cannot sync' : count(f.issues.length, 'item') + ' with two versions']
@@ -181,10 +225,15 @@ export async function people(main, me, folders) {
     };
     const card = k => {
       const mine = k.key_id === me.key_id, own = computers.filter(d => d.key_id === k.key_id), pages = live.filter(d => d.kind === 'browser' && d.key_id === k.key_id);
-      return h('div.card', h('div.row.between', h('div.row', icon('key'), h('b', k.label), mine && h('span.tag.good', 'You'), k.scopes.map(s => h('span.tag', SCOPES.find(x => x[0] === s)?.[1] ?? s))),
+      return h('div.card', h('div.row.between', h('div.row', icon('key'), h('b', k.label), mine && h('span.tag.good', 'You'), k.deploy_link_since && h('span.tag', 'Link for many computers'), k.scopes.map(s => h('span.tag', SCOPES.find(x => x[0] === s)?.[1] ?? s))),
         admin && button(icon('more'), e => menu(e.currentTarget, [
           ['Change', () => form(`Change ${k.label}`, [field('Name', h('input', { name: 'label', value: k.label, required: true })), scopeBoxes(k.scopes)], 'Save', v => api('PATCH', `keys/${k.key_id}`, { label: v.label, scopes: ticked() })).then(ok => ok && load())],
           ['Replace the key', () => roll(k)],
+          !k.scopes.length && k.access.length > 0 && ['Link for many computers', () => deploy(me, k)],
+          k.deploy_link_since && ['End the link', async () => {
+            if (await confirm(`End the link for ${k.label}?`, ['No other computer can connect with it. Those that are connected go on as before.', 'If Intune still uses it, new computers there will not get Trove until you give it a new link.'], 'End the link')
+              && await attempt(() => api('DELETE', `keys/${k.key_id}/deploy-link`), 'The link has ended.')) load();
+          }],
           ['Revoke', async () => {
             if (await confirm(`Revoke the key of ${k.label}?`, [`${k.device_count ? `${count(k.device_count, 'device')} stop${k.device_count === 1 ? 's' : ''} at once. ` : ''}This cannot be undone.`, 'Files that are already on those computers stay there.'], 'Revoke')
               && await attempt(() => api('DELETE', `keys/${k.key_id}`), 'The key is revoked.')) load();

@@ -15,6 +15,8 @@ use crate::{
     transfer::Pool,
     trust::{Judge, Trust},
 };
+pub mod managed;
+
 use bytes::Bytes;
 use serde_json::{Value, json};
 use std::{
@@ -234,6 +236,16 @@ impl Engine {
                     if later.is_none_or(|t| t <= Instant::now()) {
                         later = (!e.agree()).then(|| Instant::now() + Duration::from_secs(30));
                     }
+                    drop(e);
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            })?;
+        } else {
+            let w = Arc::downgrade(&e);
+            std::thread::Builder::new().name("managed".into()).spawn(move || {
+                let mut turns = managed::Turns::default();
+                while let Some(e) = w.upgrade() {
+                    e.mind_managed(&mut turns);
                     drop(e);
                     std::thread::sleep(Duration::from_millis(500));
                 }
@@ -512,6 +524,9 @@ impl Engine {
             _ => Err(("forbidden", "Only an administrator of this computer can change that".into())),
         }
     }
+    fn is_managed(&self) -> bool {
+        lock(&self.shared.config).managed.is_some()
+    }
     fn may_change(&self, id: &str) -> bool {
         let c = lock(&self.shared.config);
         c.folders.iter().any(|f| f.folder_id == id && f.everyone.as_ref().is_some_and(|e| e.change))
@@ -572,6 +587,7 @@ impl Engine {
             "locate" => self.locate(&text("folder_id"), Path::new(&text("path")), &v["place"]),
             "download_again" => self.download_again(&text("folder_id"), &v["place"]),
             "address" => self.move_server(&text("address")),
+            "manage" if self.shared.everyone => self.manage(v),
             "pair" => self.pair(&text("link"), v["name"].as_str()),
             "places" => Ok(self.places()),
             "check_place" => {
@@ -579,6 +595,11 @@ impl Engine {
                 Ok(json!({}))
             }
             "add_folder" => self.add_folder(v),
+            // It would come back at once.
+            "remove_folder" if self.is_managed() && self.shared.role(&text("folder_id")).is_some() => Err((
+                "managed",
+                "This computer was set up to have every folder of its key. Take the folder away from the key on the server first".into(),
+            )),
             "remove_folder" => self.remove_folder(&text("folder_id")),
             "key" => self.use_key(&text("key")),
             "setup_done" => {
@@ -696,7 +717,7 @@ impl Engine {
         let (code, words) = lock(&self.shared.problem).clone();
         let online = self.shared.online.load(Ordering::Relaxed);
         json!({
-            "version": VERSION,
+            "version": VERSION, "managed": c.managed.is_some(),
             "server": c.server.as_ref().map(|s| json!({
                 "name": s.name, "address": s.addresses.first(), "label": s.label
             })),
@@ -1385,6 +1406,8 @@ impl Engine {
 
     /// Forgets the server. All files stay, except those that are online only.
     fn disconnect(&self) -> Reply {
+        // First, or its folders would come back.
+        self.shared.save(|c| c.managed = None).map_err(wrong)?;
         let ids: Vec<String> =
             lock(&self.shared.config).folders.iter().map(|f| f.folder_id.clone()).collect();
         for id in ids {

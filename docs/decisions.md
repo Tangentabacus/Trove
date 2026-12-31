@@ -287,6 +287,19 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 
 **One switch to opt out.** A small laptop and a large desktop may want different settings for freeing space. One switch for the whole computer is easier to understand than one beside each setting. *Simple.*
 
+### D45. IT installs Trove with one line
+**Adds**, asked for by the owner, 2026-12-31: a team that looks after many computers can install Trove with Intune, and it works without anybody who uses the computer ([client.md §13](client.md#13-computers-that-it-sets-up)).
+
+**An MSI, and nothing in it but the program.** Intune takes an MSI as it is and has one field for arguments. The ordinary installer would have to be wrapped with a Microsoft tool, and needs rules to detect it. The package only starts the program once. Windows Installer owns no files, because it would put back old ones after an update. *Simple.*
+
+**One link with the choices in it.** A file with settings or several arguments would be more to get wrong. The cost: other choices need a new line, except for folders, which follow the key. *Simple.*
+
+**A code that can only connect computers.** The obvious thing, the key itself, would let anybody who reads the command sign in as that key. This one is easy to end, and ending it disturbs no computer. *Secure.*
+
+**The computers have a key of their own.** They are then a group on the server's page, and changing its folders changes all of them. *Simple.*
+
+**An unreachable server is no failure.** Computers are often set up elsewhere. An installation that fails there would be tried again for days. *Durable.*
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.
