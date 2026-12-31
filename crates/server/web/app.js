@@ -135,6 +135,9 @@ async function show() {
   live.head = live.held = null;
   scrollTo(0, 0);
   const usable = readable(), open = [...usable, ...shares];
+  // Other people's folders have a page of their own, for those who run the server.
+  const theirs = (view === 'files' || view === 'trash') && folders.find(f => f.folder_id === folder && !f.role && f.admin);
+  if (theirs) return void location.replace(`#/explore/${folder}${view === 'trash' ? '/trash' : entry ? `/${entry}` : ''}`);
   try {
     if (view === 'files') {
       const f = open.find(f => f.folder_id === folder);

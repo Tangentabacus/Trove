@@ -420,8 +420,6 @@ export async function filesView(main, folder, id, { trash = false, live, desk })
     folder.missing && h('div.note.bad', h('p', `The disk of this folder is not there at the moment (${folder.directory}). Nothing is lost: it goes on by itself when the disk is back.`)),
     reading,
     folder.share && !trash && h('p.small.soft', `${folder.shared_by} shared this with you.${save ? '' : ' Downloading is turned off.'}`),
-    !folder.role && h('div.note.row.between', h('p', 'You can look here because you run this server. The activity log shows what you open.'),
-      button('Let me change files', () => attempt(() => api('PUT', `${base}/access/${folder.me}`, { role: 'editor' }), 'You can change files here now.').then(ok => ok && live.reload()))),
     held, head, desk && !trash ? h('div.desk', box, desk.side) : box);
   live.held = some => held.replaceChildren(...some.filter(q => q.folder_id === folder.folder_id).map(q => question(q, () => { load(); live.check(); })));
   if (!folder.share) holds().then(some => { live.held?.(some); if (some.length) live.check(); });
