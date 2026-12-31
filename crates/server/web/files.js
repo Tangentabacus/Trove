@@ -1,5 +1,5 @@
 // The file manager.
-import { api, all, h, add, icon, button, toast, attempt, dialog, confirm, form, field, menu, query, words, size, count, moment, ago, date, save } from '/lib.js';
+import { api, all, h, add, icon, button, toast, attempt, dialog, confirm, form, field, menu, query, words, size, count, moment, ago, date, save, moreShares } from '/lib.js';
 import { upload, gather, chosen } from '/upload.js';
 import { share, folderRights } from '/share.js';
 import { rewind, holds, question } from '/rewind.js';
@@ -449,16 +449,81 @@ async function details(folder, reload) {
   });
 }
 
+// Several at once: directories that the server has already, and new empty ones. One that fails does not hold up the others.
 export async function addFolder(me, done) {
   const admin = me.scopes.includes('admin');
-  const dirs = admin ? (await attempt(() => api('GET', 'library')))?.items ?? [] : [];
-  const made = await form('Add a folder', [
-    field('Name', h('input', { name: 'name', autocomplete: 'off', placeholder: 'Family' })),
-    dirs.length > 0 && field('Use what is already on the server', h('select', { name: 'directory' }, h('option', { value: '' }, 'No, start with an empty folder'),
-      dirs.map(d => h('option', { value: d.directory }, `${d.name} (${d.items >= 1000 ? '1,000 or more' : d.items} items)`))), 'Nothing in it is copied or moved. Other programs can go on using it.'),
-  ], 'Add', v => {
-    const d = dirs.find(d => d.directory === v.directory);
-    return api('POST', 'folders', { name: v.name.trim() || d?.name || '', ...(d && { directory: d.directory }) });
+  const library = admin ? await attempt(() => api('GET', 'library')) : null, dirs = library?.items ?? [], more = moreShares(library?.host);
+  const made = [];
+  let adding;
+  await dialog(close => {
+    const rows = [], go = h('button.button.main', { type: 'submit' }, 'Add'), stop = button('Cancel', () => close());
+    const wanted = () => rows.filter(r => !r.made && r.name() !== null);
+    const recount = () => { error.hidden = true; const n = wanted().length; go.textContent = n > 1 ? `Add ${n} folders` : 'Add'; if (every) { every.checked = found.every(r => r.tick.checked); every.indeterminate = !every.checked && found.some(r => r.tick.checked); } };
+    const row = r => { r.note = h('div.small', { role: 'status' }); rows.push(r); return r; };
+    const found = dirs.map(d => {
+      const tick = h('input', { type: 'checkbox', onchange: () => { name.hidden = !tick.checked; recount(); } });
+      const name = h('input', { value: d.name, maxlength: '100', autocomplete: 'off', hidden: true, 'aria-label': `Name for ${d.name}` });
+      const r = row({ tick, input: name, directory: d.directory, name: () => tick.checked ? name.value.trim() || d.name : null });
+      r.line = h('div.pick', h('label', tick, h('span.grow', d.name, h('span.hint', d.items >= 1000 ? '1,000 items or more' : count(d.items, 'item')))), name, r.note);
+      return r;
+    });
+    const every = found.length > 1 && h('input', { type: 'checkbox', onchange: () => {
+      for (const r of found) if (!r.made) { r.tick.checked = every.checked; r.input.hidden = !every.checked; }
+      recount();
+    } });
+    const fresh = h('div'), another = () => {
+      const input = h('input', { name: 'name', maxlength: '100', autocomplete: 'off', placeholder: rows.length > found.length ? '' : 'Family', 'aria-label': 'Name of the new folder', oninput: recount });
+      const r = row({ input, name: () => input.value.trim() || null });
+      fresh.append(r.line = h('div.fresh', input, r.note));
+      return input;
+    };
+    const first = another();
+    const run = async some => {
+      go.disabled = stop.disabled = true;
+      let bad = 0;
+      for (const r of some) {
+        r.note.className = 'small soft';
+        r.note.textContent = 'Adding…';
+        try {
+          made.push(await api('POST', 'folders', { name: r.name(), ...(r.directory && { directory: r.directory }) }));
+          r.made = true;
+          r.input.disabled = true;
+          if (r.tick) r.tick.disabled = true;
+          r.note.className = 'small good';
+          r.note.textContent = 'Added';
+        } catch (x) {
+          bad++;
+          r.note.className = 'small bad';
+          r.note.textContent = words(x);
+        }
+      }
+      if (!bad) return close();
+      go.disabled = stop.disabled = false;
+      stop.textContent = made.length ? 'Close' : 'Cancel';
+      recount();
+      f.querySelector('.small.bad')?.scrollIntoView({ block: 'nearest' });
+    };
+    const f = h('form', { onsubmit: e => {
+      e.preventDefault();
+      const some = wanted();
+      error.hidden = some.length > 0;
+      if (some.length) adding = run(some);
+    } });
+    const error = h('p.bad', { hidden: true, role: 'alert' }, found.length ? 'Tick a folder, or name a new one.' : 'Give the folder a name.');
+    add(f, h('h2', 'Add folders'),
+      found.length > 0 && [h('div.row.between', h('b', 'Already on the server'), every && h('label.row.small', every, 'All of them')),
+        h('p.small.soft', 'Nothing in them is copied or moved. Other programs can go on using them.'), h('div.picks', found.map(r => r.line))],
+      more && h('details.spaced', h('summary', 'The share I want is not listed'), h('p.small', more)),
+      h('b', found.length ? 'New, empty folders' : 'Name'), fresh,
+      button([icon('plus'), 'Another new folder'], () => another().focus(), 'plain'),
+      error, h('div.actions', stop, go));
+    if (!found.length) setTimeout(() => first.focus());
+    return f;
   });
-  if (made?.folder_id) { await done(); location.hash = `#/files/${made.folder_id}`; }
+  // Escape closes the dialog also while folders are being added.
+  await adding;
+  if (!made.length) return;
+  await done();
+  if (made.length > 1) toast(`${made.length} folders were added.`);
+  location.hash = `#/files/${made[0].folder_id}`;
 }

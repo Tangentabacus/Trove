@@ -80,7 +80,7 @@ The dashboard, the client and official tools must always send it. Scripts may le
 - `get_health` returns `{"status": "ok" | "setup_required", "version", "api": ["v1"]}`.
 - `check_setup` takes `code`. It returns the checks with their results, the places files could live with their free space, and a suggested value for every answer `run_setup` takes.
 - `run_setup` takes `code`, `label`, and optionally `server_name`, `address`, `library`, `folder` (a new name, or a `directory` to adopt), `retention_days` and `min_free_bytes`. Anything left out gets the suggested value. It returns the same as `create_key`.
-- `get_status` returns uptime, disk use and free space, counts of keys, devices, folders and files, space used by old versions, the last snapshot and scrub, damaged files, missing folders, silent devices, open issues, the number of `denied` and `failed` events in the last 24 hours, `problems` ([alerts.md §1](alerts.md#1-problems)), and `away` with its `state` and `expires_at`.
+- `get_status` returns uptime, disk use and free space, counts of keys, devices, folders and files, space used by old versions, the last snapshot and scrub, damaged files, missing folders, silent devices, open issues, the number of `denied` and `failed` events in the last 24 hours, `problems` ([alerts.md §1](alerts.md#1-problems)), `array_bytes` (all data disks of an Unraid array, else null), and `away` with its `state` and `expires_at`.
 - `get_away` tells how access from other networks goes ([away.md](away.md)): `on`, `state` (`off`, `unavailable`, `starting`, `sign_in`, `approve` or `on`), `why_not`, `address`, `name`, `account`, `expires_at`, `sign_in_url` and `trouble`.
 - `update_away` takes `on`, and `sign_in` to ask for a new `sign_in_url`. It returns the same as `get_away`. Neither is offered to agents, because whoever opens the sign-in link takes the server into their own network.
 - `update_config` is `high` because shortening a retention period destroys data.
@@ -152,7 +152,7 @@ The dashboard, the client and official tools must always send it. Scripts may le
 
 - `list_folders` returns folders the key has a role on, or all of them with `audit.read`.
 - `get_folder` returns size, file count, health (devices behind, open issues, damaged files, whether its disk is present) and each device's lag.
-- `list_directories` lists directories in the library that are not synced yet.
+- `list_directories` lists directories that are not synced yet: those in the library, and in a container also whatever else is mounted. `name` is what to call one, and `host` the system Trove runs on, for wording advice.
 - `create_folder` takes `name` and makes the caller its owner. With `directory`, it adopts an existing directory in place. That needs `admin`, because it gives access to files already there.
 - `remove_folder` stops syncing a folder. All files stay where they are, on the server and on every device. Old versions and trash go after `retention_days`. Adding it back means adopting the directory, after which devices join it again.
 - `list_holds` returns the mass changes that wait for an answer ([protocol.md §6.5](protocol.md#65-mass-changes)): `hold_id`, folder, device, `kind` (`damaged`, `changed` or `deleted`), the number of `files` and up to 20 `paths`. A key sees those of its own computers and of the folders it owns, and an admin sees all.

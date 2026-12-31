@@ -144,6 +144,8 @@ jobs:
           docker run --cpus 1 --memory 200m --health-interval 2s "${args[@]}"
           deploy/healthy.sh
           docker rm trove
+      - name: Give it shares that already have files
+        run: deploy/shares.sh
       - name: Install it with the compose file
         run: |
           docker tag trove ghcr.io/tangentabacus/trove:latest

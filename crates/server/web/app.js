@@ -71,7 +71,7 @@ function frame() {
   const list = some => some.map(f => to(`#/files/${f.folder_id}`, 'folder', f.name)), others = readable().filter(f => !f.role);
   side.append(...[
     brand(), h('h3', 'Folders'), ...list(folders.filter(f => f.role)),
-    sees('folders.create') && button([icon('plus'), 'Add a folder'], () => addFolder(me, start), 'plain'),
+    sees('folders.create') && button([icon('plus'), 'Add folders'], () => addFolder(me, start), 'plain'),
     others.length > 0 && h('h3', 'Other people’s folders'), ...list(others),
     shares.length > 0 && to('#/shared', 'people', 'Shared with me'),
     binned().length > 0 && to('#/trash', 'trash', 'Deleted files'),
@@ -154,7 +154,7 @@ async function show() {
     else if (usable.length) location.replace(`#/files/${usable[0].folder_id}`);
     else if (shares.length) location.replace('#/shared');
     else main.append(h('div.empty', icon('folder'), h('h1', 'No folder yet'), h('p', sees('folders.create') ? 'Add one to begin.' : 'Ask the person who runs this server to give your key access to a folder.'),
-      sees('folders.create') && button('Add a folder', () => addFolder(me, start), 'main')));
+      sees('folders.create') && button('Add folders', () => addFolder(me, start), 'main')));
   } catch (e) {
     if (mine === turn) main.append(h('div.note.bad', h('p', words(e))), button('Try again', show));
     if (!e.code) console.error(e);

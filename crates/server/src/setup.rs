@@ -162,39 +162,30 @@ pub fn mounts_for_files() -> Vec<PathBuf> {
 }
 
 fn mounts() -> Vec<PathBuf> {
-    let text = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let Some((left, right)) = line.split_once(" - ") else { continue };
-        let kind = right.split(' ').next().unwrap_or("");
-        let real = [
-            "ext2",
-            "ext3",
-            "ext4",
-            "xfs",
-            "btrfs",
-            "zfs",
-            "f2fs",
-            "bcachefs",
-            "ntfs3",
-            "exfat",
-            "nfs",
-            "nfs4",
-            "cifs",
-            "smb3",
-            "fuse.shfs",
-            "fuseblk",
-            "fuse.mergerfs",
-            "9p",
-            "virtiofs",
-            "jfs",
-            "reiserfs",
-        ];
-        if let Some(at) = left.split(' ').nth(4).filter(|_| real.contains(&kind)) {
-            out.push(PathBuf::from(at.replace("\\040", " ").replace("\\134", "\\")));
-        }
-    }
-    out
+    let real = [
+        "ext2",
+        "ext3",
+        "ext4",
+        "xfs",
+        "btrfs",
+        "zfs",
+        "f2fs",
+        "bcachefs",
+        "ntfs3",
+        "exfat",
+        "nfs",
+        "nfs4",
+        "cifs",
+        "smb3",
+        "fuse.shfs",
+        "fuseblk",
+        "fuse.mergerfs",
+        "9p",
+        "virtiofs",
+        "jfs",
+        "reiserfs",
+    ];
+    machine::mounts().into_iter().filter(|m| real.contains(&m.kind.as_str())).map(|m| m.at).collect()
 }
 
 fn suggested(app: &App, places: &[Value]) -> Value {

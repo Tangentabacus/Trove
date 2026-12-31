@@ -22,7 +22,7 @@ Tables are defined in [schema.sql](schema.sql). This document covers everything 
     └── Media/                can be a mount of an existing share
 ```
 
-One volume is enough. To keep large files elsewhere, mount any directory at `files/<name>`:
+One volume is enough. To keep large files elsewhere, or to sync a share you already have, mount it at `files/<name>`, or anywhere else in the container:
 
 ```
 docker run -d --name trove -p 8443:8443 \
@@ -35,6 +35,8 @@ A native server on Windows or macOS has no mounts, so setup can place the librar
 
 `/data` must be on a local disk that supports file locking properly. On Unraid that means a pool path such as `/mnt/cache`, not `/mnt/user`. The files can be on anything.
 
+All Unraid shares are one file system, but each reports its own size: that of the disks and pools it is on so far. So `get_status` lists each share by itself. The free space of the whole server cannot be seen from the container without mounting all of it, which Trove does not ask for. The size of the array can, from `/proc/mdstat`.
+
 ## 2. The library is a device
 
 The server holds two things: the **index** in SQLite, which orders all changes, and the **library** on disk. The library is kept in step with the index by the same engine that runs on a laptop ([protocol.md §7](protocol.md#7-the-client)), running inside the server as a built-in device called "Server disk".
@@ -46,7 +48,7 @@ There is one set of sync rules and one implementation. Nothing about the server'
 
 **Noticing direct changes.** The server uses the operating system's file events, and also compares sizes and times across each folder every hour. Some setups deliver no events: network mounts, Docker Desktop on Windows and Mac, and writes to an Unraid disk path that bypass the share. The server tests for events at start, and where there are none it compares every 10 minutes.
 
-**Adopting an existing directory.** An administrator can turn any directory under `files/` into a synced folder. Nothing is copied or moved. Files are indexed in place and become available as they are hashed.
+**Adopting an existing directory.** An administrator can turn any directory under `files/`, or anything else that is mounted into the container, into a synced folder. The same files cannot be in two folders, even if they are mounted twice. Nothing is copied or moved. Files are indexed in place and become available as they are hashed.
 
 **A missing disk is not a deletion.** If `.trove/root` is absent, because the array is stopped or a mount failed, that folder stops and logs `folder.missing`. It resumes by itself.
 
