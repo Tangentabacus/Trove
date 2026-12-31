@@ -101,7 +101,7 @@ pub fn tidy(name: &str) -> String {
 }
 
 /// Puts something before the ending, and shortens the name if that makes it too long.
-fn suffixed(name: &str, suffix: &str, is_dir: bool) -> String {
+pub fn suffixed(name: &str, suffix: &str, is_dir: bool) -> String {
     let dot = match name.rfind('.') {
         Some(i) if i > 0 && !is_dir => i,
         _ => name.len(),
