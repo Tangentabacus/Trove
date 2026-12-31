@@ -1395,7 +1395,19 @@ async fn a_check_finds_damage() {
     kept.retain(|k| !k.is_empty());
     kept.sort_by_key(|k| *k != body(200_000, 11));
     assert!(kept == [body(200_000, 11), body(200_000, 13)]);
-    a.ask(mend("mine.bin", false)).await;
+    // It cannot be sent now, and that is still known after a restart. Root may write to it all the same.
+    let mode =
+        |m| fs::set_permissions(a.at("mine.bin"), std::os::unix::fs::PermissionsExt::from_mode(m)).unwrap();
+    mode(0o400);
+    let refused = a.try_ask(mend("mine.bin", false)).await.is_err();
+    mode(0o600);
+    if refused {
+        a.stop().await;
+        a.start();
+        a.settled().await;
+        until("it is still shown", || a.status()["health"]["problems"][0]["count"] == 1).await;
+        a.ask(mend("mine.bin", false)).await;
+    }
     has(&w.files().join("mine.bin"), &body(200_000, 12), || a.status()).await;
     a.settled().await;
     until("all is well", || a.status()["health"]["state"] == "ok").await;

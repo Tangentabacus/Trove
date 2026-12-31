@@ -1700,8 +1700,14 @@ impl Worker {
                 }
             }
         }
-        o.still_damaged().map_err(|e| e.to_string())?;
-        failed.map_or(Ok(()), Err)
+        let Some(why) = failed else { return o.still_damaged().map_err(|e| e.to_string()) };
+        // What could not be sent has to be known after a restart too.
+        let save = |o: &mut Open| -> Result<()> {
+            o.still_damaged()?;
+            o.client.saved.set_checkup(&serde_json::to_string(&o.check)?)
+        };
+        self.within(|o, _| save(o)).map_err(|e| e.to_string())?;
+        Err(why)
     }
 
     /// Tells the server how it goes, so that it can be seen there too.

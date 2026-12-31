@@ -228,6 +228,9 @@ pub struct Before {
     devices: Vec<(String, i64)>,
     /// Key, hash, creation and end of each secret.
     secrets: Vec<(String, Vec<u8>, i64, Option<i64>)>,
+    /// Key, hash and creation of the links that set up many computers. `None` if that server was too old to
+    /// have any.
+    links: Option<Vec<(String, Vec<u8>, i64)>>,
 }
 
 impl Before {
@@ -261,7 +264,22 @@ impl Before {
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?)
         };
+        let has_links: bool = c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='deploy_code')",
+            [],
+            |r| r.get(0),
+        )?;
+        let links = if has_links {
+            let mut q = c.prepare("SELECT key_id, code_hash, created_at FROM deploy_code")?;
+            Some(
+                q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect::<rusqlite::Result<_>>()?,
+            )
+        } else {
+            None
+        };
         Ok(Before {
+            links,
             same: meta(&c, "server_id")? == meta(now, "server_id")?,
             places: used.then_some(places),
             keys: gone("key")?,
@@ -350,6 +368,16 @@ impl Before {
                     params![id, at],
                 )?;
                 n += 1;
+            }
+        }
+        // The links are as they were just before: one that was ended or replaced must not connect computers again.
+        if let Some(links) = &self.links {
+            c.execute("DELETE FROM deploy_code", [])?;
+            for (key, hash, created) in links {
+                c.execute(
+                    "INSERT INTO deploy_code SELECT key_id, ?2, ?3 FROM key WHERE key_id=?1 AND revoked_at IS NULL",
+                    params![key, hash, created],
+                )?;
             }
         }
         Ok(n)
