@@ -13,7 +13,7 @@ One thread looks every 5 seconds. It keeps the samples of the last hour, and a v
 | `database` | How much of the time the database was being written to, in percent | counted by Trove |
 | `cpu`, `own_cpu` | Processor use in percent, by all programs and by Trove | `/proc/stat`, `/proc/self/stat` |
 | `memory` | Memory in use in percent, by the machine, or by the container if that is fuller | `/proc/meminfo`, cgroup |
-| `disk`, `disk_name` | How much of the time the busiest disk had something to do. Only disks that hold Trove's files, if Linux says which those are; on Unraid's shares it does not, so all count | `/proc/diskstats` |
+| `disk`, `disk_name` | How much of the time the busiest disk had something to do, or one that is at its limit. Only disks that hold Trove's files, if Linux says which those are; on Unraid's shares it does not, so all count | `/proc/diskstats` |
 | `disk_read`, `disk_write` | All disks and all programs, in bytes per second | `/proc/diskstats` |
 | `network`, `link` | Received and sent by all programs, and how full the port is. Null in most containers | `/proc/net/dev` |
 | `refused`, `waiting` | Connections that found no place, and uploads that wait for memory | counted by Trove |

@@ -75,6 +75,23 @@ fn field(text: &str, name: &str) -> Option<u64> {
         .find_map(|l| l.strip_prefix(name)?.trim_start_matches(':').split_whitespace().next()?.parse().ok())
 }
 
+/// Memory in use in percent of what the container may use, by the newer or the older way that Linux tells it.
+fn contained(at: &Path) -> Option<f32> {
+    let ways = [
+        ("memory.max", "memory.current", "memory.stat", ""),
+        ("memory/memory.limit_in_bytes", "memory/memory.usage_in_bytes", "memory/memory.stat", "total_"),
+    ];
+    ways.iter().find_map(|(max, now, stat, all)| {
+        let n = |f: &str| fs::read_to_string(at.join(f)).ok()?.trim().parse::<u64>().ok();
+        let (max, now) = (n(max)?, n(now)?);
+        let stat = fs::read_to_string(at.join(stat)).ok()?;
+        // Copies of files give way when memory is needed.
+        let cache =
+            field(&stat, &format!("{all}inactive_file "))? + field(&stat, &format!("{all}active_file "))?;
+        Some(share(now.saturating_sub(cache) as f64, max as f64))
+    })
+}
+
 /// Memory in use in percent, by the machine or by the container if that has a limit of its own.
 fn memory() -> Option<f32> {
     let text = fs::read_to_string("/proc/meminfo").ok()?;
@@ -83,19 +100,21 @@ fn memory() -> Option<f32> {
     let free = field(&text, "MemAvailable:")
         .or_else(|| Some(field(&text, "MemFree:")? + field(&text, "Buffers:")? + field(&text, "Cached:")?))?;
     let all = 100.0 - share(free as f64, total as f64);
-    let own = || {
-        let n = |f: &str| fs::read_to_string(format!("/sys/fs/cgroup/{f}")).ok()?.trim().parse::<u64>().ok();
-        let (max, now) = (n("memory.max")?, n("memory.current")?);
-        let stat = fs::read_to_string("/sys/fs/cgroup/memory.stat").ok()?;
-        // Copies of files give way when memory is needed.
-        let cache = field(&stat, "inactive_file ")? + field(&stat, "active_file ")?;
-        Some(share(now.saturating_sub(cache) as f64, max as f64))
-    };
-    Some(own().map_or(all, |o| all.max(o)))
+    Some(contained(Path::new("/sys/fs/cgroup")).map_or(all, |o| all.max(o)))
 }
 
 fn share(part: f64, of: f64) -> f32 {
     if of > 0.0 { (part / of * 100.0).clamp(0.0, 100.0) as f32 } else { 0.0 }
+}
+
+/// Whether a disk is at its limit. One without moving parts does many things at once, so for it, always having
+/// something to do does not mean that. Long waits do.
+fn full(busy: f32, wait: f32, spins: bool) -> bool {
+    busy >= FULL && (spins || wait >= 30.0)
+}
+/// Whether one disk, by how busy and whether full, matters more than another. A full one always does.
+fn worse(a: (f32, bool), b: (f32, bool)) -> bool {
+    (a.1, a.0) > (b.1, b.0)
 }
 
 /// Received and sent bytes of real network ports, and how fast the fastest is in bits per second. In most
@@ -180,7 +199,7 @@ impl Gauge {
         }
         (self.cpu, self.own) = (cpu, own);
 
-        let mut busiest: Option<(f32, f32, String)> = None;
+        let mut busiest: Option<(f32, bool, String)> = None;
         for (name, d) in read_disks(&text("/proc/diskstats")) {
             let kind = self.kinds.entry(name.into()).or_insert_with(|| {
                 let at = Path::new("/sys/block").join(name);
@@ -200,16 +219,13 @@ impl Gauge {
             let busy = share(d.busy.saturating_sub(was.busy) as f64 / 1000.0, secs);
             let ops = d.ops.saturating_sub(was.ops);
             let wait = if ops > 0 { d.waited.saturating_sub(was.waited) as f32 / ops as f32 } else { 0.0 };
-            if busiest.as_ref().is_none_or(|b| busy > b.0) {
-                busiest = Some((busy, wait, name.into()));
+            let spins = *kind == Some(true);
+            if busiest.as_ref().is_none_or(|b| worse((busy, full(busy, wait, spins)), (b.0, b.1))) {
+                busiest = Some((busy, full(busy, wait, spins), name.into()));
             }
         }
-        if let Some((busy, wait, name)) = busiest {
-            // A disk without moving parts does many things at once, so for it, always having something to do
-            // does not mean that it is full. Long waits do.
-            let spins = self.kinds.get(&name) == Some(&Some(true));
-            (s.disk, s.disk_full) = (Some(busy), busy >= FULL && (spins || wait >= 30.0));
-            s.disk_name = Some(name);
+        if let Some((busy, full, name)) = busiest {
+            (s.disk, s.disk_full, s.disk_name) = (Some(busy), full, Some(name));
         }
 
         s.memory = memory();
@@ -346,6 +362,38 @@ mod tests {
         g.read(&mut s, 1, None);
         assert!(s.cpu.is_some_and(|c| (0.0..=100.0).contains(&c)));
         assert!(own_memory().is_some_and(|m| m > 1 << 20));
+    }
+
+    #[test]
+    fn a_full_disk_is_not_hidden_by_a_busy_one() {
+        // An SSD that always has something to do, and a hard disk that cannot keep up.
+        let (ssd, disk) = ((100.0, full(100.0, 1.0, false)), (95.0, full(95.0, 8.0, true)));
+        assert_eq!((ssd.1, disk.1, full(95.0, 40.0, false)), (false, true, true));
+        assert!(worse(disk, ssd) && !worse(ssd, disk));
+        assert!(worse((60.0, false), (50.0, false)));
+    }
+
+    #[test]
+    fn containers_of_both_kinds() {
+        let d = std::env::temp_dir().join(format!("trove-cgroup-{}", std::process::id()));
+        let put = |f: &str, t: &str| fs::write(d.join(f), t).unwrap();
+        fs::create_dir_all(d.join("memory")).unwrap();
+        assert_eq!(contained(&d), None);
+        put("memory/memory.limit_in_bytes", "1000\n");
+        put("memory/memory.usage_in_bytes", "950\n");
+        put(
+            "memory/memory.stat",
+            "inactive_file 1\nactive_file 1\ntotal_inactive_file 100\ntotal_active_file 50\n",
+        );
+        assert_eq!(contained(&d), Some(80.0));
+        put("memory.max", "max\n");
+        put("memory.current", "500\n");
+        put("memory.stat", "inactive_file 60\nactive_file 40\n");
+        // Without a limit of the newer kind.
+        assert_eq!(contained(&d), Some(80.0));
+        put("memory.max", "800\n");
+        assert_eq!(contained(&d), Some(50.0));
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

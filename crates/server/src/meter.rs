@@ -106,10 +106,13 @@ fn average<'a>(some: impl Iterator<Item = &'a Sample> + Clone) -> Sample {
         memory: known(|s| s.memory),
         swapped: mean(|s| s.swapped),
         disk: known(|s| s.disk),
-        // The one that was busiest at its worst moment.
+        // The one that was at its limit, or else the busiest.
         disk_name: some
             .clone()
-            .max_by(|a, b| a.disk.unwrap_or(0.0).total_cmp(&b.disk.unwrap_or(0.0)))
+            .max_by(|a, b| {
+                let of = |s: &Sample| (s.disk_full, s.disk.unwrap_or(0.0));
+                of(a).0.cmp(&of(b).0).then(of(a).1.total_cmp(&of(b).1))
+            })
             .and_then(|s| s.disk_name.clone()),
         disk_full: mean(|s| f32::from(u8::from(s.disk_full))) >= 0.75,
         disk_read: mean(|s| s.disk_read),
