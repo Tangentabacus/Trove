@@ -176,6 +176,9 @@ pub fn list_entries(call: &Call, c: &Connection) -> Result<Value> {
     let mut items = Vec::with_capacity(rows.len());
     for e in &rows {
         let mut v = entry_json(c, scope, e)?;
+        if call.flag("changes") {
+            add_change(c, e, &mut v)?;
+        }
         if let Some(d) = e.deleted_at {
             v["recoverable_until"] = at(Some(d + retention(call)));
         }
@@ -188,20 +191,35 @@ pub fn list_entries(call: &Call, c: &Connection) -> Result<Value> {
     Ok(out)
 }
 
+/// Says who changed an entry last, and when.
+fn add_change(c: &Connection, e: &Entry, v: &mut Value) -> Result<()> {
+    let last: Option<(i64, String, String, String)> = c
+        .prepare_cached(
+            "SELECT at, k.key_id, k.label, d.name FROM change JOIN key k USING (key_id)
+             JOIN device d ON d.device_id=change.device_id WHERE seq=?1",
+        )?
+        .query_row([e.rev], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .optional()?;
+    if let Some((when, id, key, device)) = last {
+        v["changed_at"] = at(Some(when));
+        v["changed_by"] = json!({"key_id": id, "key_label": key, "device_name": device});
+    }
+    Ok(())
+}
+
 pub fn get_entry(call: &Call, c: &Connection) -> Result<Value> {
     let e = entry_of(call, c)?;
     let mut v = entry_json(c, call.scope.as_ref(), &e)?;
-    let last: Option<(i64, String, String)> = c
-        .query_row(
-            "SELECT at, k.label, d.name FROM change JOIN key k USING (key_id) JOIN device d ON d.device_id=change.device_id
-             WHERE seq=?1",
-            [e.rev],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    if let Some((when, key, device)) = last {
-        v["changed_at"] = at(Some(when));
-        v["changed_by"] = json!({"key_label": key, "device_name": device});
+    add_change(c, &e, &mut v)?;
+    if e.kind == Kind::Dir && call.flag("totals") {
+        let (files, size): (i64, i64) = c.query_row(
+            "WITH RECURSIVE sub(id) AS (SELECT ?1 UNION SELECT e.entry_id FROM entry e JOIN sub ON e.parent_id=sub.id
+             WHERE e.deleted_at IS NULL AND e.type='dir')
+             SELECT count(*), ifnull(sum(size),0) FROM entry JOIN sub ON parent_id=sub.id WHERE deleted_at IS NULL AND type='file'",
+            [&e.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        v["totals"] = json!({"files": files, "size": size});
     }
     if e.kind == Kind::File && e.deleted_at.is_none() {
         let damaged: Option<bool> =
@@ -209,6 +227,89 @@ pub fn get_entry(call: &Call, c: &Connection) -> Result<Value> {
         v["damaged"] = damaged.unwrap_or(false).into();
     }
     Ok(v)
+}
+
+/// What people call files, by the ends of their names.
+pub const KINDS: &[(&str, &[&str])] = &[
+    (
+        "picture",
+        &[
+            "jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "heic", "tif", "tiff", "svg", "psd", "raw",
+            "cr2", "cr3", "nef", "arw", "dng",
+        ],
+    ),
+    ("film", &["mp4", "m4v", "mov", "webm", "mkv", "ogv", "avi", "wmv", "mts", "mpg", "mpeg"]),
+    ("sound", &["mp3", "m4a", "aac", "ogg", "opus", "oga", "flac", "wav", "wma", "aif", "aiff"]),
+    (
+        "document",
+        &[
+            "pdf", "doc", "docx", "odt", "rtf", "xls", "xlsx", "ods", "csv", "ppt", "pptx", "odp", "txt",
+            "md", "pages", "numbers", "key",
+        ],
+    ),
+    ("archive", &["zip", "7z", "rar", "tar", "gz", "bz2", "xz", "zst", "iso", "dmg"]),
+];
+
+/// Files in all folders, for an admin who looks for something and does not know whose it is.
+pub fn find_files(call: &Call, c: &Connection) -> Result<Value> {
+    let limit = call.whole("limit").unwrap_or(100);
+    let from: i64 = match call.text("page") {
+        Some(p) => p
+            .parse()
+            .ok()
+            .filter(|n| *n >= 0)
+            .ok_or_else(|| ApiError::invalid("page is not from an answer"))?,
+        None => 0,
+    };
+    // The endings are from the list above, so they can stand in the query as they are.
+    let kind = match call.text("kind").and_then(|k| KINDS.iter().find(|(n, _)| *n == k)) {
+        Some((_, ends)) => {
+            let any: Vec<_> = ends.iter().map(|e| format!("e.name_key LIKE '%.{e}'")).collect();
+            format!("AND e.type='file' AND ({})", any.join(" OR "))
+        }
+        None => String::new(),
+    };
+    let order = match call.text("sort").unwrap_or("changed") {
+        "name" => "e.name_key, e.entry_id",
+        "size" => "e.size DESC, e.entry_id",
+        // Every change has a higher number than the one before.
+        _ => "e.rev DESC",
+    };
+    let sql = format!(
+        "SELECT e.entry_id, f.name FROM entry e JOIN folder f USING (folder_id) JOIN change h ON h.seq=e.rev
+         WHERE e.deleted_at IS NULL AND f.removed_at IS NULL {kind}
+         AND (?1 IS NULL OR instr(e.name_key, ?1)>0) AND (?2 IS NULL OR e.folder_id=?2)
+         AND (?3 IS NULL OR e.folder_id IN (SELECT folder_id FROM access WHERE key_id=?3 AND role='owner'))
+         AND (?4 IS NULL OR h.key_id=?4) AND (?5 IS NULL OR e.size>=?5) AND (?6 IS NULL OR h.at>=?6)
+         ORDER BY {order} LIMIT ?7 OFFSET ?8"
+    );
+    let mut q = c.prepare(&sql)?;
+    let mut rows: Vec<(String, String)> = q
+        .query_map(
+            params![
+                call.text("q").map(name::key),
+                call.text("folder_id"),
+                call.text("owner"),
+                call.text("changed_by"),
+                call.whole("min_size"),
+                call.time("since"),
+                limit + 1,
+                from
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    let more = rows.len() as i64 > limit;
+    rows.truncate(limit as usize);
+    let mut items = Vec::with_capacity(rows.len());
+    for (id, folder) in rows {
+        let Some(e) = index::entry(c, &id)? else { continue };
+        let mut v = entry_json(c, None, &e)?;
+        v["folder_name"] = folder.into();
+        add_change(c, &e, &mut v)?;
+        items.push(v);
+    }
+    Ok(json!({"items": items, "next": more.then(|| (from + limit).to_string())}))
 }
 
 /// One content that a file has had: which one in order, and who brought it when.

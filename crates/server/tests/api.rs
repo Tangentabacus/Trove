@@ -154,7 +154,7 @@ async fn keys_and_devices() {
     assert_eq!(stranger.get("/api/v1/folders").await["items"], json!([]));
     assert_eq!(stranger.call("GET", "/api/v1/keys", Value::Null).await.code(), "forbidden");
 
-    // An admin without a role sees every file, and changes none.
+    // An admin without a role sees every file and may change it, which is marked.
     let boss = w.admin.post("/api/v1/keys", json!({"label": "Boss", "scopes": ["admin"]})).await;
     let boss_id = boss["key_id"].as_str().unwrap();
     let boss = w.admin.with(boss["secret"].as_str().unwrap());
@@ -165,11 +165,16 @@ async fn keys_and_devices() {
     let note = w.at(&format!("/entries/{}", note["entry_id"].as_str().unwrap()));
     assert_eq!(&boss.raw("GET", &format!("{note}/content"), &[], "").await.body[..], b"private");
     let new = json!({"name": "mine.txt"});
-    assert_eq!(boss.call("PATCH", &note, new.clone()).await.code(), "forbidden");
-    assert_eq!(boss.call("DELETE", &note, Value::Null).await.code(), "forbidden");
-    assert_eq!(boss.call("DELETE", &format!("{note}/trash"), Value::Null).await.code(), "forbidden");
+    assert_eq!(boss.patch(&note, new.clone()).await["name"], "mine.txt");
+    let e = &viewer.get("/api/v1/events?type=file.renamed").await["items"][0];
+    assert_eq!(e["data"]["as_admin"], true);
+    assert!(e["message"].as_str().unwrap().starts_with("Boss, as an admin, renamed "), "{e}");
+    boss.patch(&note, json!({"name": "note.txt"})).await;
+    // With a role of its own, it is one of the people who use the folder.
+    let e = &w.admin.get("/api/v1/events?type=file.created").await["items"][0];
+    assert_eq!(e["data"]["as_admin"], Value::Null, "{e}");
     let tools = boss.get("/api/v1/tools").await["tools"].to_string();
-    assert!(tools.contains("\"download_file\"") && !tools.contains("\"delete_entry\""));
+    assert!(tools.contains("\"download_file\"") && tools.contains("\"delete_entry\""));
     // Its browser sees them too, and its computers do not.
     let token = async |kind: &str| {
         let d = boss.post("/api/v1/devices", json!({"kind": kind, "name": kind})).await;
@@ -179,6 +184,7 @@ async fn keys_and_devices() {
     let link = page.post(&format!("{note}/link"), json!({})).await["path"].as_str().unwrap().to_string();
     assert_eq!(&w.admin.with("").raw("GET", &link, &[], "").await.body[..], b"private");
     assert_eq!(computer.call("GET", &w.at("/entries"), Value::Null).await.code(), "not_found");
+    assert_eq!(computer.call("DELETE", &note, Value::Null).await.code(), "not_found");
     assert_eq!(computer.get("/api/v1/folders").await["items"], json!([]));
     // Whoever may only watch the server sees no files, and neither does an admin who is one no longer.
     w.admin.patch(&format!("/api/v1/keys/{boss_id}"), json!({"scopes": ["audit.read"]})).await;
@@ -482,6 +488,83 @@ async fn versions_have_numbers() {
 fn numbers(v: &Value) -> (i64, Vec<i64>) {
     let old = v["items"].as_array().unwrap().iter().map(|i| i["number"].as_i64().unwrap()).collect();
     (v["current"]["number"].as_i64().unwrap(), old)
+}
+
+/// An admin finds everybody's files and may change them. What people had themselves stays for its full time.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_works_with_all_files() {
+    let mut w = World::new().await;
+    let sam = w.admin.clone();
+    let boss = sam.post("/api/v1/keys", json!({"label": "Boss", "scopes": ["admin"]})).await;
+    let boss = sam.with(boss["secret"].as_str().unwrap());
+    let nia = sam.post("/api/v1/keys", json!({"label": "Nia", "scopes": ["folders.create"]})).await;
+    let (nia_id, nia) = (nia["key_id"].as_str().unwrap(), sam.with(nia["secret"].as_str().unwrap()));
+    let own = nia.post("/api/v1/folders", json!({"name": "Nia’s"})).await;
+    let own = own["folder_id"].as_str().unwrap();
+    w.ready(own).await;
+    let put = async |c: &common::Client, folder: &str, q: &str, body: &str| {
+        c.raw("PUT", &format!("/api/v1/folders/{folder}/files?path={q}"), &[], body.to_string()).await.json()
+    };
+    put(&sam, &w.folder, "/Trip/Plan.md", "Sam’s plan").await;
+    put(&nia, own, "/plan.txt", "Nia’s plan, which is longer").await;
+    put(&nia, own, "/a_b.jpg", "no picture").await;
+
+    // By name, owner, kind, size, time and who changed it, page by page.
+    let find = async |q: &str| {
+        let v = boss.get(&format!("/api/v1/files?{q}")).await;
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap().into())
+            .collect::<Vec<String>>()
+    };
+    assert_eq!(find("q=PLAN").await, ["plan.txt", "Plan.md"]);
+    assert_eq!(find("q=plan&sort=size").await, ["plan.txt", "Plan.md"]);
+    assert_eq!(find(&format!("owner={nia_id}&sort=name")).await, ["a_b.jpg", "plan.txt"]);
+    assert_eq!(find(&format!("changed_by={nia_id}&kind=picture")).await, ["a_b.jpg"]);
+    assert_eq!(find(&format!("folder_id={}&kind=document", w.folder)).await, ["Plan.md"]);
+    assert_eq!(find("min_size=20").await, ["plan.txt"]);
+    assert_eq!(find("since=2100-01-01T00:00:00Z").await, [""; 0]);
+    let v = boss.get("/api/v1/files?q=plan&limit=1").await;
+    assert_eq!(v["items"][0]["changed_by"]["key_label"], "Nia");
+    assert_eq!((v["items"][0]["folder_name"].as_str(), v["next"].as_str()), (Some("Nia’s"), Some("1")));
+    let v = boss.get("/api/v1/files?q=plan&limit=1&page=1").await;
+    assert_eq!((v["items"][0]["path"].as_str(), v["next"].as_str()), (Some("/Trip/Plan.md"), None));
+    assert_eq!(boss.call("GET", "/api/v1/files?page=x", Value::Null).await.code(), "invalid_request");
+    assert_eq!(nia.call("GET", "/api/v1/files?q=plan", Value::Null).await.code(), "forbidden");
+
+    // More about a directory and what is in it.
+    let v = boss.get(&w.at("/entries?changes=true")).await;
+    assert_eq!(v["items"][0]["changed_by"]["key_label"], "Sam");
+    let trip = w.at(&format!("/entries/{}?totals=true", v["items"][0]["entry_id"].as_str().unwrap()));
+    assert_eq!(boss.get(&trip).await["totals"], json!({"files": 1, "size": 12}));
+
+    // Sam saves, then the admin does twice in the same hour. Days later Sam's own last version is still there.
+    let mut r = put(&sam, &w.folder, "/plan.txt", "mine").await;
+    for (who, text) in [(&sam, "mine too"), (&boss, "the admin's"), (&boss, "the admin's again")] {
+        let q = format!("/plan.txt&base_content={}", r["entry"]["content_hash"].as_str().unwrap());
+        r = put(who, &w.folder, &q, text).await;
+        assert_eq!(r["status"], "applied", "{r}");
+    }
+    let id = r["entry"]["entry_id"].as_str().unwrap();
+    let kept = w.files().join(".trove/versions");
+    until("all of them are kept", || fs::read_dir(&kept).is_ok_and(|d| d.count() == 3)).await;
+    let c = w.db();
+    let day = trove_server::config::DAY;
+    c.execute("UPDATE change SET at=at/?1*?1-3*?1+seq WHERE entry_id=?2", rusqlite::params![day, id])
+        .unwrap();
+    c.execute(
+        "UPDATE version SET superseded_at=superseded_at-3*?1 WHERE entry_id=?2",
+        rusqlite::params![day, id],
+    )
+    .unwrap();
+    drop(c);
+    w.restart().await;
+    until("the first one is gone", || fs::read_dir(&kept).unwrap().count() == 2).await;
+    let v = w.admin.get(&w.at(&format!("/entries/{id}/versions"))).await;
+    assert_eq!(numbers(&v), (4, vec![3, 2]), "{v}");
+    assert_eq!(v["items"][1]["key_label"], "Sam");
 }
 
 /// A file that is saved often keeps fewer versions the older they get.

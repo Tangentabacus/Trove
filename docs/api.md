@@ -174,6 +174,7 @@ For people, scripts and agents. All but `open_link` also accept the ID of a shar
 | Operation | Request | Who | Danger | Tool | Event |
 |---|---|---|---|---|---|
 | `list_entries` | `GET /api/v1/folders/{folder_id}/entries` | viewer | read | yes | `api.called` |
+| `find_files` | `GET /api/v1/files` | admin | read | yes | `api.called` |
 | `get_entry` | `GET /api/v1/folders/{folder_id}/entries/{entry_id}` | viewer | read | yes | `api.called` |
 | `list_versions` | `GET /api/v1/folders/{folder_id}/entries/{entry_id}/versions` | viewer | read | yes | `api.called` |
 | `create_content_link` | `POST /api/v1/folders/{folder_id}/entries/{entry_id}/link` | viewer | read | yes | `api.called` |

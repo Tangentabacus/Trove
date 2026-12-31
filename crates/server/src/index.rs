@@ -200,6 +200,17 @@ pub struct Commit<'t, 'c> {
     pub joined: HashSet<EntryId>,
     /// Set for what a device sends.
     pub guard: Option<Guard>,
+    /// Whether this is an admin changing files that its key has no role to change.
+    as_admin: bool,
+}
+
+/// Whether a key may change files in a folder only because it is an admin's.
+fn only_as_admin(c: &Connection, key: &str, folder: &str) -> Result<bool> {
+    let mut q = c.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM key WHERE key_id=?1 AND scopes LIKE '%\"admin\"%') AND NOT EXISTS
+         (SELECT 1 FROM access WHERE key_id=?1 AND folder_id=?2 AND role<>'viewer')",
+    )?;
+    Ok(q.query_row([key, folder], |r| r.get(0))?)
 }
 
 fn done(status: Status, id: impl Into<String>) -> OpResult {
@@ -233,7 +244,12 @@ impl<'t, 'c> Commit<'t, 'c> {
                 .query_row([], |r| r.get::<_, String>(0))
                 .optional()?
                 .and_then(|v| v.parse().ok());
+        let as_admin = match &tx.who.key_id {
+            Some(k) => only_as_admin(tx.c, k, &folder.id)?,
+            None => false,
+        };
         Ok(Commit {
+            as_admin,
             tx,
             folder,
             retention_ms: days.unwrap_or(30) * 86_400_000,
@@ -761,15 +777,22 @@ impl<'t, 'c> Commit<'t, 'c> {
             data["content_hash"] = json!(e.content);
         }
         merge(&mut data, extra);
+        // The people whose files these are should see at once that it was none of them.
+        let role = if self.as_admin { ", as an admin," } else { "" };
+        if self.as_admin {
+            data["as_admin"] = true.into();
+        }
         let who = &self.tx.who;
         let what = match data.get("from").and_then(Value::as_str) {
             Some(from) => format!("{from} to {p}"),
             None => p.clone(),
         };
-        let mut ev =
-            Event::new(event, format!("{} {verb} {what} in {}{}", who.label(), self.folder.name, who.from()))
-                .folder(&self.folder.id, &self.folder.name)
-                .data(data);
+        let mut ev = Event::new(
+            event,
+            format!("{}{role} {verb} {what} in {}{}", who.label(), self.folder.name, who.from()),
+        )
+        .folder(&self.folder.id, &self.folder.name)
+        .data(data);
         (ev.entry_id, ev.path, ev.seq) = (Some(e.id.clone()), Some(p), Some(e.rev));
         self.tx.event(ev)?;
         self.tx.fx.heads.insert(e.folder.clone());
