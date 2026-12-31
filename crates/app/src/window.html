@@ -233,6 +233,13 @@ const target = (name, own, now) => {
   const roots = [...status.folders.filter(f => !f.everyone && !f.part), ...status.available];
   roots.sort((a, b) => a.name.localeCompare(b.name));
   let picked = now, node = null;
+  const hint = h('div.soft.small'), ok = button('OK', () => finish({ picked }), 'main');
+  let finish;
+  // A place this computer has already cannot be chosen again, but a new folder can be made in it.
+  const pick = (to, at, can, taken) => {
+    picked = to; node = at; fresh.disabled = !can; ok.disabled = !!taken;
+    hint.textContent = taken ? `${at.title} is on this computer already, at ${taken}. ${can ? 'You can make a new folder in it, or choose another.' : 'Choose another.'}` : '';
+  };
   const fresh = button('New folder in it…', async () => {
     const at = node;
     await line(`A new folder in ${at.title}`, name, 'OK', async n => {
@@ -240,7 +247,7 @@ const target = (name, own, now) => {
       if (!n || /[<>:"/\\|?*]/.test(n) || n.endsWith('.')) throw new Error('This name cannot be used. Leave out < > : " / \\ | ? * and a dot at the end.');
       await at.unfold(true);
       const there = at.kids().find(k => k.name.toLowerCase() === n.toLowerCase());
-      if (there?.radio.disabled) throw new Error(`${n} has a place on this computer already.`);
+      if (there?.taken) throw new Error(`${n} has a place on this computer already.`);
       const k = there ?? at.add({ name: n, path: `${at.path}/${n}`, made: true });
       k.radio.checked = true;
       k.choose();
@@ -251,7 +258,7 @@ const target = (name, own, now) => {
   const twig = (f, d) => {
     const title = f.name + (d.path ?? ''), box = h('div.tree', { hidden: true }), all = [], taken = d.here ?? null;
     let loaded = !!d.made;
-    const radio = h('input', { type: 'radio', name: 'target', disabled: !!taken, onchange: () => me.choose() });
+    const radio = h('input', { type: 'radio', name: 'target', onchange: () => me.choose() });
     const add = k => { const t = twig(f, k); all.push(t); box.append(t.row); return t; };
     const unfold = async open => {
       if (open && !loaded) {
@@ -264,21 +271,22 @@ const target = (name, own, now) => {
     };
     const fold = h('button.fold', { type: 'button', 'aria-expanded': 'false', 'aria-label': `Show what is in ${title}`, onclick: async () => { try { await unfold(box.hidden); } catch (e) { await tell('That did not work', e.message); } } });
     const me = {
-      name: d.name ?? f.name, title, path: d.path ?? '', radio, unfold, kids: () => all,
+      name: d.name ?? f.name, title, path: d.path ?? '', radio, taken, unfold, kids: () => all,
       add: k => { box.querySelector(':scope > .soft')?.remove(); return add(k); },
-      choose: () => { picked = { title, folder_id: f.folder_id, ...(d.path && { into: d.made ? { path: d.path } : { id: d.id } }) }; node = me; fresh.disabled = f.role === 'viewer'; },
+      choose: () => pick({ title, folder_id: f.folder_id, ...(d.path && { into: d.made ? { path: d.path } : { id: d.id } }) }, me, f.role !== 'viewer', taken),
       row: h('div', h('div.twig', fold, h('label', radio, h('span.cut', { title }, d.name ?? f.name)), h('span.soft.small.cut', taken ? `is at ${taken}` : d.made ? 'new' : f.role === 'viewer' && !d.path ? 'read only' : '')), box),
     };
     return me;
   };
   const whole = f => status.folders.find(m => m.folder_id === f.folder_id && !m.everyone)?.path;
-  return box(close => [
+  return box(close => (finish = close, [
     h('h2', `Where on the server does ${name} go?`),
     h('p.soft', 'Choose the same folder on each of your computers, and they all share it. Files that are here and there already are put together. Nothing is deleted, and where both have a different version, both are kept.'),
-    h('label.choice', { style: 'margin-bottom:.6rem' }, h('input', { type: 'radio', name: 'target', checked: !now, onchange: () => { picked = null; node = null; fresh.disabled = true; } }), h('span', `A folder of its own, “${own}”`)),
-    now ? h('label.choice', { style: 'margin-bottom:.6rem' }, h('input', { type: 'radio', name: 'target', checked: true, onchange: () => { picked = now; node = null; fresh.disabled = true; } }), h('span', now.title)) : [],
+    h('label.choice', { style: 'margin-bottom:.6rem' }, h('input', { type: 'radio', name: 'target', checked: !now, onchange: () => pick(null) }), h('span', `A folder of its own, “${own}”`)),
+    now ? h('label.choice', { style: 'margin-bottom:.6rem' }, h('input', { type: 'radio', name: 'target', checked: true, onchange: () => pick(now) }), h('span', now.title)) : [],
     roots.length ? h('div.tree', roots.map(f => twig(f, { here: whole(f) }).row)) : [],
-    h('div.actions', roots.length > 0 && fresh, h('span.grow'), button('Cancel', () => close()), button('OK', () => close({ picked }), 'main'))]);
+    hint,
+    h('div.actions', roots.length > 0 && fresh, h('span.grow'), button('Cancel', () => close()), ok)]));
 };
 
 // Which folders to sync, and where.
