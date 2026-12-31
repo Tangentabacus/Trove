@@ -118,6 +118,16 @@ async fn one_desktop_on_two_computers() {
         until("both versions are there", two).await;
         assert!(!c.join("private.txt").exists() && !c.join("root.txt").exists() && !c.join("other").exists());
     }
+    // A file in there has older versions like any other.
+    write(a.at("Desktop/a.txt"), "a, but better");
+    has(&w.files().join("Home/Desktop/a.txt"), "a, but better", || a.status()).await;
+    a.settled().await;
+    let path = a.at("Desktop/a.txt");
+    let v = a.ask(json!({"do": "versions", "path": path})).await;
+    assert_eq!((&v["folder"], &v["path"]), (&json!("Files/Home/Desktop"), &json!("a.txt")));
+    let old = &v["items"][0]["version_id"];
+    a.ask(json!({"do": "restore_version", "path": path, "version_id": old})).await;
+    has(&path, "a", || a.status()).await;
     // Many changes in both at once, which are one folder to the server.
     for i in 0..30 {
         write(a.at(&format!("Desktop/n{i}")), "desk");

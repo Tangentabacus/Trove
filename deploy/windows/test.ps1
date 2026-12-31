@@ -346,6 +346,93 @@ Explorer $files 'on-demand'
 if ((Get-Content "$files\.trove\columns" -ErrorAction SilentlyContinue) -notcontains "$files|$(Split-Path $files -Leaf)") { throw 'Trove did not add the Status column' }
 if ((wsl -u root -- sh -c 'sha256sum /root/trove/files/Files/film.mov').Split(' ')[0] -ne $hash) { throw 'The server has something else now' }
 
+Say 'The right-click menu'
+# What the menu offers for a file, as Windows puts it together, without the marks for the keyboard.
+function Menu($path) { (New-Object -ComObject Shell.Application).Namespace((Split-Path $path)).ParseName((Split-Path $path -Leaf)).Verbs() | Where-Object Name }
+function Pick($path, $entry) {
+    $v = Menu $path | Where-Object { $_.Name.Replace('&', '') -eq $entry }
+    if (-not $v) { throw "The menu of $path has no '$entry', only: $((Menu $path).Name -join ', ')" }
+    @($v)[0].DoIt()
+}
+$plan = "$files\Post\Plan 100%.txt"
+[IO.File]::WriteAllText($plan, 'the first plan')
+Until 'a plan is on the server' 60 { (There 'Files/Post/Plan 100%.txt') -match 'the first plan' }
+Start-Sleep 2
+[IO.File]::WriteAllText($plan, 'a worse plan')
+Until 'and so is a worse one' 60 { (There 'Files/Post/Plan 100%.txt') -match 'a worse plan' }
+Until 'the entry is there' 30 { (Menu $plan).Name -contains 'Older versions' }
+Write-Host "The menu has: $((Menu $plan).Name -join ', ')"
+$outside = "$env:USERPROFILE\Outside\outside.txt"
+New-Item -ItemType Directory (Split-Path $outside) | Out-Null
+Set-Content $outside 'x'
+if ((Menu $outside).Name -contains 'Older versions') { throw 'It is there for files that are not in Trove' }
+Pick $plan 'Free up space'
+Until 'Free up space in the menu frees a file' 60 { Online $plan }
+Pick $plan 'Always keep on this device'
+Until 'Always keep on this device in the menu brings it back' 60 { -not (Online $plan) }
+Until 'all is well' 60 { (Health).state -eq 'ok' }
+Pick $plan 'Older versions'
+# Pressed again if nothing comes of it, because the page may not listen yet when its button is there.
+$tries = 0
+Until 'an older version is there to look at' 30 {
+    $there = Get-ChildItem "$env:LOCALAPPDATA\Trove\versions" -Recurse -Filter 'Plan 100% (version 1).txt' -ErrorAction SilentlyContinue
+    if (-not $there -and $script:tries++ % 10 -eq 0) { Choose 'Open' | Out-Null }
+    $there
+}
+Write-Host "It took $tries looks"
+Start-Sleep 3
+Picture '8-older-version-open'
+Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+Until 'it can be restored' 30 { Choose 'Restore' }
+Until 'the older version is here' 60 { (Get-Content $plan -Raw -ErrorAction SilentlyContinue) -eq 'the first plan' }
+if ((There 'Files/Post/Plan 100%.txt') -notmatch 'the first plan') { throw 'The server has another one' }
+Start-Sleep 2
+Picture '8-older-versions'
+# Windows Server 2025 has the two menus of Windows 11. The tests run as an administrator, so nobody is asked.
+Until 'it is asked to go into the first menu' 30 { Choose 'Put it there' }
+Until 'it is in the first menu' 60 { (Status) -and (Get-AppxPackage Trove.Menu) }
+Until 'and only once' 20 { -not (Test-Path -LiteralPath 'HKCU:\Software\Classes\*\shell\Trove.Versions') }
+Get-Process Trove | ForEach-Object CloseMainWindow | Out-Null
+Add-Type -Namespace Keys -Name Board -MemberDefinition '[DllImport("user32")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);'
+function First-Menu($path, $picture) {
+    Start-Process explorer.exe "`"$(Split-Path $path)`""
+    Start-Sleep 5
+    $ui = [Windows.Automation.AutomationElement]
+    $is = [Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)
+    # Explorer may leave out the ending.
+    $names = (Split-Path $path -Leaf), (Split-Path $path -LeafBase)
+    $item = $ui::RootElement.FindAll('Descendants', $is) | Where-Object { $_.Current.Name -in $names } | Select-Object -First 1
+    if (-not $item) { Picture $picture; throw "Explorer does not show $path" }
+    $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $item.SetFocus()
+    # The key beside the right Ctrl opens the first menu.
+    0, 2 | ForEach-Object { [Keys.Board]::keybd_event(0x5D, 0, $_, [UIntPtr]::Zero) }
+    Start-Sleep 4
+    Picture $picture
+}
+# An entry of a menu that is open.
+function Entry($name) {
+    $ui = [Windows.Automation.AutomationElement]
+    $is = [Windows.Automation.AndCondition]::new([Windows.Automation.PropertyCondition]::new($ui::NameProperty, $name), [Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty, [Windows.Automation.ControlType]::MenuItem))
+    $ui::RootElement.FindFirst('Descendants', $is)
+}
+function Close-Explorer { (New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() } }
+First-Menu $plan '8-first-menu'
+$e = Entry 'Older versions'
+if (-not $e) { throw 'The first menu does not have it' }
+if (-not (Entry 'Free up space')) { throw 'The first menu does not have Free up space' }
+$e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+Until 'the first menu opens the older versions' 30 { Choose 'Refresh' }
+Start-Sleep 2
+Picture '8-from-first-menu'
+Close-Explorer
+First-Menu $outside '8-first-menu-outside'
+if (-not (Entry 'Properties')) { throw 'This test tests nothing' }
+if (Entry 'Older versions') { throw 'The first menu has it for files that are not in Trove' }
+[Windows.Forms.SendKeys]::SendWait('{ESC}')
+Close-Explorer
+Remove-Item (Split-Path $outside) -Recurse
+
 Say 'A subfolder that is left out'
 $trip = ((Trove ask (@{ do = 'subfolders'; folder_id = $id } | ConvertTo-Json -Compress) | ConvertFrom-Json).subfolders | Where-Object name -eq 'Trip').id
 if (-not $trip) { throw 'The subfolder is not offered' }
@@ -753,6 +840,7 @@ if ($task) { throw 'The scheduled task is still there' }
 if (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Trove -ErrorAction SilentlyContinue) { throw 'It would still start' }
 if ((Get-FileHash "$files\film.mov").Hash -ne $hash) { throw 'Files are gone' }
 if (Sidebar) { throw 'It is still in the sidebar' }
+if ((Get-AppxPackage Trove.Menu) -or (Test-Path 'HKCU:\Software\Trove') -or (Test-Path -LiteralPath 'HKCU:\Software\Classes\*\shell\Trove.Versions')) { throw 'It is still in the right-click menu' }
 if ((There 'Files/after.txt') -notmatch 'after the update') { throw 'Files went from the server' }
 Stop-Process -Id $serve.Id, $relay.Id -ErrorAction SilentlyContinue
 Say 'All good'

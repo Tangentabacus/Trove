@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / 'THIRD-PARTY-LICENSES.txt'
 LINUX = ['x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl', 'i686-unknown-linux-musl']
 WINDOWS = ['x86_64-pc-windows-msvc']
-SHIPPED = {'trove-server': LINUX, 'trove-client': WINDOWS, 'trove-app': WINDOWS, 'trove-wasm': ['wasm32-unknown-unknown']}
+SHIPPED = {'trove-server': LINUX, 'trove-client': WINDOWS, 'trove-app': WINDOWS, 'trove-menu': WINDOWS, 'trove-wasm': ['wasm32-unknown-unknown']}
 AWAY = [('linux', 'amd64'), ('linux', 'arm64'), ('linux', '386'), ('windows', 'amd64')]
 # Parts that no lock file names. Their texts are in deploy/licences.
 FIXED = {

@@ -79,7 +79,7 @@ Trove switches between home and away by itself. Your files stay encrypted betwee
 ## Your files
 
 - **Sync what you already have.** Add a directory to the container, for example with `-v /path/to/media:/media`. Then press **Add folders** and tick it. You can add several at once. Nothing in it is copied or moved.
-- **Online or on this computer.** Right-click a file or folder and choose **Always keep on this device** to have it without a connection, or **Free up space** to keep it on the server only. When the disk gets full, Trove frees the files you have not used for longest. They stay on the server.
+- **Online or on this computer.** Right-click a file or folder and choose **Always keep on this device** to have it without a connection, or **Free up space** to keep it on the server only. **Older versions** shows what the file was before, and brings it back. On Windows 11 it is under **Show more options**, until you let Trove move it to the first menu. When the disk gets full, Trove frees the files you have not used for longest. They stay on the server.
 - **Leave out what you do not need.** Press **Subfolders** next to a folder in the app, and choose which ones this computer syncs.
 - **In the browser** you can open, upload, rename, move and delete files, and make new folders.
 - **Share a file or folder** with someone else who has a key, from its menu in the browser. You choose whether they can change it, and whether they can download it.
@@ -98,7 +98,7 @@ Trove switches between home and away by itself. Your files stay encrypted betwee
 docker build -t trove .                   # the server image
 cargo test                                # everything but the browser and access from afar, see docs/away.md
 node crates/server/tests/browser.cjs      # the browser app; needs Playwright
-deploy\windows\build.ps1                  # on Windows: the app and its installer; needs Go and Inno Setup 6
+deploy\windows\build.ps1                  # on Windows: the app and its installer; needs Go, the Windows SDK and Inno Setup 6
 ```
 
 The specification is in [docs/](docs/README.md). Where it and the code disagree, one of them is a bug.
