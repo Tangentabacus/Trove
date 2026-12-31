@@ -320,8 +320,8 @@ const choose = async (first, wanted) => {
     return h('div.card', h('div.choice', tick, h('div.grow', h('label', h('b', about.kind ?? about.name), { onclick: () => tick.click() }),
       about.role === 'viewer' && h('span.soft.small', ' · read only'),
       h('div.soft.small', where, !about.kind && change),
-      about.everyone && h('label.choice.small', { style: 'margin:.35rem 0' }, all, h('span', 'For everyone who uses this computer', h('span.soft', ' · one copy that all of them open and change. Windows asks for an administrator.'))),
-      about.everyone && stay,
+      about.everyone && !status.managed && h('label.choice.small', { style: 'margin:.35rem 0' }, all, h('span', 'For everyone who uses this computer', h('span.soft', ' · one copy that all of them open and change. Windows asks for an administrator.'))),
+      about.everyone && !status.managed && stay,
       about.kind && (!about.problem || about.problem_code === 'in_use') && h('div.soft.small', goes, other),
       about.problem ? h('div.warn.small', about.problem) : about.looked_after && h('div.warn.small', careful(about.looked_after)), note)));
   };
@@ -560,13 +560,13 @@ const folder = f => {
   const busy = f.up || f.down || f.reading;
   const [state, text] = f.state === 'paused' ? ['paused', 'Paused'] : mine ? ['attention', f.state === 'stopped' ? 'Not syncing. See above' : 'Needs attention. See above'] : f.state === 'offline' ? ['paused', 'Waiting for the server']
     : busy ? ['syncing', work(f)] : f.state === 'starting' || (f.state !== 'ok' && status.health.state === 'syncing') ? ['syncing', 'Comparing files'] : ['ok', `${count(f.files, 'file')}, ${size(f.bytes)}${f.left_out ? ` · ${count(f.left_out, 'subfolder')} left out` : ''}`];
-  return h('div.card', h('div.row', sign(state), h('div.grow', h('b', f.name), f.everyone && h('span.soft.small', ' · for everyone on this computer'), f.role === 'viewer' && h('span.soft.small', ' · read only'), h('div.soft.small.path', f.path), h('div.small.soft', text),
+  return h('div.card', h('div.row', sign(state), h('div.grow', h('b', f.name), f.everyone && h('span.soft.small', f.managed ? ' · from your organization' : ' · for everyone on this computer'), f.role === 'viewer' && h('span.soft.small', ' · read only'), h('div.soft.small.path', f.path), h('div.small.soft', text),
       f.free_after != null && h('div.small.soft', f.free_after ? `Files leave this computer ${count(f.free_after, 'day')} after they were last used` : 'Files leave this computer once they are on the server')),
     button('Open', () => ask('open_folder', { folder_id: f.folder_id, ...(f.everyone && { everyone: true }) }), 'plain'),
     f.state !== 'stopped' && !f.everyone && button('Subfolders', async () => { await subfolders(f); await tick(); }, 'plain'),
     // An older service does not know this.
-    f.everyone && f.on_demand && f.free_after !== undefined && button('Clear space', async () => { await keepFor(f); await tick(); }, 'plain'),
-    button('Stop syncing', async () => { await stop(f); await tick(); }, 'plain')));
+    f.everyone && !f.managed && f.on_demand && f.free_after !== undefined && button('Clear space', async () => { await keepFor(f); await tick(); }, 'plain'),
+    !f.managed && button('Stop syncing', async () => { await stop(f); await tick(); }, 'plain')));
 };
 
 // How the last check-up went, for all folders together.

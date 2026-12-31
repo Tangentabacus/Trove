@@ -881,6 +881,22 @@ Until 'and syncs' 60 { (There 'Footage/clip.mp4') -match 'clip' }
 $days = { ((Shared).folders | ForEach-Object { "$($_.free_after)" }) -join ' ' }
 Expect 'Both clear themselves after the days in the link' (& $days) '^30 30$'
 Explorer "$root\Footage" '9-managed'
+# This script is an administrator, and Trove refuses even that.
+foreach ($do in @{ do = 'pause' }, @{ do = 'free_after'; folder_id = $cams; free_after = 0 }, @{ do = 'remove_folder'; folder_id = $cams }, @{ do = 'share'; folder_id = $teamId; path = 'C:\Elsewhere' },
+    @{ do = 'address'; address = 'elsewhere:1' }, @{ do = 'disconnect' }, @{ do = 'uninstall' }) {
+    $said = try { Everyone $do; 'it was done' } catch { "$_" }
+    if ($said -notmatch 'IT team') { throw "$($do.do) on a computer that IT looks after: $said" }
+}
+Expect 'Nothing about it can be changed on the computer' ((Shared).connection.state) 'online'
+Expect 'Ben cannot stop it either' (As ben "sc.exe stop TroveShared; sc.exe config TroveShared start= disabled; Remove-Item '$env:ProgramFiles\Trove\trove-engine.exe'; Set-ItemProperty HKLM:\SOFTWARE\Trove* Version 0; (Get-Service TroveShared).Status") '(?s) 5:.* 5:.*denied.*Running'
+$product = Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\* | Where-Object { $_.DisplayName -eq 'Trove' -and $_.WindowsInstaller }
+if ($product.NoRemove -ne 1) { throw 'The list of apps offers to remove the package' }
+# What Explorer offers for a file. Windows does not say it here on every version, so this is only to be read.
+$menu = { param($d, $f) ((New-Object -ComObject Shell.Application).Namespace($d).ParseName($f).Verbs() | ForEach-Object Name) -join ', ' }
+Write-Host "The menu of a file here: $(& $menu "$root\Team" 'monday.txt')"
+Start-Process "$app\Trove.exe"
+Start-Sleep 5
+Picture '9-managed-window'
 $apps = Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\* | Where-Object { $_.DisplayName -like 'Trove*' -and -not $_.SystemComponent }
 if (@($apps).Count -ne 1) { throw "Windows lists Trove more than once: $($apps.DisplayName -join ', ')" }
 $mine = { @((Api GET "devices?key_id=$($fleet.key_id)").items | Where-Object { $_.shared -and -not $_.revoked_at }).Count }

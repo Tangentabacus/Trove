@@ -20,7 +20,9 @@ pub fn home_in(dir: &Path) -> PathBuf {
 #[cfg(windows)]
 use windows_side::make;
 #[cfg(windows)]
-pub use windows_side::{act, default_place, deploy, dir, elevated, is_private, run_service, serve_request};
+pub use windows_side::{
+    act, default_place, deploy, dir, elevated, is_private, remove, run_service, serve_request,
+};
 
 #[cfg(not(windows))]
 mod other {
@@ -52,12 +54,15 @@ mod other {
     pub fn deploy(_: &str) -> Result<()> {
         Err(no()["error"]["message"].as_str().unwrap_or("").into())
     }
+    pub fn remove() -> Result<()> {
+        deploy("")
+    }
     pub fn serve_request(_: &str) {}
 }
 #[cfg(not(windows))]
 use other::make;
 #[cfg(not(windows))]
-pub use other::{act, default_place, deploy, dir, elevated, is_private, run_service, serve_request};
+pub use other::{act, default_place, deploy, dir, elevated, is_private, remove, run_service, serve_request};
 
 /// Makes a directory for everybody inside one that an administrator has prepared for that, and returns which one
 /// it is. The service can do this by itself, because nobody else can write in there.
@@ -577,6 +582,10 @@ mod windows_side {
         Ok(dir)
     }
 
+    /// What the package for IT runs when it is removed.
+    pub fn remove() -> Result<()> {
+        uninstall()
+    }
     fn uninstall() -> Result<()> {
         let dir = dir().ok_or("Windows does not say where programs are")?;
         if let Some(s) = service()? {
@@ -780,6 +789,18 @@ mod windows_side {
     fn act_on(v: &Value) -> Result<Value> {
         let mut v = v.clone();
         let what = v["do"].as_str().unwrap_or("").to_string();
+        // The service refuses the rest by itself.
+        if matches!(what.as_str(), "uninstall" | "disconnect")
+            && service()?.is_some()
+            && remote(5)
+                .and_then(|mut r| r.ask(&json!({"do": "status"})))
+                .is_ok_and(|a| a["ok"]["managed"] == true)
+        {
+            return Err(
+                "Your IT team looks after Trove on this computer. Remove the package that installed it"
+                    .into(),
+            );
+        }
         if what == "uninstall" {
             uninstall()?;
             return Ok(json!({"ok": {}}));

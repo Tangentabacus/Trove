@@ -165,6 +165,32 @@ pub fn look(f: &Facts, since: &mut Since) -> Value {
     v
 }
 
+/// The same on a computer that IT looks after. Only buttons that work there stay, and nothing disturbs the
+/// people at it that they cannot settle.
+pub fn locked(mut v: Value) -> Value {
+    v["managed"] = true.into();
+    for p in v["problems"].as_array_mut().into_iter().flatten() {
+        let mut theirs = !p["versions"].as_array().is_none_or(Vec::is_empty);
+        let all = p["actions"].as_array().cloned().unwrap_or_default();
+        let kept: Vec<Value> = all
+            .iter()
+            .filter(|a| {
+                let settles = matches!(a["view"].as_str(), Some("rename" | "space"))
+                    || matches!(a["ask"]["do"].as_str(), Some("rename" | "settle" | "mend"));
+                theirs |= settles;
+                settles || matches!(a["ask"]["do"].as_str(), Some("sync" | "reveal" | "settings"))
+            })
+            .cloned()
+            .collect();
+        p["actions"] = kept.into();
+        if !theirs {
+            p["alert"] = false.into();
+            p["text"] = format!("{} Your IT team can settle this.", p["text"].as_str().unwrap_or("")).into();
+        }
+    }
+    v
+}
+
 /// Joins how it goes for the user with how it goes for everybody on the computer. What a button asks of the
 /// other engine is marked with `everyone`.
 pub fn combine(mine: Value, theirs: &Value) -> Value {
@@ -186,12 +212,13 @@ pub fn combine(mine: Value, theirs: &Value) -> Value {
     let mut problems = list(&mine);
     let known: Vec<Value> = problems.iter().map(|p| p["id"].clone()).collect();
     // A server that is gone is gone for both.
-    problems.extend(
-        list(theirs)
-            .into_iter()
-            .filter(|p| !known.contains(&p["id"]))
-            .map(|p| if left && p["id"] == "offline" { at_home_only(p) } else { for_everyone(p) }),
-    );
+    problems.extend(list(theirs).into_iter().filter(|p| !known.contains(&p["id"])).map(|p| {
+        if left && p["id"] == "offline" {
+            at_home_only(p)
+        } else {
+            for_everyone(p, theirs["managed"] == true)
+        }
+    }));
     let more = [&mine, theirs].iter().filter_map(|v| v["more"].as_u64()).sum::<u64>() as usize;
     let ignored = [&mine, theirs].iter().filter_map(|v| v["ignored"].as_u64()).sum::<u64>();
     let mut v = if rank(theirs) > rank(&mine) { theirs.clone() } else { mine.clone() };
@@ -222,13 +249,13 @@ fn at_home_only(mut p: Value) -> Value {
     p
 }
 
-fn for_everyone(mut p: Value) -> Value {
+fn for_everyone(mut p: Value, managed: bool) -> Value {
     let mark = |v: &mut Value| {
         if v.is_object() {
             v["everyone"] = true.into();
         }
     };
-    if matches!(p["id"].as_str(), Some("unauthorized" | "stranger")) {
+    if !managed && matches!(p["id"].as_str(), Some("unauthorized" | "stranger")) {
         // The user's own connection can bring the shared one back.
         p["actions"] = json!([ask("Connect again", json!({"do": "pair"}))]);
         p["title"] = "The folders for everyone have to be connected again".into();
@@ -883,12 +910,38 @@ mod tests {
         assert!(both["problems"][0]["actions"][0]["ask"]["everyone"].is_null());
         let lost = combine(state("ok", none()), &state("attention", json!([p("unauthorized")])));
         assert_eq!(lost["problems"][0]["actions"][0]["ask"], json!({"do": "pair", "everyone": true}));
+        // Not where IT looks after the computer.
+        let theirs = locked(state("attention", json!([p("unauthorized"), p("held|1")])));
+        let v = combine(state("ok", none()), &theirs);
+        assert_eq!(v["problems"][0]["actions"][0]["ask"], json!({"do": "sync", "everyone": true}));
         // Away from home, only the user's own folders reach the server.
         let mut mine = state("ok", none());
         mine["away"] = true.into();
         let v = combine(mine, &state("attention", json!([p("offline")])));
         assert_eq!((&v["line"], &v["problems"][0]["title"]), (&json!(AT_HOME_ONLY), &json!(AT_HOME_ONLY)));
         assert_eq!((&v["problems"][0]["actions"], &v["notify"]), (&none(), &json!(false)));
+    }
+
+    #[test]
+    fn buttons_on_a_managed_computer() {
+        let p = |id: &str, a: Value| json!({"id": id, "text": "So it is.", "alert": true, "versions": [], "actions": a});
+        let v = locked(json!({"problems": [
+            p("held|1", json!([ask("No", json!({"do": "answer"})), again()])),
+            p("name", json!([ask("Rename", json!({"do": "rename"})), ask("Ignore", json!({"do": "ignore"}))])),
+            p("gone", json!([view("Find it…", "locate"), view("Stop syncing it", "stop"), view("Connect", "connect")])),
+        ]}));
+        let left = |i: usize| -> Vec<&str> {
+            v["problems"][i]["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a["label"].as_str().unwrap())
+                .collect()
+        };
+        assert_eq!((left(0), left(1), left(2)), (vec!["Try again"], vec!["Rename"], vec![]));
+        let alert = |i: usize| v["problems"][i]["alert"] == true;
+        assert_eq!((alert(0), alert(1), alert(2)), (false, true, false));
+        assert_eq!(v["problems"][2]["text"], "So it is. Your IT team can settle this.");
     }
 
     #[test]
