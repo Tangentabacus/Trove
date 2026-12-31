@@ -63,7 +63,11 @@ const FILES: &[File] = &[
         kind: "text/javascript; charset=utf-8",
         data: include_bytes!("../web/setup.js"),
     },
-    File { path: "/users.js", kind: "text/javascript; charset=utf-8", data: include_bytes!("../web/users.js") },
+    File {
+        path: "/users.js",
+        kind: "text/javascript; charset=utf-8",
+        data: include_bytes!("../web/users.js"),
+    },
     File { path: "/code.js", kind: "text/javascript; charset=utf-8", data: include_bytes!("../web/code.js") },
     File { path: "/style.css", kind: "text/css; charset=utf-8", data: include_bytes!("../web/style.css") },
     File { path: "/icon.svg", kind: "image/svg+xml", data: include_bytes!("../web/icon.svg") },
