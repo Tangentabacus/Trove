@@ -446,6 +446,8 @@ $sums = @{}
 1..6 | ForEach-Object {
     (New-Object Random $_).NextBytes($part)
     [IO.File]::WriteAllBytes("S:\Videos\$_.mov", $part)
+    # When a file was changed counts as use too.
+    if ($_ -lt 6) { (Get-Item "S:\Videos\$_.mov").LastWriteTime = (Get-Date).AddDays(-$_ - 10) }
     $sums["$_"] = (Get-FileHash "S:\Videos\$_.mov").Hash
 }
 Until 'the videos are on the server' 180 { (wsl -u root -- sh -c 'ls /root/trove/files/Videos | wc -l').Trim() -eq '6' }
