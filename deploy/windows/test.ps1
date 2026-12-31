@@ -27,7 +27,7 @@ function Picture($name) {
 function Until($what, $seconds, [scriptblock] $true_) {
     $end = (Get-Date).AddSeconds($seconds)
     while (-not (& $true_)) {
-        if ((Get-Date) -gt $end) { Picture 'failed'; Status | ConvertTo-Json -Depth 9 | Write-Host; Get-Content "$env:LOCALAPPDATA\Trove\update.log", "$env:LOCALAPPDATA\Trove\update.json" -ErrorAction SilentlyContinue | Write-Host; Get-Process Trove* | Format-Table Name, Id, StartTime | Out-String | Write-Host; if ('Win' -as [type]) { [Win]::Seen() | Write-Host }; throw "Waited $seconds seconds until $what" }
+        if ((Get-Date) -gt $end) { Picture 'failed'; Status | ConvertTo-Json -Depth 9 | Write-Host; Get-Content "$env:LOCALAPPDATA\Trove\update.log", "$env:LOCALAPPDATA\Trove\update.json" -ErrorAction SilentlyContinue | Write-Host; Get-Process Trove* | Format-Table Name, Id, StartTime | Out-String | Write-Host; if ('Win' -as [type]) { [Win]::Seen() | Write-Host }; if ('Windows.Automation.AutomationElement' -as [type]) { try { Words | Write-Host } catch { Write-Host "$_" } }; throw "Waited $seconds seconds until $what" }
         Start-Sleep -Milliseconds 300
     }
     Say $what
@@ -296,6 +296,13 @@ Press ((Health).problems[0].versions | Where-Object path -like '*conflict copy*'
 Until 'the conflict is settled' 60 { (Health).state -eq 'ok' }
 Until 'on the server too' 60 { (wsl -u root -- sh -c 'ls /root/trove/files/Files | grep -c plan').Trim() -eq '1' }
 # The page's buttons are not windows of their own, so this presses one as a screen reader does.
+# What Trove's window says, to find out why something is not there.
+function Words {
+    $ui = [Windows.Automation.AutomationElement]
+    foreach ($w in $ui::RootElement.FindAll('Children', [Windows.Automation.PropertyCondition]::new($ui::NameProperty, 'Trove'))) {
+        $w.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ } | Select-Object -Unique | ForEach-Object { "  says: $_" }
+    }
+}
 function Choose($name) {
     $ui = [Windows.Automation.AutomationElement]
     foreach ($w in $ui::RootElement.FindAll('Children', [Windows.Automation.PropertyCondition]::new($ui::NameProperty, 'Trove'))) {
@@ -370,7 +377,8 @@ Picture '9-checked'
 Until 'the window offers to free space' 30 { Choose 'Free up space…' }
 Start-Sleep 3
 Picture '9-free-up'
-Until 'the question is closed' 30 { Choose 'Cancel' }
+# A press is lost if the page draws itself anew just then. Behind an open question the button can't be found.
+Until 'the question is closed' 30 { if (Choose 'Cancel') { $true } else { Choose 'Free up space…' | Out-Null; $false } }
 Trove space | Write-Host
 Trove free 30 | Write-Host
 if (Online "$files\film.mov") { throw 'It freed a file that was used in that time' }
