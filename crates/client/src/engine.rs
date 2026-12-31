@@ -224,6 +224,17 @@ impl Engine {
                 std::thread::sleep(Duration::from_millis(500));
             }
         })?;
+        // Apart from the minder, because this may have to wait for the disk or for somebody's own choice.
+        if !e.shared.everyone {
+            let w = Arc::downgrade(&e);
+            std::thread::Builder::new().name("new folders".into()).spawn(move || {
+                while let Some(e) = w.upgrade() {
+                    e.welcome();
+                    drop(e);
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            })?;
+        }
         Ok(Some(e))
     }
 
@@ -743,7 +754,14 @@ impl Engine {
                 let _ = folder::claim(&f.path, &f.folder_id, id);
             }
         }
-        self.shared.save(|c| c.server = Some(server)).map_err(wrong)?;
+        self.shared
+            .save(|c| {
+                c.server = Some(server);
+                if !same {
+                    c.known = None;
+                }
+            })
+            .map_err(wrong)?;
         *lock(&self.key) = l.secret.starts_with("trv_").then_some(l.secret);
         self.connect().map_err(wrong)?;
         // So that the next question has an answer.
@@ -767,7 +785,7 @@ impl Engine {
         let personal: Vec<Value> = system::personal()
             .into_iter()
             .map(|(kind, path)| {
-                let server_name = if label.is_empty() { kind.to_string() } else { format!("{kind} ({label})") };
+                let server_name = personal_name(kind, &label);
                 let there = status["available"].as_array().into_iter().flatten().find(|f| f["name"] == server_name.as_str());
                 let problem = self.check_place(&path, None, false).err();
                 json!({
@@ -873,9 +891,77 @@ impl Engine {
         }
     }
 
+    /// The folders of the server that this computer has not heard of, as IDs and names. `None` if it never
+    /// looked, or cannot know.
+    fn newcomers(&self) -> Option<Vec<(String, String)>> {
+        let me = lock(&self.shared.me).clone();
+        let all = me["access"].as_array()?;
+        let c = lock(&self.shared.config);
+        let new = |id: &str| {
+            c.known.as_ref().is_none_or(|k| !k.contains(id)) && !c.folders.iter().any(|f| f.folder_id == id)
+        };
+        let one = |f: &Value| Some((f["folder_id"].as_str()?.to_string(), f["name"].as_str()?.to_string()));
+        Some(all.iter().filter_map(one).filter(|(id, _)| new(id)).collect())
+    }
+
+    /// Brings folders here that are new on the server (docs/client.md §7). Each gets one try. What does not
+    /// work, or what the user stops later, is only offered from then on.
+    fn welcome(&self) {
+        let first = lock(&self.shared.config).known.is_none();
+        if !first && self.newcomers().is_none_or(|n| n.is_empty()) {
+            return;
+        }
+        // Whoever adds a folder of their own right now is not disturbed.
+        let _one = lock(&self.changing);
+        let Some(new) = self.newcomers() else { return };
+        let first = lock(&self.shared.config).known.is_none();
+        let ids: Vec<String> = new.iter().map(|n| n.0.clone()).collect();
+        if (new.is_empty() && !first)
+            || self.shared.save(|c| c.known.get_or_insert_default().extend(ids)).is_err()
+            || first
+            || !self.shared.settings().new_folders
+        {
+            return;
+        }
+        let label = lock(&self.shared.config).server.as_ref().map(|s| s.label.clone()).unwrap_or_default();
+        for (id, name) in new {
+            // Another computer's Documents belong into the Documents here, which only the user can decide.
+            if system::personal().iter().any(|(kind, _)| name == personal_name(kind, &label)) {
+                continue;
+            }
+            if crate::shared::has(&id) {
+                continue;
+            }
+            if let Err((_, e)) = self.bring(&id, &name) {
+                self.shared.log(format_args!("{name} is new on the server, but could not be added: {e}"));
+            }
+        }
+    }
+
+    /// Adds a folder at the usual place, or beside it if there is something already.
+    fn bring(&self, id: &str, name: &str) -> Reply {
+        let (root, name) = (system::user_dir().join("Trove"), file_name(name));
+        let free = |p: &PathBuf| match fs::read_dir(p) {
+            Ok(mut d) => d.next().is_none(),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound && fs::symlink_metadata(p).is_err(),
+        };
+        let names = std::iter::once(name.clone()).chain((2..100).map(|n| format!("{name} ({n})")));
+        let path = names.map(|n| root.join(n)).find(free);
+        let path = path.ok_or(("place", format!("{} is full of folders with this name", root.display())))?;
+        let done = self.add(&json!({"folder_id": id, "path": path}));
+        if done.is_err() {
+            // Only goes if it is empty.
+            let _ = fs::remove_dir(&path);
+        }
+        done
+    }
+
     /// Connects a folder of the server to a directory here. With `create`, makes it on the server first.
     fn add_folder(&self, v: &Value) -> Reply {
         let _one = lock(&self.changing);
+        self.add(v)
+    }
+    fn add(&self, v: &Value) -> Reply {
         let net = self.net()?;
         let path = PathBuf::from(v["path"].as_str().unwrap_or(""));
         self.check_place(&path, v["folder_id"].as_str(), v["force"] == true)?;
@@ -1078,6 +1164,7 @@ impl Engine {
             "storage_sense" => s.storage_sense = on,
             "notifications" => s.notifications = on,
             "keep_awake" => s.keep_awake = on,
+            "new_folders" => s.new_folders = on,
             _ => return Err(("invalid", format!("There is no setting \"{name}\""))),
         }
         if s == old {
@@ -1185,7 +1272,13 @@ impl Engine {
         let folder = lock(&self.shared.config).folders.iter().find(|f| f.folder_id == id).cloned();
         drop(handle);
         if let Some(f) = folder {
-            self.shared.save(|c| c.folders.retain(|f| f.folder_id != id)).map_err(wrong)?;
+            self.shared
+                .save(|c| {
+                    c.folders.retain(|f| f.folder_id != id);
+                    // It does not come back by itself.
+                    c.known.get_or_insert_default().insert(id.into());
+                })
+                .map_err(wrong)?;
             // Only now, because this takes files away that are online only, and nobody may take that for a
             // deletion.
             self.forget_state(id);
@@ -1255,6 +1348,11 @@ fn refused(f: Fail) -> (&'static str, String) {
         ),
         Fail::Refused { .. } => ("refused", f.to_string()),
     }
+}
+
+/// What Desktop and so on are called on the server.
+fn personal_name(kind: &str, label: &str) -> String {
+    if label.is_empty() { kind.into() } else { format!("{kind} ({label})") }
 }
 
 /// A directory name from a folder name.

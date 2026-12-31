@@ -228,7 +228,8 @@ const byLink = (s, given) => {
 };
 
 // Which folders to sync, and where.
-const choose = async first => {
+// `wanted` is the ID of a folder that is ticked from the start.
+const choose = async (first, wanted) => {
   const p = await ask('places'), rows = [], can = { yes: p.can_create };
   const row = (about, on) => {
     const tick = h('input', { type: 'checkbox', checked: on, disabled: !!about.problem && about.problem_code !== 'in_use' }), where = h('span.path', about.path), note = h('div');
@@ -266,9 +267,9 @@ const choose = async first => {
   });
   const start = button(first ? 'Start syncing' : 'Add', async () => {
     let bad = 0;
-    const wanted = rows.filter(r => r.tick.checked && !r.done);
-    if (!wanted.length && !first) return void await tell('Nothing is chosen', 'Tick a folder first.');
-    for (const r of wanted) {
+    const ticked = rows.filter(r => r.tick.checked && !r.done);
+    if (!ticked.length && !first) return void await tell('Nothing is chosen', 'Tick a folder first.');
+    for (const r of ticked) {
       const a = r.about, what = { path: r.path, ...(a.folder_id ? { folder_id: a.folder_id } : { create: a.name }) };
       r.note.replaceChildren(h('div.soft.small', r.all.checked ? 'Waiting for an administrator to allow it…' : 'Adding…'));
       try {
@@ -289,11 +290,11 @@ const choose = async first => {
     if (!bad) { await ask('setup_done'); view = null; await tick(); }
   }, 'main');
   list.append(...[
-    folders.length > 0 && h('h2', 'Folders on the server'), folders.map(f => row(f, first)),
+    folders.length > 0 && h('h2', 'Folders on the server'), folders.map(f => row(f, first || f.folder_id === wanted)),
     shared.length > 0 && [h('h2', 'On this computer already, for everyone'), shared.map(f => h('div.card', h('div.row', h('div.grow', h('b', f.name), h('div.soft.small.path', f.path)), button('Open', () => ask('open_folder', { folder_id: f.folder_id, everyone: true }), 'plain'))))],
     h('h2', 'Folders on this computer'),
     h('p.soft.small', 'These stay where they are. Trove keeps a copy on the server, and on your other computers if you add them there.'),
-    key, p.personal.map(f => row(f, false)), more].flat(2).filter(Boolean));
+    key, p.personal.map(f => row(f, !!wanted && f.folder_id === wanted)), more].flat(2).filter(Boolean));
   show('choose', h('h1', first ? 'What should be on this computer?' : 'Add a folder'), h('p', 'You can change this at any time.'), list,
     h('div.row', { style: 'margin-top:1.1rem' }, start, button(first ? 'Later' : 'Cancel', async () => { await ask('setup_done'); view = 'main'; shown = ''; await tick(); })));
 };
@@ -431,6 +432,14 @@ const folder = f => {
     button('Stop syncing', async () => { await stop(f); await tick(); }, 'plain')));
 };
 
+// What the server has and this computer does not, because it was there before, or was stopped here.
+const elsewhere = s => {
+  const all = s.available.filter(f => !s.folders.some(m => m.folder_id === f.folder_id));
+  return all.length > 0 && h('details.card', { open: open.has('elsewhere'), ontoggle: e => open[e.target.open ? 'add' : 'delete']('elsewhere') },
+    h('summary', `${count(all.length, 'folder')} on the server ${all.length === 1 ? 'is' : 'are'} not on this computer`),
+    all.map(f => h('div.row', { style: 'margin-top:.6rem' }, h('span.grow.cut', { title: f.name }, f.name), button('Add', () => choose(false, f.folder_id), 'plain'))));
+};
+
 // Somebody without a connection of their own can still look after the folders that are here for everyone.
 const onlyShared = s => !s.server && s.folders.some(f => f.everyone);
 const overview = s => {
@@ -454,6 +463,7 @@ const overview = s => {
     s.away?.address && s.away.possible && !s.away.on && !s.away.seen && s.away.works !== true && h('div.note', h('div.row', h('div.grow', h('b', 'Keep syncing away from home'), h('div.small', 'Your server can be reached from anywhere. Setting up this computer takes a minute.')),
       button('Not now', async () => { await ask('away_seen'); await tick(); }, 'plain'), button('Set up', away, 'main'))),
     ...s.folders.map(folder),
+    s.server && elsewhere(s),
     s.server && h('div.row', button('Add a folder', () => choose(false)), button('Check everything now', async () => { await ask('sync'); await tick(); }), button('Settings', () => settings(status)),
       g.ignored > 0 && button(`Show ${count(g.ignored, 'ignored file')}`, async () => { await ask('ignore_nothing'); await tick(); }, 'plain')),
     ...(s.news.length ? [h('h2', 'Recently'), h('div.card.events', s.news.slice(0, 15).map(n => h('div.event.small', h('span.soft', WHAT[n.what] ?? n.what), h('span.grow', { title: `${n.folder}/${n.path}` }, n.path), h('span.soft', clock(n.at)))))] : []),
@@ -529,6 +539,7 @@ const settings = s => {
       s.settings.storage_sense, engine('storage_sense'), button('Open Storage Sense in Windows', () => ask('settings', { page: 'storage' }), 'plain')),
     choice('Notify me when something needs my attention', 'The icon next to the clock shows it either way.', s.settings.notifications, engine('notifications')),
     choice('Keep this computer awake while files are syncing', 'Only while it is plugged in. The screen still turns off.', s.settings.keep_awake, engine('keep_awake')),
+    choice('Show new folders on this computer', 'A folder that is added on the server comes here by itself. Its files are listed at once, and each one is downloaded when you open it.', s.settings.new_folders, engine('new_folders')),
     s.away && h('div.card', { id: 'away' }, h('div.row', h('div.grow', h('b', 'Away from home'), h('div.soft.small', awayWords(s.away))),
       s.away.on ? button('Details', away) : s.away.possible && s.away.works !== true && button('Set up', away))),
     s.update && choice('Always automatically update Trove', 'If this is off, Trove asks before it installs a new version.', s.update.always, on => ask('always_update', { on })),

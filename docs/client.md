@@ -216,6 +216,14 @@ A silent device is the case that loses data: the person believes they are protec
 - The engine leaves alone what was used in the last 10 minutes, and files under 64 KB.
 - A download that would leave too little space first frees older files. If nothing can be freed, it becomes a `disk_full` issue and everything else continues.
 
+**New folders come by themselves.** When a folder is added on the server, or somebody gives this person access to one, every connected computer of that person has it within seconds, in `Trove` in the user's own directory. If something with that name is there already, the new one goes beside it, as `Photos (2)`. Nothing is merged without being asked for. The files are online only, so even a huge folder takes hardly any space.
+
+- **Only what is new.** What was on the server when the computer was connected is the user's choice in the first window, and what was stopped here stays away. Both are listed in the window as not on this computer, with a button to add them. For this, `known` in `config.json` remembers which folders the computer has heard of. A computer updated from 0.4.0 starts with everything that is there at that moment.
+- **One try.** A folder that cannot be added is offered in the same list, and `engine.log` says why.
+- **Not by themselves:** `Documents (Sam)` and the like on another computer of Sam's, because they belong into the Documents there, which are the user's to join (§5), and folders that are there for everyone already (§3).
+- **For everyone.** A folder that came by itself has to be stopped before it can be added for everyone who uses the computer.
+- **Where every file would be downloaded,** which is on every system but Windows so far, this is off until somebody turns it on (§12).
+
 **Skipping subfolders** works on every system, with or without on-demand files. **Subfolders** beside a folder in the window lists what the server has in it, with sizes, and any subfolder can be unticked at any depth. It stays on the server and on other computers, and each file is removed from this disk only once the server has it as it is here. New subfolders on the server arrive as usual. The choice is `skip` in `config.json`, by the server's IDs, so that renaming a subfolder does not bring it back. The rules are in [protocol.md §7.6](protocol.md#76-skipped-subfolders).
 
 ## 8. Moving from Nextcloud
@@ -294,8 +302,9 @@ Windows only so far. `Trove.exe` looks for a new release half a minute after it 
 | Work with Storage Sense | No file becomes online only unless somebody asks for it (§7) |
 | Notify me when something needs my attention | No notifications. The icon and the window still show problems |
 | Keep this computer awake while files are syncing | It sleeps when Windows says so, and transfers go on afterwards |
+| Show new folders on this computer | Folders that are new on the server are only offered (§7) |
 | Always automatically update Trove | Trove asks before it installs a new version (§11) |
 
 **Away from home** is there too, once the server offers it. It is a sign-in and no switch ([away.md](away.md)).
 
-The first three are in `config.json` under `settings`, and survive disconnecting from a server. A switch earns its place only if people would reasonably want both positions. That is why there is none for starting at sign-in: a computer that quietly stopped syncing is the failure this client exists to prevent (§1).
+The first four are in `config.json` under `settings`, and survive disconnecting from a server. A switch earns its place only if people would reasonably want both positions. That is why there is none for starting at sign-in: a computer that quietly stopped syncing is the failure this client exists to prevent (§1).

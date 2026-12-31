@@ -679,7 +679,7 @@ async fn settings_stay() {
     let secret = w.key("Sam's laptop", "editor").await.token;
     let mut c = Computer::new(&w, &secret).await;
     c.settled().await;
-    let all = |a, b, c| json!({"storage_sense": a, "notifications": b, "keep_awake": c});
+    let all = |a, b, c| json!({"storage_sense": a, "notifications": b, "keep_awake": c, "new_folders": cfg!(windows)});
     assert_eq!(c.status()["settings"], all(true, true, true));
     for name in ["storage_sense", "notifications"] {
         c.ask(json!({"do": "set", "name": name, "on": false})).await;

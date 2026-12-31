@@ -20,6 +20,9 @@ pub struct Config {
     /// Files whose problem the user does not want to hear about, as [`crate::health::ignored`] names them.
     pub ignored: BTreeSet<String>,
     pub settings: Settings,
+    /// Folders of the server that this computer has heard of. Only others are new, and come here by
+    /// themselves (docs/client.md §7). `None` until the first look, which finds what was there already.
+    pub known: Option<BTreeSet<String>>,
     /// Whether this computer has joined the server's private network, to reach it from anywhere.
     pub away: bool,
     /// The user has seen that this is possible, and does not want to hear it again.
@@ -27,7 +30,7 @@ pub struct Config {
 }
 
 /// What the user can switch on the settings page (docs/client.md §12). Everything is on until somebody
-/// turns it off.
+/// turns it off, except for new folders where every file would have to fit on the disk.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -38,10 +41,12 @@ pub struct Settings {
     pub notifications: bool,
     /// The computer does not go to sleep in the middle of a transfer.
     pub keep_awake: bool,
+    /// Folders that are new on the server come here without being asked for.
+    pub new_folders: bool,
 }
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { storage_sense: true, notifications: true, keep_awake: true }
+        Settings { storage_sense: true, notifications: true, keep_awake: true, new_folders: cfg!(windows) }
     }
 }
 
