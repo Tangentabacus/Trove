@@ -924,7 +924,7 @@ impl Engine {
         if (new.is_empty() && !first)
             || self.shared.save(|c| c.known.get_or_insert_default().extend(ids)).is_err()
             || first
-            || !self.shared.settings().new_folders
+            || !self.wants_new_folders()
         {
             return;
         }
@@ -941,6 +941,15 @@ impl Engine {
                 self.shared.log(format_args!("{name} is new on the server, but could not be added: {e}"));
             }
         }
+    }
+
+    /// The setting as it is going to be: what another computer changed may have arrived with the news of the
+    /// folders, and count for them already.
+    fn wants_new_folders(&self) -> bool {
+        let theirs = lock(&self.shared.me)["settings"]["values"]["new_folders"].as_bool();
+        let c = lock(&self.shared.config);
+        let ours = c.own_settings || c.unsent.contains("new_folders");
+        theirs.filter(|_| !ours).unwrap_or(c.settings.new_folders)
     }
 
     /// Adds a folder at the usual place, or beside it if there is something already.
@@ -1229,7 +1238,10 @@ impl Engine {
             let mut me = lock(&self.shared.me);
             // Unless this is about another server by now.
             if self.net().is_ok_and(|n| Arc::ptr_eq(&n, &net)) && me.is_object() {
-                me["settings"] = now;
+                // Somebody else's later change may have come in meanwhile.
+                if now["version"].as_i64() >= me["settings"]["version"].as_i64() {
+                    me["settings"] = now;
+                }
                 drop(me);
                 let sent = |c: &mut Config| {
                     if c.settings.get(n) == Some(on) {
