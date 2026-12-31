@@ -187,6 +187,16 @@ impl App {
         }
     }
 
+    /// One of the settings that the background program keeps. `None` if nobody ever chose, or if
+    /// it does not answer.
+    pub fn setting(&self, name: &str) -> Option<bool> {
+        self.engine(&json!({"do": "status"}))["ok"]["settings"][name].as_bool()
+    }
+    pub fn settle(&self, name: &str, on: bool) -> Result<()> {
+        let a = self.engine(&json!({"do": "set", "name": name, "on": on}));
+        a["error"]["message"].as_str().map_or(Ok(()), |e| Err(e.into()))
+    }
+
     /// Asks the service that works for everybody on this computer. `None` if there is none, or if it does not
     /// answer.
     fn everyone(ask: &Value) -> Option<Value> {

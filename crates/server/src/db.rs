@@ -36,6 +36,8 @@ pub struct Effects {
     pub revoked_devices: HashSet<String>,
     /// Keys whose folders or roles changed.
     pub access: HashSet<String>,
+    /// Keys whose app settings changed.
+    pub settings: HashSet<String>,
     /// Folders added, removed or renamed.
     pub folders: bool,
     pub config: bool,

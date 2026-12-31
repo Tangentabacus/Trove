@@ -224,6 +224,21 @@ impl Engine {
                 std::thread::sleep(Duration::from_millis(500));
             }
         })?;
+        // Apart from the minder, because this may have to wait for the disk or for somebody's own choice.
+        if !e.shared.everyone {
+            let w = Arc::downgrade(&e);
+            std::thread::Builder::new().name("follower".into()).spawn(move || {
+                let mut later: Option<Instant> = None;
+                while let Some(e) = w.upgrade() {
+                    e.welcome();
+                    if later.is_none_or(|t| t <= Instant::now()) {
+                        later = (!e.agree()).then(|| Instant::now() + Duration::from_secs(30));
+                    }
+                    drop(e);
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            })?;
+        }
         Ok(Some(e))
     }
 
@@ -689,7 +704,7 @@ impl Engine {
             "paused": paused, "paused_until": (paused && c.paused_until < i64::MAX).then_some(c.paused_until),
             "folders": folders, "available": available, "news": self.shared.news.json(50),
             "computer": system::computer_name(), "health": health, "moving": moving,
-            "settings": c.settings, "away": self.away(&c),
+            "settings": c.settings, "same_settings": me["settings"].is_object().then_some(!c.own_settings), "away": self.away(&c),
             "speed": self.shared.speed.load(Ordering::Relaxed),
         })
     }
@@ -743,7 +758,15 @@ impl Engine {
                 let _ = folder::claim(&f.path, &f.folder_id, id);
             }
         }
-        self.shared.save(|c| c.server = Some(server)).map_err(wrong)?;
+        self.shared
+            .save(|c| {
+                c.server = Some(server);
+                if !same {
+                    c.known = None;
+                    c.unsent.clear();
+                }
+            })
+            .map_err(wrong)?;
         *lock(&self.key) = l.secret.starts_with("trv_").then_some(l.secret);
         self.connect().map_err(wrong)?;
         // So that the next question has an answer.
@@ -767,7 +790,7 @@ impl Engine {
         let personal: Vec<Value> = system::personal()
             .into_iter()
             .map(|(kind, path)| {
-                let server_name = if label.is_empty() { kind.to_string() } else { format!("{kind} ({label})") };
+                let server_name = personal_name(kind, &label);
                 let there = status["available"].as_array().into_iter().flatten().find(|f| f["name"] == server_name.as_str());
                 let problem = self.check_place(&path, None, false).err();
                 json!({
@@ -873,9 +896,86 @@ impl Engine {
         }
     }
 
+    /// The folders of the server that this computer has not heard of, as IDs and names. `None` if it never
+    /// looked, or cannot know.
+    fn newcomers(&self) -> Option<Vec<(String, String)>> {
+        let me = lock(&self.shared.me).clone();
+        let all = me["access"].as_array()?;
+        let c = lock(&self.shared.config);
+        let new = |id: &str| {
+            c.known.as_ref().is_none_or(|k| !k.contains(id)) && !c.folders.iter().any(|f| f.folder_id == id)
+        };
+        let one = |f: &Value| Some((f["folder_id"].as_str()?.to_string(), f["name"].as_str()?.to_string()));
+        Some(all.iter().filter_map(one).filter(|(id, _)| new(id)).collect())
+    }
+
+    /// Brings folders here that are new on the server (docs/client.md §7). Each gets one try. What does not
+    /// work, or what the user stops later, is only offered from then on.
+    fn welcome(&self) {
+        let first = lock(&self.shared.config).known.is_none();
+        if !first && self.newcomers().is_none_or(|n| n.is_empty()) {
+            return;
+        }
+        // Whoever adds a folder of their own right now is not disturbed.
+        let _one = lock(&self.changing);
+        let Some(new) = self.newcomers() else { return };
+        let first = lock(&self.shared.config).known.is_none();
+        let ids: Vec<String> = new.iter().map(|n| n.0.clone()).collect();
+        if (new.is_empty() && !first)
+            || self.shared.save(|c| c.known.get_or_insert_default().extend(ids)).is_err()
+            || first
+            || !self.wants_new_folders()
+        {
+            return;
+        }
+        let label = lock(&self.shared.config).server.as_ref().map(|s| s.label.clone()).unwrap_or_default();
+        for (id, name) in new {
+            // Another computer's Documents belong into the Documents here, which only the user can decide.
+            if system::personal().iter().any(|(kind, _)| name == personal_name(kind, &label)) {
+                continue;
+            }
+            if crate::shared::has(&id) {
+                continue;
+            }
+            if let Err((_, e)) = self.bring(&id, &name) {
+                self.shared.log(format_args!("{name} is new on the server, but could not be added: {e}"));
+            }
+        }
+    }
+
+    /// The setting as it is going to be: what another computer changed may have arrived with the news of the
+    /// folders, and count for them already.
+    fn wants_new_folders(&self) -> bool {
+        let theirs = lock(&self.shared.me)["settings"]["values"]["new_folders"].as_bool();
+        let c = lock(&self.shared.config);
+        let ours = c.own_settings || c.unsent.contains("new_folders");
+        theirs.filter(|_| !ours).unwrap_or(c.settings.new_folders)
+    }
+
+    /// Adds a folder at the usual place, or beside it if there is something already.
+    fn bring(&self, id: &str, name: &str) -> Reply {
+        let (root, name) = (system::user_dir().join("Trove"), file_name(name));
+        let free = |p: &PathBuf| match fs::read_dir(p) {
+            Ok(mut d) => d.next().is_none(),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound && fs::symlink_metadata(p).is_err(),
+        };
+        let names = std::iter::once(name.clone()).chain((2..100).map(|n| format!("{name} ({n})")));
+        let path = names.map(|n| root.join(n)).find(free);
+        let path = path.ok_or(("place", format!("{} is full of folders with this name", root.display())))?;
+        let done = self.add(&json!({"folder_id": id, "path": path}));
+        if done.is_err() {
+            // Only goes if it is empty.
+            let _ = fs::remove_dir(&path);
+        }
+        done
+    }
+
     /// Connects a folder of the server to a directory here. With `create`, makes it on the server first.
     fn add_folder(&self, v: &Value) -> Reply {
         let _one = lock(&self.changing);
+        self.add(v)
+    }
+    fn add(&self, v: &Value) -> Reply {
         let net = self.net()?;
         let path = PathBuf::from(v["path"].as_str().unwrap_or(""));
         self.check_place(&path, v["folder_id"].as_str(), v["force"] == true)?;
@@ -1068,24 +1168,41 @@ impl Engine {
         Ok(self.status())
     }
 
-    /// Turns one of the settings on or off.
+    /// Turns one of the settings on or off, here and on the user's other computers.
     fn set(&self, name: &str, on: Option<bool>) -> Reply {
         let _one = lock(&self.changing);
         let on = on.ok_or(("invalid", "Say whether it should be on or off".to_string()))?;
-        let mut s = self.shared.settings();
-        let old = s.clone();
-        match name {
-            "storage_sense" => s.storage_sense = on,
-            "notifications" => s.notifications = on,
-            "keep_awake" => s.keep_awake = on,
-            _ => return Err(("invalid", format!("There is no setting \"{name}\""))),
-        }
-        if s == old {
+        if name == "same_settings" {
+            // Whoever joins the others takes what they have.
+            self.shared.save(|c| (c.own_settings, c.unsent) = (!on, BTreeSet::new())).map_err(wrong)?;
             return Ok(json!({}));
         }
+        let mut s = self.shared.settings();
+        if !s.put(name, on) {
+            return Err(("invalid", format!("There is no setting \"{name}\"")));
+        }
+        self.apply(s, Some(name))?;
+        Ok(json!({}))
+    }
+
+    /// Goes by other settings from now on. `mine` is the one that somebody changed on this computer.
+    fn apply(&self, s: Settings, mine: Option<&str>) -> std::result::Result<(), (&'static str, String)> {
+        let old = self.shared.settings();
+        if s == old {
+            return Ok(());
+        }
+        for n in Settings::NAMES.iter().filter(|n| s.get(n) != old.get(n)) {
+            self.shared.log(format_args!("{n} is {}", if s.get(n) == Some(true) { "on" } else { "off" }));
+        }
         let frees = s.storage_sense != old.storage_sense;
-        self.shared.save(|c| c.settings = s).map_err(wrong)?;
-        self.shared.log(format_args!("{name} is {}", if on { "on" } else { "off" }));
+        self.shared
+            .save(|c| {
+                c.settings = s;
+                if !c.own_settings && !self.shared.everyone {
+                    c.unsent.extend(mine.map(String::from));
+                }
+            })
+            .map_err(wrong)?;
         if frees {
             // Windows learns about it when a folder is opened.
             let all = lock(&self.shared.config).folders.clone();
@@ -1093,7 +1210,63 @@ impl Engine {
                 self.reopen(&f.folder_id, |_| Ok(()))?;
             }
         }
-        Ok(json!({}))
+        Ok(())
+    }
+
+    /// Keeps the settings the same on all of the user's computers (docs/client.md §12). The latest change of
+    /// each one counts. Returns whether the server took everything.
+    fn agree(&self) -> bool {
+        if !self.shared.online.load(Ordering::Relaxed) {
+            return true;
+        }
+        let theirs = lock(&self.shared.me)["settings"].clone();
+        let c = lock(&self.shared.config).clone();
+        // An older server does not know them.
+        if c.own_settings || !theirs.is_object() {
+            return true;
+        }
+        let given = |n: &str| theirs["values"][n].as_bool();
+        let usual = Settings::default();
+        // What somebody changed before the server knew any settings counts too.
+        let ours =
+            |n: &&&str| c.unsent.contains(**n) || (given(n).is_none() && c.settings.get(n) != usual.get(n));
+        if let Some(n) = Settings::NAMES.iter().find(ours) {
+            let (Ok(net), Some(on)) = (self.net(), c.settings.get(n)) else { return true };
+            let answer = net.call("PUT", &format!("/api/v1/self/settings/{n}"), &json!({ "on": on }));
+            let Ok(now) = answer else { return false };
+            let _one = lock(&self.changing);
+            let mut me = lock(&self.shared.me);
+            // Unless this is about another server by now.
+            if self.net().is_ok_and(|n| Arc::ptr_eq(&n, &net)) && me.is_object() {
+                // Somebody else's later change may have come in meanwhile.
+                if now["version"].as_i64() >= me["settings"]["version"].as_i64() {
+                    me["settings"] = now;
+                }
+                drop(me);
+                let sent = |c: &mut Config| {
+                    if c.settings.get(n) == Some(on) {
+                        c.unsent.remove(*n);
+                    }
+                };
+                return self.shared.save(sent).is_ok();
+            }
+            return true;
+        }
+        let differs = |n: &&str| given(n).is_some_and(|on| c.settings.get(n) != Some(on));
+        if !Settings::NAMES.iter().any(differs) {
+            return true;
+        }
+        let _one = lock(&self.changing);
+        // Both may have changed while this waited.
+        let theirs = lock(&self.shared.me)["settings"].clone();
+        let c = lock(&self.shared.config).clone();
+        let mut s = c.settings.clone();
+        for n in Settings::NAMES.iter().filter(|n| !c.own_settings && !c.unsent.contains(**n)) {
+            if let Some(on) = theirs["values"][n].as_bool() {
+                s.put(n, on);
+            }
+        }
+        self.apply(s, None).is_ok()
     }
 
     /// The user moved a folder, and says where it is now.
@@ -1185,7 +1358,13 @@ impl Engine {
         let folder = lock(&self.shared.config).folders.iter().find(|f| f.folder_id == id).cloned();
         drop(handle);
         if let Some(f) = folder {
-            self.shared.save(|c| c.folders.retain(|f| f.folder_id != id)).map_err(wrong)?;
+            self.shared
+                .save(|c| {
+                    c.folders.retain(|f| f.folder_id != id);
+                    // It does not come back by itself.
+                    c.known.get_or_insert_default().insert(id.into());
+                })
+                .map_err(wrong)?;
             // Only now, because this takes files away that are online only, and nobody may take that for a
             // deletion.
             self.forget_state(id);
@@ -1220,7 +1399,10 @@ impl Engine {
         *lock(&self.key) = None;
         // The settings are about this computer, whatever server comes next.
         self.shared
-            .save(|c| *c = Config { settings: c.settings.clone(), ..Config::default() })
+            .save(|c| {
+                *c =
+                    Config { settings: c.settings.clone(), own_settings: c.own_settings, ..Config::default() }
+            })
             .map_err(wrong)?;
         self.shared.away.log_out();
         self.connect().map_err(wrong)?;
@@ -1255,6 +1437,11 @@ fn refused(f: Fail) -> (&'static str, String) {
         ),
         Fail::Refused { .. } => ("refused", f.to_string()),
     }
+}
+
+/// What Desktop and so on are called on the server.
+fn personal_name(kind: &str, label: &str) -> String {
+    if label.is_empty() { kind.into() } else { format!("{kind} ({label})") }
 }
 
 /// A directory name from a folder name.
@@ -1299,7 +1486,7 @@ fn answers(net: &Net) -> bool {
 
 /// Asks the server who we are and what we may use.
 fn look_up(shared: &Shared, net: &Net) -> std::result::Result<(), Fail> {
-    let me = net.call("GET", "/api/v1/self", &Value::Null)?;
+    let mut me = net.call("GET", "/api/v1/self", &Value::Null)?;
     let text = |v: &Value| v.as_str().map(String::from);
     let names: HashMap<String, String> = me["access"]
         .as_array()
@@ -1329,7 +1516,14 @@ fn look_up(shared: &Shared, net: &Net) -> std::result::Result<(), Fail> {
             }
         });
     }
-    *lock(&shared.me) = me;
+    let mut old = lock(&shared.me);
+    let version = |v: &Value| v["settings"]["version"].as_i64();
+    // Two answers may overtake each other, and the older one must not undo what somebody just changed.
+    if version(&old) > version(&me) && old["key_id"] == me["key_id"] && me["settings"].is_object() {
+        me["settings"] = old["settings"].take();
+    }
+    *old = me;
+    drop(old);
     shared.tell(None, || Msg::Nudge);
     Ok(())
 }

@@ -28,7 +28,7 @@ HTTP/2 over TLS 1.3 with the device token as a bearer credential. TLS pinning is
 |---|---|---|
 | `head` | `{"folder_id"}` | pulls that folder |
 | `wanted` | `{"folder_id"}` | calls `list_wanted_contents`, as it also does after connecting and once an hour ([storage.md §6](storage.md#6-verification)) |
-| `access` | `{}` | calls `get_self`, because its folders or roles changed |
+| `access` | `{}` | calls `get_self`, because its folders, roles or settings changed |
 | `bye` | `{"reason"}` | for `shutdown`, reconnects; for `revoked`, follows [client.md §4](client.md#4-staying-connected) |
 
 On connecting, the server sends one `head` per readable folder. A comment line every 25 seconds keeps the connection alive. A lost hint does no harm, because devices also pull every 5 minutes, or every 60 seconds while the stream is down.

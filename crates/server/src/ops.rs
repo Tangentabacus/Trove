@@ -456,6 +456,9 @@ ops! {
     // Self, keys and devices
     get_self GET "/api/v1/self", "any", Read, yes, API,
         "Your own key: label, scopes, folders with roles, and the calling device.", "The key and device.", [], R(keys::get_self);
+    put_setting PUT "/api/v1/self/settings/{name}", "any", Low, no, API,
+        "Remember a setting of the app for all computers of your key.", "version and values: all settings of the key.",
+        [p("name", "The app's name for it"), b("on", Flag, "Whether it is on").need()], W(keys::put_setting);
     list_keys GET "/api/v1/keys", "audit.read", Read, yes, API,
         "All keys.", "items.", [], R(keys::list_keys);
     get_key GET "/api/v1/keys/{key_id}", "audit.read", Read, yes, API,

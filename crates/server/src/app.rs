@@ -32,6 +32,8 @@ pub enum Hint {
     Wanted(String),
     /// A key's roles or folders changed, or a device or key ended.
     Access,
+    /// A key's app settings changed.
+    Settings(String),
     /// The address for computers away from home is another one.
     Away,
     Shutdown,
@@ -274,6 +276,9 @@ impl App {
         }
         for f in fx.heads {
             let _ = self.hints.send(Hint::Head(f));
+        }
+        for k in fx.settings {
+            let _ = self.hints.send(Hint::Settings(k));
         }
         if fx.folders || !fx.access.is_empty() || !fx.revoked_devices.is_empty() {
             let mut links = lock(&self.links);
