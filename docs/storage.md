@@ -84,7 +84,7 @@ When a device replaces or deletes a file, the server moves the old one into `ver
 | Within the last 7 days | The last of every hour |
 | Longer ago, up to `retention_days` | The last of every day (UTC) |
 
-Periods go by when a version was saved. The newest old version of a file always stays for the full `retention_days`, and with it the content of a deleted file. This logs `file.purged` with cause `thinned`.
+Periods go by when a version was saved. The last version before an admin changed the file stays as well, if somebody else had made it, so that people can go back to what they had themselves. The newest old version of a file always stays for the full `retention_days`, and with it the content of a deleted file. This logs `file.purged` with cause `thinned`.
 
 **Numbers.** Versions are numbered from 1 by counting the contents in the `change` table, so nothing is stored for it, and files that were there before have numbers too. Renaming, moving and deleting do not count. A number is missing if its version was thinned out, was replaced directly on the disk, or became a conflict copy.
 

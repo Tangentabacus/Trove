@@ -116,6 +116,8 @@ These cover directories too; `data.entry_type` says which. All carry `entry_type
 | `file.downloaded` | Through `download_file` or `open_link`, not by sync | `version_id` |
 | `file.purged` | Content permanently removed | `cause` (`retention`, `thinned`, `request`, `space`), `versions`, `bytes` |
 
+What an admin changes in a folder where its key has no role to do so says "as an admin" in `message` and has `as_admin: true` in `data`.
+
 A `delete` or `move` that is superseded is logged under `file.deleted`, `file.moved` or `file.renamed` with result `superseded` and `data.reason`. A rejected operation is logged under the type it would have had, with result `failed`.
 
 ### Sync

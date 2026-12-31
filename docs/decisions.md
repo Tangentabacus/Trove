@@ -77,9 +77,9 @@ Fixed 4 MiB blocks give parallel, checked, resumable transfer of any file, and t
 ### D10. An admin sees everything
 From the owner, 2026-12-29: the admin should be able to see all users, devices and files. This replaces an earlier rule that kept file contents from admins. That rule protected little, because an admin could always grant itself a role.
 
-The `admin` scope lists, opens and downloads files in every folder. Changing them still needs a role, which an admin can grant itself, so nobody edits or deletes another person's files by accident. Downloads and granted roles are logged. A computer connected with an admin key does not get this, so it neither syncs everybody's files nor gives them away when it is stolen.
+The `admin` scope lists, opens and downloads files in every folder, and downloads are logged. Since 2026-12-31 it changes them too ([D48](#d48-an-admin-works-with-all-files)). A computer connected with an admin key does not get this, so it neither syncs everybody's files nor gives them away when it is stolen.
 
-An AI agent with an admin key can read every file as well. One that should not gets `audit.read`, which shows no file contents. *Simple.*
+An AI agent with an admin key can read and change every file as well. One that should not gets `audit.read`, which shows no file contents. *Simple.*
 
 ### D11. Rolling keeps devices
 Rolling replaces a key's secret. Its devices hold their own tokens and keep syncing, so routine rolling costs nothing. If the key leaked, `revoke_devices: true` cuts all of them off as well, because an attacker may have registered one. The roll response lists the devices so an unfamiliar one stands out. *Simple, secure.*
@@ -315,6 +315,17 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 **The service frees files, not Storage Sense.** Storage Sense belongs to one Windows user, needs that user to be signed in and is off at first, so what happens would depend on who uses the computer. The service is the same for all. Both may free files, under the same mark. *Simple.*
 
 **A choice for each folder, off at first.** A media library that people work in all day and a drop place for footage want opposite things. *Simple.*
+
+### D48. An admin works with all files
+**Adds**, asked for by the owner, 2026-12-31: a fuller file explorer for admins that shows clearly whose files are whose, with a better preview and an editor that other users do not have.
+
+**No role needed.** Before, an admin had to grant itself a role first. That was no protection, only an extra step, and it left admins as members of folders that are not theirs. Now the log and the versions say who it was: what an admin changes in a folder without a role to do so reads "Sam, as an admin, changed …" and has `as_admin` in its data, for everybody who uses the folder.
+
+**People can go back to what they had.** The last version before an admin's change is not thinned out ([storage.md §5](storage.md#5-old-versions-and-trash)). Otherwise an admin who saves twice within an hour would push out the owner's own version after a day. *Durable.*
+
+**Files are never trusted.** An admin's page can do everything, so a file made to attack it would be worth the effort. The preview shows what is in a file as text and never as markup, makes no links, loads nothing that a file names, and reads Office files itself, with limits on what they unpack to. Pictures, films, sound and PDFs go to the browser's own viewers, from addresses with a policy that forbids scripts. An SVG is shown as a picture, where scripts do not run. *Secure.*
+
+**Text only.** The editor changes text files up to 2 MB and keeps their encoding and line ends. Word and Excel files are shown and not changed: writing them without losing what the page does not understand takes a whole office program. *Simple.*
 
 ## What v1 does not sync
 

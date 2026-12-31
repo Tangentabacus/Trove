@@ -48,7 +48,7 @@ export async function explorer(main, me, folders, [id, entry], params, live) {
         e && ['In', h('span.mono', `${folder.name}${now.path}`)],
         !e && ['On the server', h('span.mono', folder.directory)],
         now.mtime && ['File date', moment(now.mtime)],
-        now.changed_at && ['Last change', [moment(now.changed_at), h('div', by(now.changed_by), h('span.small.soft', ` ${now.changed_by.device_name}`))]],
+        now.changed_at && ['Last change', [moment(now.changed_at), h('div', by(now.changed_by), now.changed_by.device_name !== now.changed_by.key_label && h('span.small.soft', ` ${now.changed_by.device_name}`))]],
         old !== null && ['Older versions', old.toLocaleString()],
       ].filter(Boolean).map(([a, b]) => h('tr', h('th', a), h('td', b)))),
       h('h3', 'Who can open it'),

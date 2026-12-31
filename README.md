@@ -206,7 +206,7 @@ There are no accounts and no passwords. A key identifies a person and carries th
 
 | Server scope | Allows |
 |---|---|
-| `admin` | Manage keys, devices, folders and settings, and read every folder |
+| `admin` | Manage keys, devices, folders and settings, and read and change files in every folder |
 | `audit.read` | Read-only view of all metadata and events, without file contents |
 | `config.write` | Change settings |
 | `folders.create` | Create folders |
@@ -215,7 +215,9 @@ There are no accounts and no passwords. A key identifies a person and carries th
 - **Rolling.** A key's secret can be replaced without disconnecting its computers. The old one can stay valid for up to 7 days.
 - **Lost keys.** A person asks for a new key on the sign-in page, and an admin approves it with a six-digit code that the person reads out. If every admin key is lost, run `docker exec trove /trove-server new-admin-key`.
 
-An admin can open every file, and downloads are logged. Make an emergency admin key and lock it away.
+An admin can open and change every file. Downloads and changes are logged, and a change made this way says that it was an admin's. Make an emergency admin key and lock it away.
+
+Admins have a file explorer of their own in the web page. It lists all folders by the person they belong to, searches everybody's files by name, owner, kind, size and time, shows who changed each file last and who can open it, previews Word, Excel, PowerPoint and zip files as well as pictures, films, sound, PDF and text, and edits text files. The text from before an edit stays as an older version.
 
 ## Security
 

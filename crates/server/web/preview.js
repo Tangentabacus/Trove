@@ -387,7 +387,7 @@ export async function edit(e, { saved, note } = {}) {
   if (!was || was.old) return void toast(was ? 'It is in an old encoding, so it can be shown but not changed here.' : 'It is not a text, so it cannot be changed here.', true);
   const ends = was.text.split('\r\n').length - 1, crlf = ends > (was.text.split('\n').length - 1) / 2;
   await dialog(close => {
-    const area = h('textarea.code', { 'aria-label': `Text of ${now.name}`, spellcheck: 'false', wrap: 'off', autocomplete: 'off' });
+    const area = h('textarea.editor', { 'aria-label': `Text of ${now.name}`, spellcheck: 'false', wrap: 'off', autocomplete: 'off' });
     area.value = was.text;
     let good = area.value;
     const dirty = () => area.value !== good;
