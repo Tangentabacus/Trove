@@ -86,6 +86,9 @@ impl Shared {
     pub fn settings(&self) -> Settings {
         lock(&self.config).settings.clone()
     }
+    pub fn folders(&self) -> Vec<Folder> {
+        lock(&self.config).folders.clone()
+    }
     pub fn role(&self, folder: &str) -> Option<String> {
         let me = lock(&self.me);
         let all = me["access"].as_array()?;
@@ -156,9 +159,9 @@ pub struct Engine {
     alone: fs::File,
 }
 
-type Reply = std::result::Result<Value, (&'static str, String)>;
+pub(crate) type Reply = std::result::Result<Value, (&'static str, String)>;
 
-fn wrong(e: impl std::fmt::Display) -> (&'static str, String) {
+pub(crate) fn wrong(e: impl std::fmt::Display) -> (&'static str, String) {
     ("failed", e.to_string())
 }
 
@@ -316,7 +319,7 @@ impl Engine {
         Ok(())
     }
 
-    fn net(&self) -> std::result::Result<Arc<Net>, (&'static str, String)> {
+    pub(crate) fn net(&self) -> std::result::Result<Arc<Net>, (&'static str, String)> {
         let l = lock(&self.link);
         l.as_ref()
             .map(|l| l.net.clone())
@@ -514,6 +517,18 @@ impl Engine {
             "rename" | "settle" | "answer" if !self.may_change(v["folder_id"].as_str().unwrap_or("")) => {
                 Err(("forbidden", "You may only look at this folder".into()))
             }
+            // What an older version holds is no secret from those who can open the file.
+            "versions" => {
+                let mut a = self.handle(v)?;
+                if !self.may_change_at(v) {
+                    a["may_restore"] = false.into();
+                }
+                Ok(a)
+            }
+            "restore_version" if !self.may_change_at(v) => {
+                Err(("forbidden", "You may only look at this folder".into()))
+            }
+            "restore_version" => self.handle(v),
             "health" | "sync" | "rename" | "settle" | "answer" | "ignore" | "ignore_nothing" => {
                 self.handle(v)
             }
@@ -525,6 +540,10 @@ impl Engine {
         c.folders.iter().any(|f| f.key() == id && f.everyone.as_ref().is_some_and(|e| e.change))
     }
 
+    fn may_change_at(&self, v: &Value) -> bool {
+        self.folder_at(Path::new(v["path"].as_str().unwrap_or(""))).is_some_and(|id| self.may_change(&id))
+    }
+
     pub fn handle(&self, v: &Value) -> Reply {
         let text = |n: &str| v[n].as_str().unwrap_or("").to_string();
         match v["do"].as_str().unwrap_or("") {
@@ -533,6 +552,7 @@ impl Engine {
             "health" => {
                 let mut h = self.health();
                 h["notify"] = self.shared.settings().notifications.into();
+                h["roots"] = json!(self.roots());
                 Ok(h)
             }
             "away" => self.set_away(v["on"].as_bool()),
@@ -542,6 +562,9 @@ impl Engine {
                 Ok(json!({}))
             }
             "set" => self.set(&text("name"), v["on"].as_bool()),
+            "versions" => self.versions(Path::new(&text("path"))),
+            "restore_version" => self.restore_version(Path::new(&text("path")), &text("version_id")),
+            "copy_version" => self.copy_version(Path::new(&text("path")), &text("version_id")),
             "rename" => self.fix(&text("folder_id"), Fix::Rename { path: text("path"), name: text("name") }),
             "settle" => {
                 let keep = match v["keep"].as_str() {
@@ -1544,7 +1567,7 @@ fn unclaim(dir: &Path) {
     let _ = fs::remove_dir(own);
 }
 
-fn refused(f: Fail) -> (&'static str, String) {
+pub(crate) fn refused(f: Fail) -> (&'static str, String) {
     match &f {
         Fail::Offline(_) => ("offline", f.to_string()),
         Fail::Stranger => ("stranger", f.to_string()),
@@ -1597,7 +1620,7 @@ impl Shared {
         lock(&self.config).server.as_ref().map(|s| s.device_id.clone())
     }
     /// Tells every place here that belongs to a folder of the server, or to any.
-    fn tell(&self, folder: Option<&str>, m: impl Fn() -> Msg) {
+    pub(crate) fn tell(&self, folder: Option<&str>, m: impl Fn() -> Msg) {
         for (key, t) in lock(&self.tells).iter() {
             if folder.is_none_or(|f| key.split('.').next() == Some(f)) {
                 let _ = t.send(m());

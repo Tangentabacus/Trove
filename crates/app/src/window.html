@@ -63,6 +63,7 @@ input:is([type=checkbox], [type=radio]) { width: 1.15rem; height: 1.15rem; accen
 .problem .sign { width: 1.4rem; height: 1.4rem; margin-top: .05rem; }
 .version { display: flex; gap: .6rem; align-items: center; padding: .5rem 0; border-top: 1px solid var(--line); }
 .version:last-of-type { margin-bottom: .7rem; border-bottom: 1px solid var(--line); }
+.versions .version:first-child { border-top: 0; } .versions .version:last-child { border-bottom: 0; margin-bottom: 0; }
 .moving { padding: .45rem 0; border-top: 1px solid var(--line); }
 .moving:first-child { border: 0; }
 .moving .row { flex-wrap: nowrap; }
@@ -109,6 +110,7 @@ window.answer = (id, a) => {
   waiting.delete(id);
   if (a.error) no?.(Object.assign(new Error(a.error.message), { code: a.error.code })); else ok?.(a.ok);
 };
+window.versionsOf = path => { for (const d of document.querySelectorAll('dialog')) d.dispatchEvent(new Event('cancel')); versions(path); };
 window.pairWith = link => { offered = link; view = null; tick(); };
 
 // ---- Small things
@@ -607,6 +609,37 @@ const away = async () => {
   })();
 };
 
+// Every version of a file that is still there, to look at or bring back. The right-click menu leads here.
+const versions = async (path, said) => {
+  const name = path.split(/[\\/]/).pop(), title = h('h1.path', `Versions of ${name}`), back = () => button('Done', async () => { view = null; await tick(); });
+  if (!said) show('versions', title, h('p.soft', 'Asking your server…'), h('div.row', back()));
+  const mine = main.firstChild;
+  let v;
+  try { v = await ask('versions', { path }); } catch (e) {
+    if (view === 'versions' && main.firstChild === mine) show('versions', title, h('div.note.warn', e.message), h('div.row', button('Try again', () => versions(path), 'main'), back()));
+    return;
+  }
+  // Somebody may have gone elsewhere, or asked about another file.
+  if (view !== 'versions' || main.firstChild !== mine) return;
+  const one = x => {
+    const old = !!x.version_id, about = [size(x.size), [x.key_label, x.device_name].filter(Boolean).join(', '), x.restored_from && `brought back from version ${x.restored_from}`, x.recoverable_until && `kept until ${new Date(x.recoverable_until).toLocaleDateString([], { dateStyle: 'medium' })}`];
+    return h('div.version', h('div.grow', h('div', h('b', x.number ? `Version ${x.number}` : 'Older version'), !old && h('span.tag', { style: 'margin-left:.5rem' }, 'Current'), h('span', { style: 'margin-left:.5rem' }, clock(x.saved_at ?? x.mtime))), h('div.soft.small', about.filter(Boolean).join(' · '))),
+      old && !v.everyone && button('Open', async b => { b.textContent = 'Fetching…'; try { await ask('open_version', { path, version_id: x.version_id }); } finally { b.textContent = 'Open'; } }, 'plain'),
+      old && v.may_restore && (v.current && x.content_hash === v.current.content_hash ? h('span.soft.small', 'Same as now') : button('Restore', async () => {
+        await ask('restore_version', { path, version_id: x.version_id });
+        await versions(path, `Version ${x.number ?? ''} is on its way back. What you had stays here as an older version.`.replace('  ', ' '));
+      })));
+  };
+  show('versions', title, h('p.soft.small.path', path), said && h('div.note', { role: 'status' }, said),
+    v.unsent && h('div.note.warn', 'The file was changed here a moment ago, and that is still on its way to the server. It shows up here once it has arrived.'),
+    h('div.card.versions', { style: 'padding:.3rem 1rem' }, [v.current, ...v.items].filter(Boolean).map(one), !v.items.length && h('p.soft', { style: 'margin:.6rem 0 0' }, 'There are no older versions yet. Trove keeps one whenever the file is saved with changes.')),
+    h('details.small.soft', { style: 'margin-bottom:1rem' }, h('summary', 'Which versions are kept?'),
+      h('p', 'Every save for a day, then the last one of every hour for a week, and of every day after that. Fewer if the server’s disk is nearly full. Numbers skip where versions were left out.')),
+    status?.first_menu === false && h('div.note', h('div.row', h('div.grow.small', 'Do you want this in the first right-click menu, without “Show more options”? Windows asks for an administrator once.'),
+      button('Put it there', async b => { await ask('first_menu', { on: true }); status.first_menu = true; b.closest('.note').replaceChildren('Done. It is in the first menu from now on.'); }))),
+    h('div.row', back(), button('Refresh', () => versions(path), 'plain')));
+};
+
 const settings = s => {
   const choice = (title, text, on, set, more) => {
     const box = h('input', { type: 'checkbox', checked: on, onchange: async () => {
@@ -628,6 +661,7 @@ const settings = s => {
     choice('Notify me when something needs my attention', 'The icon next to the clock shows it either way.', s.settings.notifications, engine('notifications')),
     choice('Keep this computer awake while files are syncing', 'Only while it is plugged in. The screen still turns off.', s.settings.keep_awake, engine('keep_awake')),
     choice('Show new folders on this computer', 'A folder that is added on the server comes here by itself. Its files are listed at once, and each one is downloaded when you open it.', s.settings.new_folders, engine('new_folders')),
+    s.first_menu !== null && s.first_menu !== undefined && choice('Older versions in the first right-click menu', 'If this is off, the entry is under “Show more options”. To turn it on, Windows asks for an administrator once.', s.first_menu, on => ask('first_menu', { on })),
     s.away && h('div.card', { id: 'away' }, h('div.row', h('div.grow', h('b', 'Away from home'), h('div.soft.small', awayWords(s.away))),
       s.away.on ? button('Details', away) : s.away.possible && s.away.works !== true && button('Set up', away))),
     s.update && choice('Always automatically update Trove', 'If this is off, Trove asks before it installs a new version.', s.update.always, on => ask('always_update', { on })),

@@ -212,6 +212,14 @@ A silent device is the case that loses data: the person believes they are protec
 
 **File Explorer.** Windows shows the state of each file in the Status column, and adds "Always keep on this device" and "Free up space" to the right-click menu. Windows sometimes leaves the column out, for example in a window that was open when the folder was added. The engine looks at the Trove folders that Explorer shows, and adds the column where it is missing, once for each folder, so that removing it by hand lasts. Registering a folder also puts it into the sidebar, as "Trove - Files". Open and save windows show it as well, and so does every other file manager that shows Windows' own sidebar entries. Those that draw a list of their own need a favourite set by hand.
 
+**Older versions** is in the right-click menu of every file in Trove's folders. It opens the window with the versions that the server keeps ([storage.md §5](storage.md#5-old-versions-and-trash)). **Open** fetches one and shows it as a read-only copy, and **Restore** makes it the current one, on all computers. What was current stays as an older version.
+
+- **A change that is not on the server yet** would be lost, so Trove refuses to restore a file until it has arrived. New files that were never sent have no versions.
+- **Not offered:** opening older versions in a folder for everyone on a shared computer (§3), because the service would have to hand the file over. Restoring them works, for those who may change the folder.
+- **Copies** are in `%LOCALAPPDATA%\Trove\versions`, and go when another one is opened a day later.
+- **The two menus of Windows 11.** Ordinary entries are only under "Show more options". The first menu takes entries of packages, and an unsigned package needs an administrator once. So the entry starts out under "Show more options", and the list of versions and the settings (§12) offer to move it. The package holds only names. Its library, `trove-menu.dll`, runs in a process of its own and only starts `Trove.exe`. With a signed package the question could go.
+- **Where it is.** The entry is in `HKCU\Software\Classes\*\shell\Trove.Versions`. The window's program keeps the folders in it up to date.
+
 **Storage Sense and automatic freeing.** Two mechanisms work together, because Storage Sense is off by default for most providers and works in days, while a disk can fill in an hour.
 
 | | Storage Sense (Windows) | The engine (Windows and macOS) |
@@ -269,7 +277,7 @@ Version 0.5.0 has both engines for Windows, with the window, tray icon and insta
 
 | Part | How |
 |---|---|
-| Programs | `%LOCALAPPDATA%\Programs\Trove`: `Trove.exe` is the window and icon, `trove-engine.exe` does the syncing, `trove-away.exe` reaches the server from other networks |
+| Programs | `%LOCALAPPDATA%\Programs\Trove`: `Trove.exe` is the window and icon, `trove-engine.exe` does the syncing, `trove-away.exe` reaches the server from other networks, `trove-menu.dll` is the entry in the first right-click menu (§7) |
 | Settings, state, log | `%LOCALAPPDATA%\Trove`. `engine.log` is the place to look when something is odd |
 | Starting | A scheduled task for the user, at sign-in and every 5 minutes if it is not running. The tray icon starts it too |
 | Command line | `trove-engine` without arguments lists what it can do |
@@ -307,7 +315,7 @@ Windows only so far. `Trove.exe` looks for a new release half a minute after it 
 
 ## 12. Settings
 
-**Settings** in the window has a switch for each of these, and nothing else. All but the last are on until somebody turns them off.
+**Settings** in the window has a switch for each of these, and nothing else. All but the last two are on until somebody turns them off.
 
 **They are the same on all of a person's computers.** A change on one is on the others within seconds, or as soon as they are on again. The server keeps them with the key. If two computers change the same setting, the later change to reach the server counts. A setting that was changed before the server knew any goes to the others too, unless one of them was first.
 
@@ -318,6 +326,7 @@ Windows only so far. `Trove.exe` looks for a new release half a minute after it 
 | Notify me when something needs my attention | No notifications. The icon and the window still show problems |
 | Keep this computer awake while files are syncing | It sleeps when Windows says so, and transfers go on afterwards |
 | Show new folders on this computer | Folders that are new on the server are only offered (§7) |
+| Older versions in the first right-click menu | The entry is under "Show more options" (§7). Only on Windows 11, only for this computer, and off until somebody turns it on |
 | Always automatically update Trove | Trove asks before it installs a new version (§11) |
 
 **Away from home** is there too, once the server offers it. It is a sign-in and no switch ([away.md](away.md)).

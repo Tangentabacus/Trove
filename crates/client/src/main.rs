@@ -92,6 +92,11 @@ fn main() {
                 }
             }
             cloud::detach_others(&[]);
+            #[cfg(windows)]
+            {
+                let _ = trove_client::menu::put_back();
+                let _ = trove_client::menu::hide();
+            }
             return;
         }
         ["--version" | "version"] => return println!("trove-engine {VERSION}"),

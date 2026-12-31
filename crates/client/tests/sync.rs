@@ -1198,3 +1198,67 @@ async fn a_good_copy_repairs_the_server() {
     a.feels("ok").await;
     assert_eq!(names(&a.at("")), ["edited.txt", "film.mov", "small.txt"]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn older_versions() {
+    let w = World::new().await;
+    let secret = w.key("Sam's laptop", "editor").await.token;
+    let a = Computer::new(&w, &secret).await;
+    fs::create_dir_all(a.at("Work")).unwrap();
+    let (first, second) = (body(5_000_000, 1), body(10, 2));
+    fs::write(a.at("Work/plan.docx"), &first).unwrap();
+    let there = w.files().join("Work/plan.docx");
+    has(&there, &first, || a.status()).await;
+    a.settled().await;
+    fs::write(a.at("Work/plan.docx"), &second).unwrap();
+    has(&there, &second, || a.status()).await;
+    a.settled().await;
+
+    let path = a.at("Work/plan.docx");
+    let v = a.ask(json!({"do": "versions", "path": path})).await;
+    assert_eq!(
+        (&v["path"], &v["may_restore"], &v["unsent"]),
+        (&json!("Work/plan.docx"), &json!(true), &json!(false))
+    );
+    assert_eq!((&v["current"]["number"], v["items"].as_array().unwrap().len()), (&json!(2), 1));
+    let old = v["items"][0]["version_id"].clone();
+
+    // A copy to look at, twice, and nothing else changes.
+    for _ in 0..2 {
+        let c = a.ask(json!({"do": "copy_version", "path": path, "version_id": old})).await;
+        let c = Path::new(c["path"].as_str().unwrap());
+        assert_eq!(c.file_name().unwrap(), "plan (version 1).docx");
+        assert_eq!(fs::read(c).unwrap(), first);
+    }
+    assert_eq!(fs::read(&path).unwrap(), second);
+
+    a.ask(json!({"do": "restore_version", "path": path, "version_id": old})).await;
+    a.has("Work/plan.docx", &first).await;
+    a.settled().await;
+    let v = a.ask(json!({"do": "versions", "path": path})).await;
+    assert_eq!((&v["current"]["number"], &v["current"]["restored_from"]), (&json!(3), &json!(1)));
+
+    // What the server has not got yet would be lost.
+    a.ask(json!({"do": "pause"})).await;
+    fs::write(&path, "unsent").unwrap();
+    let no = a.try_ask(json!({"do": "restore_version", "path": path, "version_id": old})).await;
+    assert_eq!(no.unwrap_err().0, "unsent");
+    fs::write(a.at("new.txt"), "new").unwrap();
+    for (p, code) in [
+        (a.at("new.txt"), "not_sent"),
+        (a.at("Work"), "invalid"),
+        (a.dir.0.join("home/config.json"), "not_here"),
+    ] {
+        assert_eq!(a.try_ask(json!({"do": "versions", "path": p})).await.unwrap_err().0, code);
+    }
+
+    // Who may only look cannot bring anything back.
+    let secret = w.key("Guest", "viewer").await.token;
+    let b = Computer::new(&w, &secret).await;
+    b.has("Work/plan.docx", &first).await;
+    let v = b.ask(json!({"do": "versions", "path": b.at("Work/plan.docx")})).await;
+    assert_eq!(v["may_restore"], false);
+    let no =
+        b.try_ask(json!({"do": "restore_version", "path": b.at("Work/plan.docx"), "version_id": old})).await;
+    assert_eq!(no.unwrap_err().0, "forbidden");
+}
