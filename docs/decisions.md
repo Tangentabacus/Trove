@@ -326,7 +326,7 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 **For administrators of the computer too.** In many companies people administer their own laptop. They can still break Trove as they can break Windows, but not by a click in Trove. *Simple.*
 
 **The user's own folders are the user's own.** Somebody who installs the ordinary app and connects with a key of their own decides about those. Whether people may install programs is for Windows' own policies. *Simple.*
-### D52. The server says when it is the bottleneck
+### D53. The server says when it is the bottleneck
 
 When syncing is slow, the question is whether the server, the network or a computer is the cause. Trove measures itself and the machine every five seconds, and gives the answer in a sentence ([live.md](live.md)).
 

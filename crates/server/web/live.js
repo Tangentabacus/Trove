@@ -152,8 +152,8 @@ export async function liveView(main, me) {
   };
 
   let hours = 24;
-  const used = async quiet => {
-    const mine = hours, v = await api('GET', `usage?hours=${mine}`, undefined, { quiet });
+  const used = async () => {
+    const mine = hours, v = await api('GET', `usage?hours=${mine}`);
     if (mine !== hours) return;
     const most = Math.max(1, ...v.items.map(i => i.upload_bytes + i.download_bytes)), late = new Date(v.counted_since) - (Date.now() - hours * 3600e3) > 2 * 3600e3;
     const bar = i => {
@@ -166,7 +166,7 @@ export async function liveView(main, me) {
       : h('p.soft', 'Nothing was moved in this time.'), late ? h('p.small.soft', `Counted since ${hours > 48 ? weekday.format(new Date(v.counted_since)) : clock.format(new Date(v.counted_since))}.`) : '');
   };
   const list = h('div');
-  usage.append(h('div.row.between', h('h2', 'Who uses it the most'), choice('Time', [[24, '24 hours'], [168, '7 days'], [720, '30 days']], hours, v => { hours = v; lib.attempt(() => used()); })), list);
+  usage.append(h('div.row.between', h('h2', 'Who uses it the most'), choice('Time', [[24, '24 hours'], [168, '7 days'], [720, '30 days']], hours, v => { hours = v; lib.attempt(used); })), list);
 
   // What needs somebody, in the same words as on the Overview.
   const issues = async () => {
@@ -174,8 +174,8 @@ export async function liveView(main, me) {
     const n = notes.length + held.length;
     trouble.replaceChildren(h('div.card.trouble', h('h2', 'Needs attention'), n ? [notes.map(([c, t]) => h(`div.note.said${c ? '.' + c : ''}`, sign('attention'), h('div.grow', t))), held.length > 0 && h('p', h('a', { href: '#/server' }, `${count(held.length, 'mass change')} ${held.length === 1 ? 'waits' : 'wait'} for your answer`))] : h('div.row', sign('ok'), 'No computer and no folder has a problem.')));
   };
-  const recent = async quiet => {
-    const { items } = await api('GET', 'events?type=file.*&limit=8', undefined, { quiet });
+  const recent = async () => {
+    const { items } = await api('GET', 'events?type=file.*&limit=8');
     if (items[0]?.id === latest) return;
     latest = items[0]?.id;
     news.replaceChildren(h('div.row.between', h('h2', 'Latest changes'), h('a', { href: '#/activity' }, 'All activity')), ...(items.length ? items.map(e => h('div.row.latest', h('span.grow', e.message), h('span.small.soft', ago(e.at)))) : [h('p.soft', 'Nothing has changed yet.')]));
@@ -194,8 +194,7 @@ export async function liveView(main, me) {
   draw();
   await Promise.all([used(), issues(), recent()]);
 
-  // Goes on for as long as the page is open, and rests while nobody can see it. `quiet` says that nobody asked,
-  // so that an open page does not count as somebody at work.
+  // Goes on for as long as the page is open, and rests while nobody can see it.
   (async () => {
     for (let n = 1; main.isConnected; n++) {
       await lib.wait(first.every_seconds * 1000);
@@ -204,13 +203,13 @@ export async function liveView(main, me) {
       try {
         // After a pause there is a hole to fill.
         const hole = !hour.length || Date.now() - new Date(hour.at(-1).at) > 20000;
-        const v = await api('GET', `load${hole ? '?history=hour' : ''}`, undefined, { tries: 1, quiet: true });
+        const v = await api('GET', `load${hole ? '?history=hour' : ''}`, undefined, { tries: 1 });
         if (hole) hour = v.history;
         else if (v.now && v.now.at !== hour.at(-1).at) hour = [...hour.slice(-719), v.now];
         show(v);
-        if (n % 60 === 0 && range === 'day') day = (await api('GET', 'load?history=day', undefined, { quiet: true })).history;
+        if (n % 60 === 0 && range === 'day') day = (await api('GET', 'load?history=day')).history;
         draw();
-        if (n % 6 === 0) await Promise.all([used(true), issues(), recent(true)]);
+        if (n % 6 === 0) await Promise.all([used(), issues(), recent()]);
       } catch (e) {
         if (!e.code && e.name !== 'AbortError') console.error(e);
         verdict.replaceChildren(h('div.note.warn.said', sign('attention'), h('div.grow', `These figures are old. ${words(e)}`)));
