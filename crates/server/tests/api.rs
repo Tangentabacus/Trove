@@ -1001,6 +1001,12 @@ async fn damage_is_noticed_and_healed() {
     let (_, needed) = c.upload(&w.folder, b"precious").await;
     assert_eq!(needed, json!([[0, 0]]));
     until("it is healed", || fs::read(&file).is_ok_and(|d| d == b"precious")).await;
+    // The file is in place a moment before that is written down.
+    let written = "SELECT count(*) FROM event WHERE type='server.file_healed'";
+    until("the healing is written down", || {
+        app.db.read(|c| Ok(c.query_row(written, [], |r| r.get::<_, i64>(0))?)).unwrap() == 1
+    })
+    .await;
     assert_eq!(c.get(&w.at("/wanted")).await["contents"], json!([]));
     let e = w.admin.get("/api/v1/events?type=server.*").await;
     let kinds: Vec<_> = e["items"].as_array().unwrap().iter().map(|e| e["type"].as_str().unwrap()).collect();
