@@ -29,13 +29,13 @@ If the response to a change is lost, sending it again could undo what someone di
 - A repeat by the same key returns the stored outcome and changes nothing. That holds for recursive deletes as a whole.
 - The same ULID with a different method, path, query or body gets `request_reused`.
 - A ULID whose built-in time is more than 7 days old gets `request_expired`, so even a very late repeat cannot run.
-- Secrets are never stored. A repeated `create_key`, `roll_key`, `register_device` or `create_handoff` returns the result without its secret; if the first response was lost, roll the key or register again.
+- Secrets are never stored. A repeated `create_key`, `roll_key`, `create_super_admin`, `confirm_code`, `register_device` or `create_handoff` returns the result without its secret; if the first response was lost, roll the key or register again.
 
 The dashboard, the client and official tools must always send it. Scripts may leave it out, and must then check the current state before retrying. `submit_ops` has its own protection ([protocol.md §6.1](protocol.md#61-batches)), and repeating `begin_uploads`, `upload_blocks` or `report_status` is harmless, so these ignore the header.
 
 ## 2. Reading the tables
 
-**Who**: `public`; `any` (every valid credential); a role (`viewer`, `editor`, `owner`), meaning at least that role on the folder; a scope. `admin` always satisfies the other scopes. It also satisfies every role, on every folder. What changes files that way has `as_admin: true` in the data of its event.
+**Who**: `public`; `any` (every valid credential); a role (`viewer`, `editor`, `owner`), meaning at least that role on the folder; a scope. `admin` always satisfies the other scopes. It also satisfies every role, on every folder. What changes files that way has `as_admin: true` in the data of its event. `super` is the super admin alone, and each of these takes a code from its phone ([keys.md §11](keys.md#11-codes-from-a-phone)). Some requests of other operations are left to it as well; [keys.md §2](keys.md#the-super-admin) lists them all.
 
 **Danger**
 
@@ -64,22 +64,22 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `get_config` | `GET /api/v1/config` | audit.read | read | yes | `api.called` |
 | `update_config` | `PATCH /api/v1/config` | config.write | high | yes | `config.updated` |
 | `get_away` | `GET /api/v1/away` | admin | read | no | `api.called` |
-| `update_away` | `PATCH /api/v1/away` | admin | high | no | `config.updated` |
+| `update_away` | `PATCH /api/v1/away` | super | high | no | `config.updated` |
 | `create_snapshot` | `POST /api/v1/snapshot` | admin | low | yes | `server.snapshot` |
 | `get_alerts` | `GET /api/v1/alerts` | admin | read | yes | `api.called` |
 | `update_alerts` | `PATCH /api/v1/alerts` | admin | high | no | `config.updated` |
 | `test_alerts` | `POST /api/v1/alerts/test` | admin | low | yes | `server.alert` |
 | `get_backup` | `GET /api/v1/backup` | audit.read | read | yes | `api.called` |
-| `set_backup` | `PUT /api/v1/backup` | admin | high | no | `config.updated` |
-| `remove_backup` | `DELETE /api/v1/backup` | admin | high | yes | `config.updated` |
+| `set_backup` | `PUT /api/v1/backup` | super | high | no | `config.updated` |
+| `remove_backup` | `DELETE /api/v1/backup` | super | high | yes | `config.updated` |
 | `run_backup` | `POST /api/v1/backup/run` | admin | low | yes | `server.backup` |
-| `restore_backup` | `POST /api/v1/backup/restore` | admin | high | no | `server.restored` |
+| `restore_backup` | `POST /api/v1/backup/restore` | super | high | no | `server.restored` |
 | `check_restore` | `POST /api/v1/setup/backup` | public, with setup code | read | no | none |
 | `run_restore` | `POST /api/v1/setup/restore` | public, with setup code | high | no | `server.restored` |
 
 - `get_health` returns `{"status": "ok" | "setup_required", "version", "api": ["v1"]}`.
 - `check_setup` takes `code`. It returns the checks with their results, the places files could live with their free space, and a suggested value for every answer `run_setup` takes.
-- `run_setup` takes `code`, `label`, and optionally `server_name`, `address`, `library`, `folder` (a new name, or a `directory` to adopt), `retention_days` and `min_free_bytes`. Anything left out gets the suggested value. It returns the same as `create_key`.
+- `run_setup` takes `code`, `label`, and optionally `server_name`, `address`, `library`, `folder` (a new name, or a `directory` to adopt), `retention_days` and `min_free_bytes`. Anything left out gets the suggested value. It returns the same as `create_key` for the first user, who is an admin, and the `super_admin_key`.
 - `get_status` returns uptime, disk use and free space, counts of keys, devices, folders and files, space used by old versions, the last snapshot and scrub, damaged files, missing folders, silent devices, open issues, the number of `denied` and `failed` events in the last 24 hours, `problems` ([alerts.md §1](alerts.md#1-problems)), `array_bytes` (all data disks of an Unraid array, else null), and `away` with its `state` and `expires_at`.
 - `get_away` tells how access from other networks goes ([away.md](away.md)): `on`, `state` (`off`, `unavailable`, `starting`, `sign_in`, `approve` or `on`), `why_not`, `address`, `name`, `account`, `expires_at`, `sign_in_url` and `trouble`.
 - `update_away` takes `on`, and `sign_in` to ask for a new `sign_in_url`. It returns the same as `get_away`. Neither is offered to agents, because whoever opens the sign-in link takes the server into their own network.
@@ -95,6 +95,8 @@ The dashboard, the client and official tools must always send it. Scripts may le
 |---|---|---|---|---|---|
 | `get_self` | `GET /api/v1/self` | any | read | yes | `api.called` |
 | `put_setting` | `PUT /api/v1/self/settings/{name}` | any | low | no | `api.called` |
+| `get_challenge` | `GET /api/v1/self/challenge` | any, with a device token | read | no | none |
+| `prove_device` | `POST /api/v1/self/proof` | any, with a device token | low | no | `device.chip` |
 | `list_keys` | `GET /api/v1/keys` | audit.read | read | yes | `api.called` |
 | `get_key` | `GET /api/v1/keys/{key_id}` | audit.read | read | yes | `api.called` |
 | `create_key` | `POST /api/v1/keys` | admin | high | yes | `key.created` |
@@ -113,19 +115,29 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `get_device` | `GET /api/v1/devices/{device_id}` | any | read | yes | `api.called` |
 | `update_device` | `PATCH /api/v1/devices/{device_id}` | any | low | yes | `device.updated` |
 | `revoke_device` | `DELETE /api/v1/devices/{device_id}` | any | high | yes | `device.revoked` |
+| `reset_chip` | `DELETE /api/v1/devices/{device_id}/chip` | admin | high | yes | `device.chip` |
 | `create_handoff` | `POST /api/v1/handoff` | any | low | no | `api.called` |
+| `rename_group` | `POST /api/v1/groups/rename` | admin | low | yes | `key.updated` |
+| `create_super_admin` | `POST /api/v1/super-admin` | admin | high | no | `key.created` |
+| `begin_code` | `POST /api/v1/self/code` | any | low | no | `api.called` |
+| `confirm_code` | `POST /api/v1/self/code/confirm` | any | low | no | `key.code` |
+| `remove_code` | `DELETE /api/v1/keys/{key_id}/code` | any | high | no | `key.code` |
 
-- `get_self` returns the key's ID, label and scopes, its folders with roles, the calling device, `away`: the `address` for other networks, or null, and `settings`: the key's app settings as `values`, with a `version` that grows with every change.
+- `get_self` returns the key's ID, label, scopes and `role` (`super`, `admin` or `user`), whether the server has a `super_admin`, since when the key asks for codes (`code_since`) and how many `recovery_codes_left`, its folders with roles, the calling device, `away`: the `address` for other networks, or null, and `settings`: the key's app settings as `values`, with a `version` that grows with every change.
 - `put_setting` takes `on`. The server only keeps the settings and does not know what they mean ([client.md §12](client.md#12-settings)).
 - `create_key` takes `label`, `scopes` (default none) and `access`, a list of `{folder_id, role}`. It returns the key, its `secret` and a `pairing_link`. This, `roll_key` and `claim_key` are the only times a secret is shown.
 - `request_key`, `claim_key` and the other three are the way back for somebody who lost their key ([keys.md §3](keys.md#3-lifecycle-of-a-key)). `request_key` takes `name` and returns a `token` and a `code`. `claim_key` takes the `token` and returns `state`: `waiting`, or `approved` with the new `secret`. `approve_key_request` takes `key_id` and the `code`, which `list_key_requests` never shows.
-- `update_key` takes `label` and `scopes`.
+- `update_key` takes `label`, `scopes`, `color` and `group`. The color is one of `teal`, `blue`, `indigo`, `purple`, `pink`, `red`, `orange`, `amber`, `green` and `slate`; null goes back to the one picked for the key. A group is a word that several keys share, and is there as long as one has it. `rename_group` takes `from` and `to`, and with null dissolves the group.
+- `create_super_admin` is for a server from before 0.7, which has none. The first call returns a key and changes nothing. The second, with that `key`, puts it in force.
+- `begin_code` returns `secret`, `uri` and `qr`, the rows of the QR code as text of 0 and 1. `confirm_code` takes `code`, six digits or a recovery code. It turns codes on and then returns the `recovery_codes`, or answers an earlier `code_required` ([keys.md §11](keys.md#11-codes-from-a-phone)). `remove_code` turns them off, for the key itself or, by an admin, for somebody else.
 - `create_deploy_link` returns the `link` that sets up any number of computers with a key ([keys.md §4](keys.md#4-lifecycle-of-a-device)). A key shows since when it has one as `deploy_link_since`.
 - `create_handoff` takes `kind` (`browser` or `sync`) and returns a one-time link ([keys.md §4](keys.md#4-lifecycle-of-a-device)).
 - `revoke_device` takes `keep_added` (default false): whether devices added through this one survive.
 - `roll_key` takes `grace_seconds` and `revoke_devices`; see [keys.md §3](keys.md#3-lifecycle-of-a-key).
-- `get_key` includes when the key was last used and its devices.
-- `register_device` takes `kind` (`sync` or `browser`), `name`, `shared` (default false), `platform` and `app_version`. It returns the device and its `token`.
+- `get_key` includes when the key was last used, since when it has its secret, its devices, what is shared with it one by one (`shared_with`) and what it shares (`shares`).
+- `register_device` takes `kind` (`sync` or `browser`), `name`, `shared` (default false), `platform`, `app_version` and `replaces`: the token that this computer had before, whose device is then cut off if it belongs to the same key. It returns the device and its `token`. With a key that asks for codes it also takes `code`, or `known_browser`: what this browser got the last time it gave a code.
+- A page that somebody uses sends the header `X-Trove-Used: 1` with what it asks for. Only this keeps the super admin signed in.
+- `get_challenge` and `prove_device` are how the app shows with the computer's security chip which computer it is, and `reset_chip` makes the server forget that chip ([keys.md §10](keys.md#10-security-chips)). A device shows since when it has one as `chip_since`.
 - Device operations cover the caller's own devices. `list_devices` and `get_device` cover all devices with `audit.read`; `update_device` and `revoke_device` do with `admin`. `list_devices` filters by `key_id` and `folder_id`.
 - A device includes when it was last seen, its address, and per folder its lag, pause state and issues.
 - A `sync` device's token cannot call `revoke_device` on other devices, so a stolen laptop cannot cut off the rest.
@@ -153,10 +165,10 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `set_share` | `PUT /api/v1/folders/{folder_id}/entries/{entry_id}/shares/{key_id}` | owner or admin | high | yes | `share.set` |
 | `remove_share` | `DELETE /api/v1/folders/{folder_id}/entries/{entry_id}/shares/{key_id}` | owner or admin | high | yes | `share.removed` |
 
-- `list_folders` returns folders the key has a role on, or all of them with `audit.read`.
+- `list_folders` returns folders the key has a role on, or all of them with `audit.read`. These then have `people`: who has a role, each with name, color and group.
 - `get_folder` returns size, file count, health (devices behind, open issues, damaged files, whether its disk is present) and each device's lag.
 - `list_directories` lists directories that are not synced yet: those in the library, and in a container also whatever else is mounted. `name` is what to call one, and `host` the system Trove runs on, for wording advice.
-- `create_folder` takes `name` and makes the caller its owner. With `directory`, it adopts an existing directory in place. That needs `admin`, because it gives access to files already there.
+- `create_folder` takes `name` and makes the caller its owner, or as an admin the key in `owner`. The super admin has no files, so its folders belong to nobody until it says to whom. With `directory`, it adopts an existing directory in place. That needs `admin`, because it gives access to files already there.
 - `remove_folder` stops syncing a folder. All files stay where they are, on the server and on every device. Old versions and trash go after `retention_days`. Adding it back means adopting the directory, after which devices join it again.
 - `list_holds` returns the mass changes that wait for an answer ([protocol.md §6.5](protocol.md#65-mass-changes)): `hold_id`, folder, device, `kind` (`damaged`, `changed` or `deleted`), the number of `files` and up to 20 `paths`. A key sees those of its own computers and of the folders it owns, and an admin sees all.
 - `answer_hold` takes `answer`: `undo` puts the files back, and `allow` lets the change through.
@@ -243,6 +255,7 @@ Filters, paging and visibility are in [events.md](events.md#4-who-sees-what).
 | `tls_names` | `[]` | Extra names and addresses for the certificate |
 | `trusted_proxies` | `[]` | Addresses whose forwarded headers are believed |
 | `mdns` | true | Announce the server on the local network |
+| `chip_check` | on | Whether computers prove with their security chip which one they are: `off`, `on` for those that have one, or `required` ([keys.md §10](keys.md#10-security-chips)) |
 
 Changes apply at once. A few things are needed before the API is up, so they are environment variables: `TROVE_DATA` (`/data`), `TROVE_LISTEN` (`0.0.0.0:8443`), `TROVE_SETUP_CODE`, `TROVE_PLAIN_HTTP` ([keys.md §7](keys.md#7-tls-and-trust)), `TROVE_BACKUP`, a directory to offer for backups that is not a disk of its own ([storage.md §8](storage.md#8-backup-and-restore)), and those in [away.md §6](away.md#6-settings-and-limits).
 
@@ -253,8 +266,14 @@ Changes apply at once. A few things are needed before the API is up, so they are
 | `invalid_request` | 400 | Malformed or out of range; `message` names the field |
 | `block_mismatch` | 400 | Block data does not match its hash |
 | `unauthorized` | 401 | Missing, unknown, expired or revoked credential |
+| `session_expired` | 401 | The hour since the computer proved itself is over; prove it again |
 | `forbidden` | 403 | The credential is valid and lacks the scope or role |
 | `device_token_required` | 403 | This operation needs a device token, not a key secret |
+| `chip_required` | 403 | This server only accepts computers with a security chip |
+| `chip_wrong` | 403 | Signed by another security chip than the one this computer was connected with |
+| `code_required` | 403 | A code from the key owner's phone is needed first |
+| `code_setup_required` | 403 | The super admin has to set up codes from a phone before the first sign-in |
+| `code_wrong` | 403 | The code from the phone is wrong or too old |
 | `setup_code_wrong` | 403 | |
 | `not_found` | 404 | Does not exist, or the caller may not see it |
 | `setup_done` | 409 | The server already has a key |

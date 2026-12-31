@@ -7,12 +7,14 @@ use crate::{
     auth::{Caller, Who},
     away,
     backup::api as backup,
+    chip, codes,
+    config::ChipCheck,
     db::Tx,
     error::{ApiError, Result},
     event::Actor,
     events, files, folders, guard, guide,
     http::{Body, Response},
-    keys, mcp, rewind, setup, shares, status, stream, transfer,
+    keys, mcp, rewind, setup, shares, status, stream, superadmin, transfer,
 };
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -97,6 +99,8 @@ pub struct Call {
     pub now: i64,
     /// Set when the request names a share instead of a folder. `folder_id` is the real folder by then.
     pub scope: Option<shares::Scope>,
+    /// It used up a code from the super admin's phone.
+    pub coded: bool,
 }
 
 impl Call {
@@ -366,7 +370,7 @@ ops! {
         "First run only: what the server found, and a suggested answer for everything run_setup takes.", "checks, places and suggested.",
         [b("code", Text, "The setup code from the server's log").need()], R(setup::check_setup);
     run_setup POST "/api/v1/setup", "public, with setup code", High, no, "key.created",
-        "First run only: apply the settings, create the first folder and an admin key.", "The same as create_key.",
+        "First run only: apply the settings, create the first folder, a key for the first user, who is an admin, and one for the super admin.", "The same as create_key, for the first user, and super_admin_key.",
         [b("code", Text, "The setup code from the server's log").need(),
          b("label", Text, "Who or what the first key is for").need(),
          b("server_name", Text, "The server's name"),
@@ -400,12 +404,13 @@ ops! {
          b("silent_after_days", Whole(1, 3650), "Log device.silent for a device not heard from for this long"),
          b("tls_names", Texts, "Extra names and addresses for the certificate"),
          b("trusted_proxies", Texts, "Addresses whose forwarded headers are believed"),
-         b("mdns", Flag, "Announce the server on the local network")], W(status::update_config);
+         b("mdns", Flag, "Announce the server on the local network"),
+         b("chip_check", OneOf(ChipCheck::NAMES), "Whether computers prove with their security chip (TPM) which one they are: off, on for those that have one, or required, which refuses all others")], W(status::update_config);
     get_away GET "/api/v1/away", "admin", Read, no, API,
         "Whether computers can reach the server away from home, through its own Tailscale.",
         "state (off, starting, sign_in, approve, on or unavailable), on, why_not, address, name, account, expires_at, sign_in_url and trouble.",
         [], R(away::get_away);
-    update_away PATCH "/api/v1/away", "admin", High, no, "config.updated",
+    update_away PATCH "/api/v1/away", "super", High, no, "config.updated",
         "Turn access away from home on or off, or ask for a new sign_in_url. Whoever opens that address takes the server into their Tailscale network.",
         "The same as get_away.",
         [b("on", Flag, "Whether the server joins the owner's Tailscale network. Turning it off also signs it out there"),
@@ -430,18 +435,18 @@ ops! {
     get_backup GET "/api/v1/backup", "audit.read", Read, yes, API,
         "The backup of all files to a second place: where, how the last one went, whether it could be read back, and disks that could be used.",
         "One object with all of it. target is null when no backup is set up.", [], R(backup::get_backup);
-    set_backup PUT "/api/v1/backup", "admin", High, no, "config.updated",
+    set_backup PUT "/api/v1/backup", "super", High, no, "config.updated",
         "Choose where all files are backed up every night, and start the first backup. Unless it is encrypted, whoever can read that place can read every file.",
         "The same as get_backup.",
         [KIND, PLACE, ENDPOINT, REGION, BUCKET, PREFIX, ACCESS_KEY, SECRET_KEY,
          b("keep_days", Whole(1, 3650), "How long replaced and deleted files stay in the backup; default 90"),
          b("encrypted", Flag, "Encrypt files and names. Default as before, and at first no. Turning it on or off starts a new backup beside the old one"),
          b("password", Text, "For an encrypted backup: at least 12 characters. Later, a new password for it. Without the password, nobody can open the backup")], Raw(backup::set_backup);
-    remove_backup DELETE "/api/v1/backup", "admin", High, yes, "config.updated",
+    remove_backup DELETE "/api/v1/backup", "super", High, yes, "config.updated",
         "Stop making backups. What is in the backup stays there.", "Nothing.", [], W(backup::remove_backup);
     run_backup POST "/api/v1/backup/run", "admin", Low, yes, "server.backup",
         "Start a backup now, without waiting for the night.", "started.", [], R(backup::run_backup);
-    restore_backup POST "/api/v1/backup/restore", "admin", High, no, "server.restored",
+    restore_backup POST "/api/v1/backup/restore", "super", High, no, "server.restored",
         "Go back to the last backup: users, computers, folders and settings become what they were then, and folders whose disk is lost get their files back. Files that are there stay. The server restarts.",
         "restarting.", [], Raw(backup::restore_backup);
     check_restore POST "/api/v1/setup/backup", "public, with setup code", Read, no, "none",
@@ -459,6 +464,15 @@ ops! {
     put_setting PUT "/api/v1/self/settings/{name}", "any", Low, no, API,
         "Remember a setting of the app for all computers of your key.", "version and values: all settings of the key.",
         [p("name", "The app's name for it"), b("on", Flag, "Whether it is on").need()], W(keys::put_setting);
+    get_challenge GET "/api/v1/self/challenge", "any, with a device token", Read, no, "none",
+        "For the app on a computer: something to sign with the computer's security chip.", "check (whether this server wants proof), known (whether it knows this computer's chip) and challenge, good for a minute.",
+        [], R(chip::get_challenge);
+    prove_device POST "/api/v1/self/proof", "any, with a device token", Low, no, "device.chip",
+        "For the app on a computer: prove with its security chip which computer it is. The first time, this ties the computer to the chip.",
+        "token, which the computer uses for everything else, and expires_in, in seconds.",
+        [b("challenge", Text, "From get_challenge").need(),
+         b("signature", Text, "ECDSA P-256 with SHA-256, as r and s of 32 bytes each, in hexadecimal").need(),
+         b("public_key", Text, "The first time: the chip's key, as 65 bytes in hexadecimal")], W(chip::prove_device);
     list_keys GET "/api/v1/keys", "audit.read", Read, yes, API,
         "All keys.", "items.", [], R(keys::list_keys);
     get_key GET "/api/v1/keys/{key_id}", "audit.read", Read, yes, API,
@@ -470,8 +484,27 @@ ops! {
          b("scopes", Scopes, "Server-wide permissions; default none"),
          b("access", Access, "Folders it may use")], W(keys::create_key);
     update_key PATCH "/api/v1/keys/{key_id}", "admin", High, yes, "key.updated",
-        "Change a key's label or scopes.", "The key.",
-        [KEY, b("label", Text, "New label"), b("scopes", Scopes, "The complete new list of scopes")], W(keys::update_key);
+        "Change a key's label, scopes, color or group.", "The key.",
+        [KEY, b("label", Text, "New label"), b("scopes", Scopes, "The complete new list of scopes. Only the super admin can add or take away admin"),
+         b("color", OneOf(keys::COLORS), "The color that people see it in; null picks one").or_null(),
+         b("group", Text, "The group it is listed in, such as Office; null for none").or_null()], W(keys::update_key);
+    rename_group POST "/api/v1/groups/rename", "admin", Low, yes, "key.updated",
+        "Rename a group of keys, or with null as the new name, dissolve it. The keys stay as they are. A group is there as long as a key is in it.", "changed, how many keys.",
+        [b("from", Text, "The group").need(), b("to", Text, "Its new name").need().or_null()], W(keys::rename_group);
+    create_super_admin POST "/api/v1/super-admin", "admin", High, no, "key.created",
+        "On a server from before 0.7, which has no super admin yet. Without key, returns a new key and changes nothing. With that key, puts it in force; admins then cannot do what is left to the super admin.",
+        "secret and created.",
+        [b("key", Text, "The key from the first call, to show that it was kept")], W(superadmin::create_super_admin);
+    begin_code POST "/api/v1/self/code", "any", Low, no, API,
+        "Start asking for codes from an authenticator app for your key. Nothing changes until confirm_code, or the super admin's first sign-in, has shown one.",
+        "secret, uri and qr, the rows of its QR code.", [], R(codes::begin_code);
+    confirm_code POST "/api/v1/self/code/confirm", "any", Low, no, "key.code",
+        "Show a code from the phone in an open page: to turn codes on, or because an operation answered code_required.",
+        "recovery_codes, when codes were turned on just now. Each works once in place of the phone.",
+        [b("code", Text, "The six digits, or a recovery code").need()], W(codes::confirm_code);
+    remove_code DELETE "/api/v1/keys/{key_id}/code", "any", High, no, "key.code",
+        "Stop asking for codes for your own key, or as an admin for somebody who lost their phone. The super admin sets them up again at the next sign-in.", "The key.",
+        [KEY], W(codes::remove_code);
     roll_key POST "/api/v1/keys/{key_id}/roll", "admin", High, yes, "key.rolled",
         "Replace a key's secret. The old one stops working now, or after grace_seconds. Devices keep syncing unless revoke_devices is true.",
         "The new secret, once. Give it to the person and do not store or repeat it.",
@@ -504,7 +537,10 @@ ops! {
          b("name", Text, "Its name").need(),
          b("shared", Flag, "Whether several people use this computer; default false"),
          b("platform", Text, "Operating system"),
-         b("app_version", Text, "Version of the client")], W(keys::register_device);
+         b("app_version", Text, "Version of the client"),
+         b("replaces", Text, "The token that this computer had before. If it belongs to the same key, that device is cut off"),
+         b("code", Text, "With a key that asks for codes: the six digits from the phone, or a recovery code"),
+         b("known_browser", Text, "What this browser got when it last gave a code, so that it is not asked again")], W(keys::register_device);
     list_devices GET "/api/v1/devices", "any", Read, yes, API,
         "Devices with their state, lag and issues. Your own, or all with audit.read.", "items.",
         [q("key_id", Text, "Only devices of this key"), q("folder_id", Text, "Only devices that sync this folder")], R(keys::list_devices);
@@ -516,6 +552,9 @@ ops! {
     revoke_device DELETE "/api/v1/devices/{device_id}", "any", High, yes, "device.revoked",
         "Cut one device off from the server, and devices added through it. Files already on it stay there.", "The IDs of the devices cut off.",
         [DEVICE, q("keep_added", Flag, "Leave devices that were added through this one; default false")], W(keys::revoke_device);
+    reset_chip DELETE "/api/v1/devices/{device_id}/chip", "admin", High, yes, "device.chip",
+        "Forget the security chip of a computer, after a repair for example. It connects by itself with the chip it has now. Until then its token alone is enough, so cut the computer off instead if it may have been stolen or copied.", "The device.",
+        [DEVICE], W(chip::reset_chip);
     create_handoff POST "/api/v1/handoff", "any", Low, no, API,
         "Make a one-time link that adds a browser or a computer to your key.", "link, code and expires_at.",
         [b("kind", OneOf(&["browser", "sync"]), "What the link is for").need()], W(keys::create_handoff);
@@ -530,7 +569,8 @@ ops! {
     create_folder POST "/api/v1/folders", "folders.create", Low, yes, "folder.created, access.set",
         "Create a folder, which you then own. With directory, start syncing an existing directory in place; that needs admin.", "The folder.",
         [b("name", Text, "Its name").need(),
-         b("directory", Text, "An existing directory from list_directories. Nothing in it is copied or moved")], W(folders::create_folder);
+         b("directory", Text, "An existing directory from list_directories. Nothing in it is copied or moved"),
+         b("owner", Text, "The key that owns it instead of you; needs admin")], W(folders::create_folder);
     update_folder PATCH "/api/v1/folders/{folder_id}", "owner or admin", Low, yes, "folder.updated",
         "Rename a folder. The directory on disk keeps its name.", "The folder.",
         [FOLDER, b("name", Text, "The new name").need()], W(folders::update_folder);

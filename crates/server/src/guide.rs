@@ -67,10 +67,10 @@ fn input_schema(o: &Operation) -> Value {
 }
 
 /// Whether a key could use an operation at all.
-fn usable(o: &Operation, w: &Caller, roles: &[String]) -> bool {
+fn usable(o: &Operation, w: &Caller, roles: &[String], may: bool) -> bool {
     let need = o.who.0.split(',').next().unwrap_or("");
     need.split(" or ").any(|p| match auth::role_rank(p) {
-        0 => p == "any" || w.has(p),
+        0 => p == "any" || w.has(p) || (p == crate::superadmin::SCOPE && may),
         rank => w.admin() || roles.iter().any(|r| auth::role_rank(r) >= rank),
     })
 }
@@ -79,9 +79,10 @@ fn usable(o: &Operation, w: &Caller, roles: &[String]) -> bool {
 pub fn tools(w: &Caller, c: &Connection, extra: bool) -> Result<Vec<Value>> {
     let mut roles: Vec<String> = auth::roles(c, &w.key_id)?.into_values().collect();
     roles.extend(crate::shares::held(c, &w.key_id)?.into_values().map(|s| s.1));
+    let may = crate::superadmin::may(c, w)?;
     Ok(OPERATIONS
         .iter()
-        .filter(|o| o.tool && usable(o, w, &roles))
+        .filter(|o| o.tool && usable(o, w, &roles, may))
         .map(|o| {
             let mut v = json!({
                 "name": o.name,

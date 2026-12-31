@@ -19,6 +19,25 @@ pub struct Config {
     pub tls_names: Vec<String>,
     pub trusted_proxies: Vec<IpAddr>,
     pub mdns: bool,
+    pub chip_check: ChipCheck,
+}
+
+/// Whether computers have to prove with their security chip which one they are (docs/keys.md §10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChipCheck {
+    /// The token is enough for all of them.
+    Off,
+    /// Those that have a chip.
+    On,
+    /// All of them, so that one without a chip is refused.
+    Required,
+}
+impl ChipCheck {
+    pub const ALL: [ChipCheck; 3] = [ChipCheck::Off, ChipCheck::On, ChipCheck::Required];
+    pub const NAMES: &[&str] = &["off", "on", "required"];
+    pub fn as_str(self) -> &'static str {
+        ChipCheck::NAMES[self as usize]
+    }
 }
 
 pub const DAY: i64 = 86_400_000;
@@ -41,6 +60,7 @@ impl Default for Config {
             tls_names: vec![],
             trusted_proxies: vec![],
             mdns: true,
+            chip_check: ChipCheck::On,
         }
     }
 }
@@ -117,6 +137,12 @@ impl Config {
             "mdns" => {
                 self.mdns = v.as_bool().ok_or_else(|| ApiError::invalid("mdns must be true or false"))?
             }
+            "chip_check" => {
+                self.chip_check = *ChipCheck::ALL
+                    .iter()
+                    .find(|c| v.as_str() == Some(c.as_str()))
+                    .ok_or_else(|| ApiError::invalid("chip_check must be off, on or required"))?;
+            }
             _ => return Err(ApiError::invalid(format!("There is no setting {name:?}"))),
         }
         Ok(())
@@ -134,6 +160,7 @@ impl Config {
             "tls_names": self.tls_names,
             "trusted_proxies": self.trusted_proxies.iter().map(ToString::to_string).collect::<Vec<_>>(),
             "mdns": self.mdns,
+            "chip_check": self.chip_check.as_str(),
         })
     }
 

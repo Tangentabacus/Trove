@@ -49,6 +49,26 @@ CREATE TABLE IF NOT EXISTS key_setting (          -- what a person wants on all 
   PRIMARY KEY (key_id, name)
 ) WITHOUT ROWID;
 
+CREATE TABLE IF NOT EXISTS key_look (             -- how a user is shown; keys.md §2
+  key_id TEXT PRIMARY KEY REFERENCES key,
+  color  TEXT,                                    -- NULL = one that follows from the key
+  team   TEXT                                     -- the group it is in; a group is there while a key is in it
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS second_factor (        -- keys that are asked for a code from a phone; keys.md §11
+  key_id     TEXT PRIMARY KEY REFERENCES key,
+  secret     BLOB NOT NULL,                       -- shared with the authenticator app, so it cannot be a hash
+  last_step  INTEGER NOT NULL,                    -- each code works once
+  recovery   TEXT NOT NULL,                       -- JSON array of hashes
+  created_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS known_browser (        -- browsers that have shown a code and are not asked again
+  token_hash BLOB PRIMARY KEY,
+  key_id     TEXT NOT NULL REFERENCES key,
+  expires_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
 CREATE TABLE device (
   device_id    TEXT PRIMARY KEY,
   key_id       TEXT NOT NULL REFERENCES key,
@@ -66,6 +86,13 @@ CREATE TABLE device (
   expires_at   INTEGER,                           -- browser devices only
   revoked_at   INTEGER
 ) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS device_chip (          -- the security chip that a computer is tied to; keys.md §10
+  device_id  TEXT PRIMARY KEY REFERENCES device,
+  public_key BLOB NOT NULL,                       -- a point on P-256, 65 bytes
+  created_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
 CREATE INDEX device_key ON device (key_id);
 CREATE UNIQUE INDEX device_direct ON device (key_id) WHERE kind = 'direct';
 

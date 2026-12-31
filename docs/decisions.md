@@ -327,6 +327,19 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 
 **The user's own folders are the user's own.** Somebody who installs the ordinary app and connects with a key of their own decides about those. Whether people may install programs is for Windows' own policies. *Simple.*
 
+### D49. Computers are tied to their security chip
+**Adds**, asked for by the owner, 2026-12-31: once a key was given, the computer proves by itself that it is the right one, and if it cannot, Trove asks for the key again ([keys.md §10](keys.md#10-security-chips)).
+
+**The key stays the only thing that people handle.** The chip works behind it, without a password, a prompt or an account. *Simple.*
+
+**A session for an hour, not a signature on every request.** A chip needs up to a second for a signature. Client certificates in TLS would do the same, but not through a reverse proxy. *Fast.*
+
+**Computers without a chip go on working.** The server has to be reachable from old hardware too, so refusing them is a setting. *Simple.*
+
+**A chip can break, so there are two ways back**: the key, and an admin's reset. Neither moves a file. *Durable.*
+
+**No attestation.** Proof that a key really is in a chip needs the certificates of every chip maker. It would only guard against people who have a valid key anyway. *Simple.*
+
 ### D52. An admin works with all files
 **Adds**, asked for by the owner, 2026-12-31: a fuller file explorer for admins that shows clearly whose files are whose, with a better preview and an editor that other users do not have.
 
@@ -337,6 +350,7 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 **Files are never trusted.** An admin's page can do everything, so a file made to attack it would be worth the effort. The preview shows what is in a file as text and never as markup, makes no links, loads nothing that a file names, and reads Office files itself, with limits on what they unpack to. Pictures, films, sound and PDFs go to the browser's own viewers, from addresses with a policy that forbids scripts. An SVG is shown as a picture, where scripts do not run. *Secure.*
 
 **Text only.** The editor changes text files up to 2 MB and keeps their encoding and line ends. Word and Excel files are shown and not changed: writing them without losing what the page does not understand takes a whole office program. *Simple.*
+
 
 ## What v1 does not sync
 

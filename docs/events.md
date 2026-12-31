@@ -61,15 +61,17 @@ Secrets never appear. Values under `data` only gain fields over time.
 | Type | When | `data` |
 |---|---|---|
 | `auth.used` | A device appears from a new address, or after an hour's silence | `credential` (`key` or `device`) |
-| `auth.denied` | A credential or permission check failed | `reason` (`unknown`, `checksum`, `revoked`, `expired`, `setup_code`, `scope`, `role`), `count`, `needed` |
+| `auth.denied` | A credential or permission check failed | `reason` (`unknown`, `checksum`, `revoked`, `expired`, `setup_code`, `scope`, `role`, `code`: a wrong code from a phone, or `chip`: the token of a computer without its security chip), `count`, `needed` |
+| `auth.super` | The super admin signed in, or got a new key on the server itself | `how` (`page` or `command`) |
 
 ### Keys and devices
 
 | Type | When | `data` |
 |---|---|---|
 | `key.created` | Including the first key, from setup or the command line | `target_key_id`, `scopes`, `access` |
-| `key.updated` | Label or scopes changed | `target_key_id`, `before`, `after` |
+| `key.updated` | Label, scopes, color or group changed | `target_key_id`, `before`, `after` |
 | `key.deploy_link` | | `target_key_id`, `on` |
+| `key.code` | Codes from a phone were turned on or off | `target_key_id`, `on` |
 | `key.rolled` | | `target_key_id`, `grace_until`, `devices_revoked` |
 | `key.requested` | Somebody without a key asked for a new one | `request_id`, `name` |
 | `key.request_approved` | An admin confirmed who it is | `request_id`, `target_key_id` |
@@ -78,6 +80,7 @@ Secrets never appear. Values under `data` only gain fields over time.
 | `device.registered` | | `added_by` (a device, if a handoff was used), `kind`, `shared`, `platform`, `app_version`, `deployed` (with the link for many computers) |
 | `device.updated` | Renamed | `target_device_id`, `before`, `after` |
 | `device.revoked` | One per device, also when caused by a key | `target_device_id`, `cause` |
+| `device.chip` | A computer was tied to its security chip, or an admin reset that | `target_device_id`, `on` |
 | `device.issue` | A device reported a new problem | `issue`, `detail` |
 | `device.silent` | A `sync` device has not been heard from for `silent_after_days`. Once per silence | `target_device_id`, `last_seen_at`, `pending` |
 
