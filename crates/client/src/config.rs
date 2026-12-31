@@ -134,9 +134,45 @@ pub struct Folder {
     /// Directories in it that this computer leaves out, by the ID that the server has for them.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub skip: BTreeSet<String>,
+    /// Set if `path` stands for one directory of the server's folder, and not for all of it (docs/client.md §5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<Top>,
     /// Only in the engine that works for everybody on a computer (docs/client.md §3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub everyone: Option<Everyone>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Top {
+    pub id: String,
+    /// Where it was on the server when that was last looked up, such as `Sam/Desktop`. For people to read.
+    pub path: String,
+}
+impl Folder {
+    /// What tells it from the others on this computer. The server knows only `folder_id`, and several
+    /// directories of one folder can be in several places here. Older versions of Trove expect `folder_id` in
+    /// [`crate::folder::owner`], so they leave a directory alone that is only a part.
+    pub fn key(&self) -> String {
+        match &self.top {
+            Some(t) => format!("{}.{}", self.folder_id, t.id),
+            None => self.folder_id.clone(),
+        }
+    }
+    /// What people call it.
+    pub fn title(&self) -> String {
+        match &self.top {
+            Some(t) => format!("{}/{}", self.name, t.path),
+            None => self.name.clone(),
+        }
+    }
+    /// The same in a word, for File Explorer.
+    pub fn short(&self) -> &str {
+        self.top
+            .as_ref()
+            .and_then(|t| t.path.rsplit('/').next())
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&self.name)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

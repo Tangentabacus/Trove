@@ -157,6 +157,16 @@ pub fn available(c: &Connection, folder: &str, hash: &Hash) -> Result<bool> {
     Ok(q.query_row(params![folder, hash.as_bytes()], |r| r.get(0))?)
 }
 
+/// Whether an old version with these bytes is still on its way to where it is kept. Until it is there, no other
+/// place may be on record for them.
+pub fn on_its_way(c: &Connection, folder: &str, hash: &Hash) -> Result<bool> {
+    let mut q = c.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM version v JOIN entry e USING (entry_id)
+                        WHERE v.content_hash=?2 AND v.placed=0 AND e.folder_id=?1)",
+    )?;
+    Ok(q.query_row(params![folder, hash.as_bytes()], |r| r.get(0))?)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChangeKind {
     Create,

@@ -24,7 +24,7 @@ ARG TARGETARCH
 RUN CGO_ENABLED=0 GOARCH=$TARGETARCH go build -trimpath -ldflags '-s -w' -o /out/trove-away .
 
 FROM scratch
-COPY LICENSE /LICENSE
+COPY LICENSE THIRD-PARTY-LICENSES.txt /
 COPY --from=build /out/trove-server /trove-server
 COPY --from=away /out/trove-away /trove-away
 LABEL org.opencontainers.image.title="Trove" \

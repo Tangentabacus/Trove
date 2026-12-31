@@ -164,7 +164,7 @@ From the owner, 2026-12-29 and 2026-12-30: anyone may use Trove for free, for an
 | Programs for each platform, with checksums | GitHub Releases |
 | Unraid template | Community Applications later. Until then, added by hand |
 
-Nothing personal or secret goes into the code, the history, the image or the logs of a build. Dependencies must have licences that allow them to be part of a program under this licence: permissive ones, and no GPL or AGPL. *Simple, secure.*
+Nothing personal or secret goes into the code, the history, the image or the logs of a build. Dependencies must have licences that allow them to be part of a program under this licence: permissive ones, and no GPL or AGPL. Their texts come with every program in `THIRD-PARTY-LICENSES.txt`, which `deploy/licences.py` writes. *Simple, secure.*
 
 ### D30. Connecting starts in the app
 From the owner, 2026-12-29: finding the link on the server's page was not obvious. The app now asks for the address, which people know, and the browser hands the link over by itself. The long keys stay, and nobody has to copy one from place to place. QR codes are gone, because nothing that runs Trove could scan them. *Simple, secure.*
@@ -287,7 +287,16 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 
 **One switch to opt out.** A small laptop and a large desktop may want different settings for freeing space. One switch for the whole computer is easier to understand than one beside each setting. *Simple.*
 
-### D45. IT installs Trove with one line
+### D45. A folder here can be a subfolder there
+**Adds**, asked for by the owner, 2026-12-31: Desktop, Documents and any other folder of a computer can stand for any directory on the server, chosen on each computer ([client.md §5](client.md#5-desktop-documents-and-other-personal-folders)).
+
+**Not a folder of its own on the server.** Making `Home/Desktop` a folder beside `Home` would need two owners for the same files. The device looks at a part of the folder instead, with the rules for skipped subfolders, so older servers work too. *Simple.*
+
+**A loop for each place, not one with several disks.** Each place can be on another disk, and trouble in one is no trouble for the others. The cost is that each keeps the list of the whole folder. *Durable.*
+
+**Nothing empties by itself.** Deleting files in the directory deletes them everywhere, as always. Deleting the directory itself is a question, because the user of another computer may not know that it is somebody's Desktop. *Durable.*
+
+### D46. IT installs Trove with one line
 **Adds**, asked for by the owner, 2026-12-31: a team that looks after many computers can install Trove with Intune, and it works without anybody who uses the computer ([client.md §13](client.md#13-computers-that-it-sets-up)).
 
 **An MSI, and nothing in it but the program.** Intune takes an MSI as it is and has one field for arguments. The ordinary installer would have to be wrapped with a Microsoft tool, and needs rules to detect it. The package only starts the program once. Windows Installer owns no files, because it would put back old ones after an update. *Simple.*

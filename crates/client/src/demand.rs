@@ -4,6 +4,7 @@
 use crate::{
     Result,
     cloud::{self, Read},
+    config::Folder,
     disk::Disk,
     engine::Shared,
     folder::Msg,
@@ -90,17 +91,23 @@ impl Demand {
         shared: &Arc<Shared>,
         net: &Arc<Net>,
         disk: &Arc<Disk>,
-        (dir, folder, name): (&Path, &str, &str),
+        (dir, folder): (&Path, &Folder),
         tell: &Sender<Msg>,
     ) -> io::Result<Demand> {
         let counter = Counter {
             shared: shared.clone(),
             net: net.clone(),
             disk: disk.clone(),
-            folder: folder.into(),
-            state: shared.state_file(folder),
+            folder: folder.folder_id.clone(),
+            state: shared.state_file(&folder.key()),
         };
-        let root = cloud::attach(dir, folder, name, shared.settings().storage_sense, Arc::new(counter))?;
+        let root = cloud::attach(
+            dir,
+            &folder.key(),
+            folder.short(),
+            shared.settings().storage_sense,
+            Arc::new(counter),
+        )?;
         let d = Demand {
             root: Some(root),
             fills: Arc::default(),

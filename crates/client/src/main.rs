@@ -82,6 +82,9 @@ fn main() {
         ["status" | "health" | "resume" | "sync" | "disconnect" | "quit" | "places"] => json!({"do": a[0]}),
         ["pair", link] => json!({"do": "pair", "link": link}),
         ["add", id, path] => json!({"do": "add_folder", "folder_id": id, "path": full(path)}),
+        ["add", id, path, into] => {
+            json!({"do": "add_folder", "folder_id": id, "path": full(path), "into": {"path": into}})
+        }
         ["create", name, path] => json!({"do": "add_folder", "create": name, "path": full(path)}),
         ["remove", id] => json!({"do": "remove_folder", "folder_id": id}),
         ["pause"] => json!({"do": "pause"}),
@@ -97,7 +100,7 @@ fn main() {
         ["detach"] => {
             // Works without an engine, because the engine must not be running.
             for f in config::Config::load(&home).unwrap_or_default().folders {
-                if let Err(e) = cloud::detach(&f.path, &f.folder_id) {
+                if let Err(e) = cloud::detach(&f.path, &f.key()) {
                     eprintln!("error: {}: {e}", f.path.display());
                 }
             }

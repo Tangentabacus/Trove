@@ -53,6 +53,8 @@ Source: "{#Programs}\Trove.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Programs}\trove-engine.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Programs}\trove-away.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\icon.png"; DestDir: "{app}"; DestName: "trove.png"; Flags: ignoreversion
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\..\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Trove"; Filename: "{app}\Trove.exe"
