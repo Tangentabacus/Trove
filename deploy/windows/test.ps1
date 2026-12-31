@@ -357,10 +357,13 @@ Until 'every file was checked' 120 { (Checked).ended -and -not ((Status).folders
 Write-Host (Checked | ConvertTo-Json -Compress)
 if ((Checked).damaged -or (Checked).fixed -or -not (Checked).files -or -not (Checked).online) { throw 'The check-up went wrong' }
 if ($given -ne (Online "$files\online only.bin")) { throw 'The check-up downloaded a file' }
-# What was used in the last 10 minutes stays, so these are made older.
+# What was used in the last 10 minutes stays, so these are made older. Only one of them may be freed.
+attrib -P -U "$files\film.mov"
 foreach ($f in 'film.mov', 'kept.bin') { $i = Get-Item "$files\$f"; $i.CreationTime = $i.LastWriteTime = $i.LastAccessTime = (Get-Date).AddDays(-20) }
-Until 'the new times are in step' 60 { (Status).folders | Where-Object folder_id -eq $id | Where-Object state -eq 'ok' }
-Start-Sleep 5
+function Unused($days) { ((Trove ask '{"do":"space"}' | ConvertFrom-Json).unused | Where-Object days -eq $days).files }
+# Trove reads them again because of the new times, which counts as use.
+Until 'a file that was not used for a week can be freed' 90 { (Get-Item "$files\film.mov").LastAccessTime = (Get-Date).AddDays(-20); (Unused 7) -eq 1 }
+if (Unused 30) { throw 'It offers a file that was used in that time' }
 Start-Process 'trove:show'
 Start-Sleep 4
 Picture '9-checked'
