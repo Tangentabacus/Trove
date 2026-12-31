@@ -41,7 +41,7 @@ label.field { display: block; margin: 0 0 1rem; }
 label.field > span { display: block; font-weight: 600; margin-bottom: .25rem; }
 label.field > small { display: block; color: var(--soft); margin-top: .25rem; font-size: .88rem; }
 input:not([type=checkbox], [type=radio]) { width: 100%; min-height: 2.4rem; padding: .4rem .7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
-input[type=checkbox], input[type=radio] { width: 1.15rem; height: 1.15rem; accent-color: var(--accent); flex: none; margin: .15rem 0 0; }
+input:is([type=checkbox], [type=radio]) { width: 1.15rem; height: 1.15rem; accent-color: var(--accent); flex: none; margin: .15rem 0 0; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: .85rem 1rem; margin-bottom: .7rem; }
 .choice { display: flex; gap: .7rem; align-items: flex-start; }
 .note { border-radius: 10px; padding: .65rem .9rem; margin: 0 0 .8rem; background: var(--tint); overflow-wrap: anywhere; user-select: text; }
@@ -87,7 +87,7 @@ dialog h2 { margin-top: 0; font-size: 1.15rem; }
 .tree .tree { max-height: none; overflow: visible; border: 0; padding: 0 0 0 1.5rem; margin: 0; }
 .twig { display: flex; align-items: center; gap: .5rem; min-height: 2rem; }
 .twig label { display: flex; align-items: center; gap: .5rem; flex: 1; min-width: 0; }
-.twig input[type=checkbox] { margin: 0; }
+.twig input { margin: 0; }
 .fold { width: 1.5rem; height: 1.5rem; flex: none; border: 0; border-radius: 6px; background: none; cursor: pointer; color: var(--soft); }
 .fold:hover { background: var(--hover); }
 .fold::before { content: ""; display: inline-block; width: .45rem; height: .45rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateX(-.1rem) rotate(-45deg); }
@@ -227,6 +227,68 @@ const byLink = (s, given) => {
   (host ? go : link).focus();
 };
 
+// Which place on the server a folder of this computer goes with. Nothing is made there yet. Gives what to add
+// to the request, and what to call it, or null for a folder of its own.
+const target = (name, own, now) => {
+  const roots = [...status.folders.filter(f => !f.everyone && !f.part), ...status.available];
+  roots.sort((a, b) => a.name.localeCompare(b.name));
+  let picked = now, node = null;
+  const hint = h('div.soft.small'), ok = button('OK', () => finish({ picked }), 'main');
+  let finish;
+  // A place this computer has already cannot be chosen again, but a new folder can be made in it.
+  const pick = (to, at, can, taken) => {
+    picked = to; node = at; fresh.disabled = !can; ok.disabled = !!taken;
+    hint.textContent = taken ? `${at.title} is on this computer already, at ${taken}. ${can ? 'You can make a new folder in it, or choose another.' : 'Choose another.'}` : '';
+  };
+  const fresh = button('New folder in it…', async () => {
+    const at = node;
+    await line(`A new folder in ${at.title}`, name, 'OK', async n => {
+      n = n.trim();
+      if (!n || /[<>:"/\\|?*]/.test(n) || n.endsWith('.')) throw new Error('This name cannot be used. Leave out < > : " / \\ | ? * and a dot at the end.');
+      await at.unfold(true);
+      const there = at.kids().find(k => k.name.toLowerCase() === n.toLowerCase());
+      if (there?.taken) throw new Error(`${n} has a place on this computer already.`);
+      const k = there ?? at.add({ name: n, path: `${at.path}/${n}`, made: true });
+      k.radio.checked = true;
+      k.choose();
+    });
+  });
+  fresh.disabled = true;
+  // `path` starts with a slash and is inside the folder; the folder itself has none.
+  const twig = (f, d) => {
+    const title = f.name + (d.path ?? ''), box = h('div.tree', { hidden: true }), all = [], taken = d.here ?? null;
+    let loaded = !!d.made;
+    const radio = h('input', { type: 'radio', name: 'target', onchange: () => me.choose() });
+    const add = k => { const t = twig(f, k); all.push(t); box.append(t.row); return t; };
+    const unfold = async open => {
+      if (open && !loaded) {
+        fold.disabled = true;
+        try { for (const k of (await ask('browse', { folder_id: f.folder_id, ...(d.id && { parent: d.id }) })).directories) add(k); loaded = true; } finally { fold.disabled = false; }
+        if (!all.length) box.append(h('div.soft.small', 'No folders in it'));
+      }
+      box.hidden = !open;
+      fold.setAttribute('aria-expanded', open);
+    };
+    const fold = h('button.fold', { type: 'button', 'aria-expanded': 'false', 'aria-label': `Show what is in ${title}`, onclick: async () => { try { await unfold(box.hidden); } catch (e) { await tell('That did not work', e.message); } } });
+    const me = {
+      name: d.name ?? f.name, title, path: d.path ?? '', radio, taken, unfold, kids: () => all,
+      add: k => { box.querySelector(':scope > .soft')?.remove(); return add(k); },
+      choose: () => pick({ title, folder_id: f.folder_id, ...(d.path && { into: d.made ? { path: d.path } : { id: d.id } }) }, me, f.role !== 'viewer', taken),
+      row: h('div', h('div.twig', fold, h('label', radio, h('span.cut', { title }, d.name ?? f.name)), h('span.soft.small.cut', taken ? `is at ${taken}` : d.made ? 'new' : f.role === 'viewer' && !d.path ? 'read only' : '')), box),
+    };
+    return me;
+  };
+  const whole = f => status.folders.find(m => m.folder_id === f.folder_id && !m.everyone)?.path;
+  return box(close => (finish = close, [
+    h('h2', `Where on the server does ${name} go?`),
+    h('p.soft', 'Choose the same folder on each of your computers, and they all share it. Files that are here and there already are put together. Nothing is deleted, and where both have a different version, both are kept.'),
+    h('label.choice', { style: 'margin-bottom:.6rem' }, h('input', { type: 'radio', name: 'target', checked: !now, onchange: () => pick(null) }), h('span', `A folder of its own, “${own}”`)),
+    now ? h('label.choice', { style: 'margin-bottom:.6rem' }, h('input', { type: 'radio', name: 'target', checked: true, onchange: () => pick(now) }), h('span', now.title)) : [],
+    roots.length ? h('div.tree', roots.map(f => twig(f, { here: whole(f) }).row)) : [],
+    hint,
+    h('div.actions', roots.length > 0 && fresh, h('span.grow'), button('Cancel', () => close()), ok)]));
+};
+
 // Which folders to sync, and where.
 // `wanted` is the ID of a folder that is ticked from the start.
 const choose = async (first, wanted) => {
@@ -240,11 +302,18 @@ const choose = async (first, wanted) => {
       const to = await ask('choose_folder', { from: r.path, name: about.name });
       if (to) { r.path = to; where.textContent = to; tick.checked = true; note.replaceChildren(); }
     }, 'plain');
+    // A folder of this computer can go with any folder on the server, also one inside another.
+    const goes = h('span'), say = () => goes.replaceChildren(r.into ? `Goes with “${r.into.title}” on the server` : about.folder_id ? `Joins “${about.name}” on the server` : `Becomes “${about.name}” on the server`);
+    const other = button('Change…', async () => {
+      const t = await target(about.kind, about.name, r.into);
+      if (t) { r.into = t.picked; say(); tick.checked = true; note.replaceChildren(); }
+    }, 'plain');
+    say();
     return h('div.card', h('div.choice', tick, h('div.grow', h('label', h('b', about.kind ?? about.name), { onclick: () => tick.click() }),
       about.role === 'viewer' && h('span.soft.small', ' · read only'),
       h('div.soft.small', where, !about.kind && change),
       about.everyone && h('label.choice.small', { style: 'margin:.35rem 0' }, all, h('span', 'For everyone who uses this computer', h('span.soft', ' · one copy that all of them open and change. Windows asks for an administrator.'))),
-      about.kind && !about.problem && h('div.soft.small', about.folder_id ? `Joins “${about.name}” on the server` : `Becomes “${about.name}” on the server`),
+      about.kind && (!about.problem || about.problem_code === 'in_use') && h('div.soft.small', goes, other),
       about.problem && h('div.warn.small', about.problem), note)));
   };
   const shared = status.folders.filter(f => f.everyone);
@@ -284,7 +353,7 @@ const choose = async (first, wanted) => {
     const ticked = rows.filter(r => r.tick.checked && !r.done);
     if (!ticked.length && !first) return void await tell('Nothing is chosen', 'Tick a folder first.');
     for (const r of ticked) {
-      const a = r.about, what = { path: r.path, ...(a.folder_id ? { folder_id: a.folder_id } : { create: a.name }) };
+      const a = r.about, what = { path: r.path, ...(r.into ? { folder_id: r.into.folder_id, into: r.into.into } : a.folder_id ? { folder_id: a.folder_id } : { create: a.name }) };
       r.note.replaceChildren(h('div.soft.small', r.all.checked ? 'Waiting for an administrator to allow it…' : 'Adding…'));
       try {
         if (r.all.checked) {
@@ -307,7 +376,7 @@ const choose = async (first, wanted) => {
     folders.length > 0 && h('div.row', { style: 'align-items:baseline' }, h('h2.grow', 'Folders on the server'), folders.length > 1 && every), offered,
     shared.length > 0 && [h('h2', 'On this computer already, for everyone'), shared.map(f => h('div.card', h('div.row', h('div.grow', h('b', f.name), h('div.soft.small.path', f.path)), button('Open', () => ask('open_folder', { folder_id: f.folder_id, everyone: true }), 'plain'))))],
     h('h2', 'Folders on this computer'),
-    h('p.soft.small', 'These stay where they are. Trove keeps a copy on the server, for your other computers too. You can choose several at once, with Ctrl or Shift.'),
+    h('p.soft.small', 'These stay where they are. Trove keeps a copy on the server, for your other computers too. You can choose several at once, with Ctrl or Shift. To share one Desktop between computers, press Change beside it and choose the same folder on the server on each of them.'),
     key, p.personal.map(f => row(f, !!wanted && f.folder_id === wanted)), more].flat(2).filter(Boolean));
   show('choose', h('h1', first ? 'What should be on this computer?' : 'Add folders'), h('p', 'You can change this at any time.'), list,
     h('div.row', { style: 'margin-top:1.1rem' }, start, button(first ? 'Later' : 'Cancel', async () => { await ask('setup_done'); view = 'main'; shown = ''; await tick(); })));
@@ -359,7 +428,7 @@ const subfolders = async f => {
       // What is in a folder that is left out is left out with it.
       const update = () => {
         const on = above.every(a => a.checked);
-        tick.disabled = !on;
+        tick.disabled = !on || !!s.place;
         tick.checked = on && want;
         name.classList.toggle('soft', !tick.checked);
         for (const i of inner) i();
@@ -379,7 +448,7 @@ const subfolders = async f => {
       } }) : h('span', { style: 'width:1.5rem;flex:none' });
       update();
       updates.push(update);
-      return h('div', h('div.twig', fold, h('label', tick, name), h('span.soft.small', s.files ? size(s.bytes) : 'empty')), kids);
+      return h('div', h('div.twig', fold, h('label', tick, name), h('span.soft.small.cut', { title: s.place ?? '' }, s.place ? `is at ${s.place}` : s.files ? size(s.bytes) : 'empty')), kids);
     });
     return Object.assign(h('div.tree', rows), { updates });
   };

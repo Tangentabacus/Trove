@@ -666,7 +666,9 @@ fn open(app: &App, folder: &str, hash: &Hash) -> Result<Ready> {
         let found = app.db.read(|c| {
             let Some(k) = index::content(c, hash)? else { return Ok(None) };
             let place = locate(&*disk, c, folder, hash)?;
-            Ok((place.is_some() || index::available(c, folder, hash)?).then_some((place, k)))
+            let wait =
+                place.is_some() || index::available(c, folder, hash)? || index::on_its_way(c, folder, hash)?;
+            Ok(wait.then_some((place, k)))
         })?;
         let Some((place, (size, blocks))) = found else { break };
         if let Some(Place { path, .. }) = place

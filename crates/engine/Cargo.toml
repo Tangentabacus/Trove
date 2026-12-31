@@ -4,6 +4,7 @@ description = "Keeps a directory in step with a Trove index: scan, plan, record,
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license-file.workspace = true
 
 [dependencies]
 serde.workspace = true

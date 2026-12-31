@@ -39,6 +39,19 @@ impl Remote {
     }
 }
 
+/// Stands for everything in the server's folder that is not in [`State::top`].
+pub const OUTSIDE: &str = "-";
+
+/// Where the server's parent of an entry is for a device that has only the directory `top`.
+pub fn seen_from(top: Option<&str>, parent: Parent) -> Parent {
+    match (top, parent) {
+        (None, p) => p,
+        (Some(t), Some(p)) if p == t => None,
+        (Some(_), None) => Some(OUTSIDE.into()),
+        (_, p) => p,
+    }
+}
+
 pub trait State {
     fn base(&self, id: &str) -> Result<Option<Base>>;
     fn base_children(&self, parent: Option<&str>) -> Result<Vec<Base>>;
@@ -53,6 +66,11 @@ pub trait State {
     fn put_base(&mut self, b: Base) -> Result<()>;
     fn del_base(&mut self, id: &str) -> Result<()>;
 
+    /// The directory of the server's folder that is the top level here, if not all of the folder is
+    /// (docs/protocol.md §7.7). `remote` gives parents as [`seen_from`] it.
+    fn top(&self) -> Option<&str> {
+        None
+    }
     /// Directories that this device leaves out, with all that is in them (docs/protocol.md §7.6).
     fn skipped(&self) -> Option<&HashSet<EntryId>> {
         None
@@ -125,7 +143,9 @@ pub struct MemState {
     base: HashMap<EntryId, Base>,
     children: HashMap<Parent, BTreeMap<EntryId, ()>>,
     names: HashMap<(Parent, String), HashSet<EntryId>>,
+    /// As the server has them, whatever `top` is.
     pub remote: HashMap<EntryId, Remote>,
+    pub top: Option<EntryId>,
     pub skipped: HashSet<EntryId>,
 }
 
@@ -156,7 +176,10 @@ impl State for MemState {
         Ok(v)
     }
     fn remote(&self, id: &str) -> Result<Option<Remote>> {
-        Ok(self.remote.get(id).cloned())
+        Ok(self.remote.get(id).cloned().map(|r| Remote { parent: seen_from(self.top(), r.parent), ..r }))
+    }
+    fn top(&self) -> Option<&str> {
+        self.top.as_deref()
     }
     fn skipped(&self) -> Option<&HashSet<EntryId>> {
         Some(&self.skipped)

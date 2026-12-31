@@ -10,7 +10,7 @@ use crate::{
     plan::plan,
     record::{fix, record},
     scan::{Diff, Marks, Options, Seen, scan},
-    state::{Base, MemState, Remote, State},
+    state::{Base, MemState, OUTSIDE, Remote, State},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -100,6 +100,9 @@ impl State for Saved {
     }
     fn content(&self, hash: &Hash) -> Result<Option<Content>> {
         Ok(self.contents.get(hash).cloned())
+    }
+    fn top(&self) -> Option<&str> {
+        self.st.top()
     }
     fn skipped(&self) -> Option<&HashSet<EntryId>> {
         self.st.skipped()
@@ -328,14 +331,18 @@ impl<F: Fs, S: Store> Client<F, S> {
     /// Chooses the directories that this device leaves out (docs/protocol.md §7.6). The next rounds take them
     /// off this disk, or bring them back. Returns whether that is a change.
     pub fn skip(&mut self, ids: impl IntoIterator<Item = EntryId>) -> Result<bool> {
-        let new: HashSet<EntryId> = ids.into_iter().collect();
+        let mut new: HashSet<EntryId> = ids.into_iter().collect();
+        if self.saved.top().is_some() {
+            new.insert(OUTSIDE.into());
+        }
         let old = self.saved.skipped().cloned().unwrap_or_default();
         let changed: Vec<EntryId> = new.symmetric_difference(&old).cloned().collect();
         if changed.is_empty() {
             return Ok(false);
         }
         self.saved.set_skipped(new)?;
-        for id in changed {
+        // Nothing was here before the top level was chosen, so there is nothing to look at again for that.
+        for id in changed.into_iter().filter(|id| id != OUTSIDE) {
             self.stir(&id)?;
         }
         Ok(true)
@@ -490,10 +497,23 @@ impl<F: Fs, S: Store> Client<F, S> {
         self.saved.set_outbox(None)
     }
 
+    /// The batch as the server has to see it, for which the top level here may be a directory.
+    fn as_sent(&self, b: &Batch) -> Batch {
+        let mut b = b.clone();
+        if let Some(top) = self.saved.top() {
+            for op in &mut b.ops {
+                if let Op::Create { parent_id, .. } | Op::Move { parent_id, .. } = op {
+                    parent_id.get_or_insert_with(|| top.into());
+                }
+            }
+        }
+        b
+    }
+
     /// Sends the batch, if there is one. `None` means that no answer arrived.
     pub fn push(&mut self, api: &mut impl Api) -> Result<Option<Pushed>> {
         let Some(o) = self.saved.outbox()? else { return Ok(None) };
-        let Some(answer) = api.submit(&o.batch) else { return Ok(None) };
+        let Some(answer) = api.submit(&self.as_sent(&o.batch)) else { return Ok(None) };
         self.saved.set_outbox(None)?;
         let diff = Diff { seen: o.seen, gone: o.gone, ..Diff::default() };
         let st = &mut self.saved;

@@ -12,7 +12,7 @@ use trove_core::{
 use trove_engine::{
     client::{Outbox, Position, Store},
     fs::Stat,
-    state::{Base, Remote, State},
+    state::{Base, Remote, State, seen_from},
 };
 
 const SCHEMA: &str = "
@@ -44,6 +44,7 @@ const FORMAT: i64 = 1;
 pub struct Sql {
     c: Connection,
     skipped: HashSet<EntryId>,
+    top: Option<EntryId>,
 }
 
 /// A directory of the server, to choose from.
@@ -112,7 +113,27 @@ impl Sql {
             .prepare("SELECT entry_id FROM skip")?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        Ok(Sql { c, skipped })
+        Ok(Sql { c, skipped, top: None })
+    }
+    /// Has the same directory at the top level from the first use on, or the whole folder.
+    pub fn with_top(self, top: Option<EntryId>) -> Sql {
+        Sql { top, ..self }
+    }
+    /// Where a directory is on the server, from the top of its folder. `None` if it is deleted or unknown.
+    pub fn server_path(&self, id: &str) -> Result<Option<String>> {
+        let mut q =
+            self.c.prepare_cached("SELECT name, parent FROM remote WHERE entry_id=?1 AND NOT deleted")?;
+        let (mut names, mut next) = (Vec::new(), Some(id.to_string()));
+        while let Some(id) = next {
+            let row = q.query_row([id], |r| Ok((r.get::<_, String>(0)?, r.get(1)?))).optional()?;
+            let Some((name, parent)) = row.filter(|_| names.len() <= name::MAX_DEPTH * 2) else {
+                return Ok(None);
+            };
+            names.push(name);
+            next = parent;
+        }
+        names.reverse();
+        Ok(Some(names.join("/")))
     }
     pub fn begin(&self) -> Result<()> {
         Ok(self.c.execute_batch("BEGIN IMMEDIATE")?)
@@ -218,6 +239,7 @@ impl Sql {
 
     /// The directories that the server has in a directory, with all that is in them.
     pub fn subfolders(&self, parent: Option<&str>) -> Result<Vec<Subfolder>> {
+        let parent = parent.or(self.top.as_deref());
         let mut q = self.c.prepare(
             "WITH RECURSIVE t (top, id, kind, content) AS (
                SELECT entry_id, entry_id, kind, NULL FROM remote WHERE parent IS ?1 AND kind='dir' AND NOT deleted
@@ -327,7 +349,7 @@ impl State for Sql {
         let row = |r: &Row| {
             Ok(Remote {
                 id: r.get(0)?,
-                parent: r.get(1)?,
+                parent: seen_from(self.top.as_deref(), r.get(1)?),
                 name: r.get(2)?,
                 kind: kind(r, 3)?,
                 content: hash(r, 4)?,
@@ -344,6 +366,9 @@ impl State for Sql {
             .query_row([h.as_bytes()], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
         Ok(row.and_then(|(size, b)| unpack(size, &b)))
+    }
+    fn top(&self) -> Option<&str> {
+        self.top.as_deref()
     }
     fn skipped(&self) -> Option<&HashSet<EntryId>> {
         Some(&self.skipped)
@@ -478,7 +503,14 @@ mod tests {
     /// The database gives the same answers as the state in memory that the sync rules are tested with.
     #[test]
     fn like_memory() -> Result<()> {
-        let (mut a, mut b) = (Saved::default(), Sql::in_memory()?);
+        for top in [None, Some("e1".to_string())] {
+            like_memory_with(top)?;
+        }
+        Ok(())
+    }
+    fn like_memory_with(top: Option<String>) -> Result<()> {
+        let (mut a, mut b) = (Saved::default(), Sql::in_memory()?.with_top(top.clone()));
+        a.st.top = top;
         let mut seed = 7u64;
         let mut roll = |n: u64| {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
