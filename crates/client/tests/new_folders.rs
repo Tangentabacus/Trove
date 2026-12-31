@@ -48,8 +48,7 @@ async fn all(user: &Path) {
     ask(&e, json!({"do": "set", "name": "new_folders", "on": true})).await;
     let link = w.app().pairing_link(&w.admin.token);
     let link = link.replace("nas.test", "127.0.0.1").replace(":9443", &format!(":{}", w.addr.port()));
-    let s = ask(&e, json!({"do": "pair", "link": link})).await;
-    let label = s["server"]["label"].as_str().unwrap().to_string();
+    ask(&e, json!({"do": "pair", "link": link})).await;
     // What is there already is for the user to choose.
     until("it has looked", || fs::read_to_string(home.join("config.json")).unwrap().contains(&w.folder))
         .await;
@@ -88,6 +87,27 @@ async fn all(user: &Path) {
     tokio::time::sleep(Duration::from_secs(2)).await;
     ask(&e, json!({"do": "set", "name": "new_folders", "on": true})).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(!trove.join("Letters").exists(), "{label}");
+    assert!(!trove.join("Letters").exists());
+
+    // What another computer of the user changed meanwhile counts for the folders that came meanwhile.
+    let change = async |on: bool| {
+        w.admin.put("/api/v1/self/settings/new_folders", json!({"on": on})).await;
+    };
+    until("it is sent", || {
+        !fs::read_to_string(home.join("config.json")).unwrap().contains("\"new_folders\"\n")
+    })
+    .await;
+    stop(e).await;
+    change(false).await;
+    make("Maps").await;
+    e = start(&home);
+    until("it is offered", || names(&status(&e)["available"]).contains(&"Maps")).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!trove.join("Maps").exists());
+    stop(e).await;
+    change(true).await;
+    make("Plans").await;
+    e = start(&home);
+    until("it is here", || trove.join("Plans/.trove/root").exists()).await;
     stop(e).await;
 }
