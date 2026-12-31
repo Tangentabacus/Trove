@@ -337,7 +337,6 @@ The server's page makes the line, under **Connect a computer** and **Set up many
 | In the link | Means | Without it |
 |---|---|---|
 | `root` | Where the folders go. Each becomes a directory in there, such as `C:\Trove\Team` | `C:\Trove` |
-| `free_after` | Days without use until files become online only | When the disk is nearly full (§7) |
 
 - **The server may be out of reach.** The computer then remembers the link and connects itself as soon as it can. Once it is connected it forgets the link. A link that was ended, or that is damaged, makes the installation fail, and the reason is in the registry: `HKLM\SOFTWARE\Trove`, value `Problem`.
 - **The server decides about folders.** A folder that the key gets later comes within seconds. Nobody can stop one on the computer. If the key loses a folder, the computer stops syncing it and keeps what is on it.
