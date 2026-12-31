@@ -590,7 +590,7 @@ ops! {
     find_files GET "/api/v1/files", "admin", Read, yes, API,
         "Find files and directories in the folders of all users.", "items, each with folder_name, changed_at and changed_by, and next when there are more.",
         [q("q", Text, "Only names containing this"), q("folder_id", Text, "Only this folder"),
-         q("owner", Text, "Only folders that belong to this key"), q("changed_by", Text, "Only what this key changed last"),
+         q("owner", Texts, "Only folders that belong to these keys; nobody for those without an owner"), q("changed_by", Text, "Only what this key changed last"),
          q("kind", OneOf(&["picture", "film", "sound", "document", "archive"]), "Only files of this kind"),
          q("min_size", Whole(0, i64::MAX), "Only files of at least so many bytes"),
          q("since", Time, "Only what was changed since then"),

@@ -279,22 +279,25 @@ pub fn find_files(call: &Call, c: &Connection) -> Result<Value> {
         "SELECT e.entry_id, f.name FROM entry e JOIN folder f USING (folder_id) JOIN change h ON h.seq=e.rev
          WHERE e.deleted_at IS NULL AND f.removed_at IS NULL {kind}
          AND (?1 IS NULL OR instr(e.name_key, ?1)>0) AND (?2 IS NULL OR e.folder_id=?2)
-         AND (?3 IS NULL OR e.folder_id IN (SELECT folder_id FROM access WHERE key_id=?3 AND role='owner'))
+         AND (?3 IS NULL OR e.folder_id IN (SELECT folder_id FROM access WHERE role='owner' AND key_id IN (SELECT value FROM json_each(?3)))
+              OR (?9 AND e.folder_id NOT IN (SELECT folder_id FROM access JOIN key USING (key_id) WHERE role='owner' AND revoked_at IS NULL)))
          AND (?4 IS NULL OR h.key_id=?4) AND (?5 IS NULL OR e.size>=?5) AND (?6 IS NULL OR h.at>=?6)
          ORDER BY {order} LIMIT ?7 OFFSET ?8"
     );
+    let owners = call.texts("owner");
     let mut q = c.prepare(&sql)?;
     let mut rows: Vec<(String, String)> = q
         .query_map(
             params![
                 call.text("q").map(name::key),
                 call.text("folder_id"),
-                call.text("owner"),
+                call.has("owner").then(|| json!(owners).to_string()),
                 call.text("changed_by"),
                 call.whole("min_size"),
                 call.time("since"),
                 limit + 1,
-                from
+                from,
+                owners.contains(&"nobody")
             ],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?

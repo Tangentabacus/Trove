@@ -524,6 +524,9 @@ async fn an_admin_works_with_all_files() {
     assert_eq!(find(&format!("owner={nia_id}&sort=name")).await, ["a_b.jpg", "plan.txt"]);
     assert_eq!(find(&format!("changed_by={nia_id}&kind=picture")).await, ["a_b.jpg"]);
     assert_eq!(find(&format!("folder_id={}&kind=document", w.folder)).await, ["Plan.md"]);
+    let sam_id = sam.get("/api/v1/self").await["key_id"].as_str().unwrap().to_string();
+    assert_eq!(find(&format!("q=plan&owner={nia_id}&owner={sam_id}")).await, ["plan.txt", "Plan.md"]);
+    assert_eq!(find("owner=nobody").await, [""; 0]);
     assert_eq!(find("min_size=20").await, ["plan.txt"]);
     assert_eq!(find("since=2100-01-01T00:00:00Z").await, [""; 0]);
     let v = boss.get("/api/v1/files?q=plan&limit=1").await;

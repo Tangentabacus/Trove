@@ -25,8 +25,8 @@ let ended = () => {};
 export const onSignedOut = f => { ended = f; };
 
 // Calls the API. A change that gets no answer is sent again under the same number, which the server knows.
-export async function api(method, path, body, { token = session.token, raw = false, signal, tries = 3 } = {}) {
-  const headers = {};
+export async function api(method, path, body, { token = session.token, raw = false, signal, tries = 3, headers: more } = {}) {
+  const headers = { ...more };
   if (token) headers.authorization = `Bearer ${token}`;
   if (method !== 'GET' && token) headers['idempotency-key'] = ulid();
   if (body !== undefined && !(body instanceof Blob)) {
