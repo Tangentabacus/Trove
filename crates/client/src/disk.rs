@@ -205,7 +205,7 @@ impl Disk {
 
     fn read_now(&self, path: &str) -> io::Result<(Stat, Content)> {
         let before = self.real.stat(path)?.ok_or(io::ErrorKind::NotFound)?.stat;
-        let f = self.real.open_file(path)?;
+        let f = self.real.open_unnoticed(path)?;
         let c = Content::read(Stoppable { f, disk: self })?;
         match self.real.stat(path)? {
             Some(m) if m.stat.same_times(&before) && c.size == before.size => {}
