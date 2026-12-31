@@ -92,3 +92,9 @@ deploy\windows\build.ps1                  # on Windows: the app and its installe
 ```
 
 The specification is in [docs/](docs/README.md). Where it and the code disagree, one of them is a bug.
+
+## Licence
+
+Trove is free for everyone, companies included. You may use it, change it and share it. You may not sell it, or a paid service that is mostly Trove.
+
+The licence is [Apache 2.0 with the Commons Clause](LICENSE). That makes Trove source available, not open source in the usual sense. The [LICENSE](LICENSE) file is what counts.

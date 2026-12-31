@@ -4,6 +4,7 @@ description = "The Trove background program for computers, and what other progra
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license-file.workspace = true
 
 [lib]
 name = "trove_client"
