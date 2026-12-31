@@ -458,7 +458,7 @@ export async function addFolder(me, done) {
   await dialog(close => {
     const rows = [], go = h('button.button.main', { type: 'submit' }, 'Add'), stop = button('Cancel', () => close());
     const wanted = () => rows.filter(r => !r.made && r.name() !== null);
-    const recount = () => { const n = wanted().length; go.textContent = n > 1 ? `Add ${n} folders` : 'Add'; if (every) { every.checked = found.every(r => r.tick.checked); every.indeterminate = !every.checked && found.some(r => r.tick.checked); } };
+    const recount = () => { error.hidden = true; const n = wanted().length; go.textContent = n > 1 ? `Add ${n} folders` : 'Add'; if (every) { every.checked = found.every(r => r.tick.checked); every.indeterminate = !every.checked && found.some(r => r.tick.checked); } };
     const row = r => { r.note = h('div.small', { role: 'status' }); rows.push(r); return r; };
     const found = dirs.map(d => {
       const tick = h('input', { type: 'checkbox', onchange: () => { name.hidden = !tick.checked; recount(); } });
