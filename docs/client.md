@@ -174,7 +174,7 @@ For all of them:
 | The server is so much newer that it no longer understands this app | Update Trove |
 | No access any more | Stop syncing it |
 | A disk is full, here or on the server | Free up space, or Open the server |
-| A file changed although no program saved it ([§13](#13-check-up)) | Get it from the server; Keep what is here |
+| A file changed although no program saved it ([§14](#14-check-up)) | Get it from the server; Keep what is here |
 | A folder here has the name of a subfolder that is left out | Rename it, which syncs it; Choose subfolders |
 | In use for long, not readable, read only, links | Try again, Show in folder or Ignore, whichever can help |
 
@@ -195,7 +195,7 @@ A silent device is the case that loses data: the person believes they are protec
 | Always keep | Yes; never freed | Yes |
 
 - **Default.** Every folder is on demand where the system can do it, which on Windows means an NTFS disk. Elsewhere, every file is kept here. `"on_demand": false` for a folder in `config.json` turns it off. A folder that was synced before becomes on demand by itself, and its files stay where they are. New files arrive as online only. Everything starts as "on this computer" once opened or created there, Desktop and Documents included, so it can be freed when space is short. "Always keep" is the user's choice, for a file or a whole directory.
-- **Freeing space.** Only files that match `base` and that the server has confirmed it holds may become online only. The user can ask for it at any time, and further down is when it is automatic. In File Explorer, "Free up space" is for one file or directory. In the window, **Free up space…** is for all folders at once: files that were not used for a month, for a week, or all of them, with the space that each choice gives. It leaves alone what is always kept, what was used in the last 10 minutes, files under 4 KB, and files that [§13](#13-check-up) found damaged.
+- **Freeing space.** Only files that match `base` and that the server has confirmed it holds may become online only. The user can ask for it at any time, and further down is when it is automatic. In File Explorer, "Free up space" is for one file or directory. In the window, **Free up space…** is for all folders at once: files that were not used for a month, for a week, or all of them, with the space that each choice gives. It leaves alone what is always kept, what was used in the last 10 minutes, files under 4 KB, and files that [§14](#14-check-up) found damaged.
 - **An online-only file is not a missing file.** The scan reads its state and never its data, so scanning downloads nothing, and freeing space can never look like a deletion or an edit.
 - **New versions.** When a file changes on the server, a file that is on this computer is downloaded again, and one that is online only stays online only.
 - **Trove has to run.** Without it, or without a connection, online-only files are visible and cannot be opened. Pausing does not stop files from being opened.
@@ -336,7 +336,37 @@ Some things always belong to one computer: which folders and subfolders it syncs
 
 The settings are in `config.json` under `settings`, and survive disconnecting from a server. Whether to update automatically is also in `update.json`, which the window's program goes by. Server 0.4.0 and older cannot keep settings, so each computer then has its own, and the first switch is not shown. A switch earns its place only if people would reasonably want both positions. That is why there is none for starting at sign-in: a computer that quietly stopped syncing is the failure this client exists to prevent (§1).
 
-## 13. Check-up
+## 13. Computers that IT sets up
+
+One package and one line set up a computer with nobody signed in and no question asked. Every folder of the key is then there for everyone who uses the computer (§3).
+
+`msiexec /i Trove-Managed-<version>.msi /qn LINK="trove://…"`
+
+The server's page makes the line, under **Connect a computer** and **Set up many computers**. It creates a key for these computers with the folders that were chosen, and a link that can only connect computers ([keys.md §4](keys.md#4-lifecycle-of-a-device)). The choices are in the link, so that there is one thing to paste:
+
+| In the link | Means | Without it |
+|---|---|---|
+| `root` | Where the folders go. Each becomes a directory in there, such as `C:\Trove\Team` | `C:\Trove` |
+
+- **The server may be out of reach.** The computer then remembers the link and connects itself as soon as it can. Once it is connected it forgets the link. A link that was ended, or that is damaged, makes the installation fail, and the reason is in the registry: `HKLM\SOFTWARE\Trove`, value `Problem`.
+- **The server decides about folders.** A folder that the key gets later comes within seconds. Nobody can stop one on the computer. If the key loses a folder, the computer stops syncing it and keeps what is on it.
+- **Safe to run again.** Intune may install the package at any time. A connection that works is left alone, and an older package never replaces a newer program. A line with a new link connects the computer with that one.
+- **It updates itself** like every service (§11), and looks for updates on its own because there may be no app to tell it.
+- **Only the service comes with it**: no window and no icon next to the clock. Explorer shows the folders in the sidebar, under **Trove**, and the state of each file. Problems show on the server's page. Somebody who installs the ordinary app as well sees these folders in it.
+- **Removing the package** removes the service and leaves the files that are on the computer. A list in `.trove` inside `root` remembers which directory belonged to which folder, so installing it again goes on with the same ones.
+- **Disk images.** Install the package on each computer and not in an image that is copied. Copies would share one token, and the server would take them for one computer.
+
+### Later: each person's own folders
+
+Not built, and put off by the owner on 2026-12-31. Today the folders on such a computer are the same for everybody. The wish is that somebody signs in to any computer of the team and finds their own Trove folders there too, with nothing to type.
+
+- **Who it is** comes from their Microsoft work account (Entra), as the owner chose. Windows has them signed in already, and Trove asks it for a token without a question. The name of the Windows user is not enough, because a computer could claim any name.
+- **The server checks the token** against the keys that Microsoft publishes, and accepts only the organization and the app that an administrator entered. It then connects a device for this person on this computer, with a token of its own. Microsoft is needed only for that first time.
+- **An administrator links people to keys** by their work address or a group, once. Somebody who is not linked gets nothing, and the shared folders work as before.
+- **The app has to be there for everybody.** The package brings only the service so far. It would also need the window and icon for each user, installed once for the computer, and a way to update them without an administrator.
+- **To find out first:** whether the silent sign-in works at the first sign-in to a new computer, what consent the organization has to give, and what happens to somebody's files on a computer that they used once. This needs a real Entra organization to test with.
+
+## 14. Check-up
 
 Syncing goes by sizes, times and what the server tells. A check-up trusts none of that ([checkup.rs](../crates/client/src/checkup.rs)). For each folder it
 

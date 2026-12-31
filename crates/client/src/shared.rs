@@ -18,7 +18,9 @@ pub fn home_in(dir: &Path) -> PathBuf {
 }
 
 #[cfg(windows)]
-pub use windows_side::{act, default_place, dir, elevated, is_private, run_service, serve_request};
+use windows_side::make;
+#[cfg(windows)]
+pub use windows_side::{act, default_place, deploy, dir, elevated, is_private, run_service, serve_request};
 
 #[cfg(not(windows))]
 mod other {
@@ -42,11 +44,29 @@ mod other {
     pub fn act(_: &Value) -> Value {
         no()
     }
+    pub fn make(path: &Path) -> Result<Value> {
+        std::fs::create_dir_all(path)?;
+        Ok(json!(trove_engine::realfs::RealFs::open(path)?.place()?))
+    }
     pub fn run_service() {}
+    pub fn deploy(_: &str) -> Result<()> {
+        Err(no()["error"]["message"].as_str().unwrap_or("").into())
+    }
     pub fn serve_request(_: &str) {}
 }
 #[cfg(not(windows))]
-pub use other::{act, default_place, dir, elevated, is_private, run_service, serve_request};
+use other::make;
+#[cfg(not(windows))]
+pub use other::{act, default_place, deploy, dir, elevated, is_private, run_service, serve_request};
+
+/// Makes a directory for everybody inside one that an administrator has prepared for that, and returns which one
+/// it is. The service can do this by itself, because nobody else can write in there.
+pub fn prepare_inside(root: &Path, place: (u64, u64), path: &Path) -> Result<Value> {
+    if path.parent() != Some(root) || trove_engine::realfs::RealFs::open(root)?.place()? != place {
+        return Err(format!("{} is not the folder that Trove was given", root.display()).into());
+    }
+    make(path)
+}
 
 /// Whether a folder is on this computer for everybody.
 pub fn has(folder: &str) -> bool {
@@ -105,7 +125,7 @@ impl Nudge {
 #[cfg(windows)]
 mod windows_side {
     use super::*;
-    use crate::control::Remote;
+    use crate::{control::Remote, folder};
     use std::{
         ffi::OsString,
         fs,
@@ -151,6 +171,10 @@ mod windows_side {
     const NAME: &str = "TroveShared";
     const EXE: &str = "trove-engine.exe";
     const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\TroveShared";
+    /// Where whoever looks after many computers finds why one could not be set up.
+    const DEPLOY: &str = r"SOFTWARE\Trove";
+    /// Stands for the directory that holds all folders of a managed computer.
+    const MANAGED: &str = "managed";
     const SPACES: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace";
 
     fn wide(s: &str) -> Vec<u16> {
@@ -564,6 +588,7 @@ mod windows_side {
                     sidebar(f["folder_id"].as_str().unwrap_or(""), None)?;
                 }
             }
+            sidebar(MANAGED, None)?;
             stop(&s)?;
             may_restore(false)?;
             ok(unsafe { sv::DeleteService(s.0) })?;
@@ -617,7 +642,7 @@ mod windows_side {
             }
             return Ok(());
         };
-        let title = format!("Trove - {name}");
+        let title = if name.is_empty() { "Trove".into() } else { format!("Trove - {name}") };
         write(&class, "", &title)?;
         number(&class, "System.IsPinnedToNameSpaceTree", 1)?;
         number(&class, "SortOrderIndex", 0x42)?;
@@ -664,6 +689,73 @@ mod windows_side {
             }
         }
         Ok(json!(trove_engine::realfs::RealFs::open(path)?.place()?))
+    }
+
+    /// [`prepare`] for the service itself.
+    pub fn make(path: &Path) -> Result<Value> {
+        let mut undo = Undo::default();
+        let place = prepare(path, &mut undo)?;
+        undo.0.clear();
+        Ok(place)
+    }
+
+    /// What the package for IT runs, as the system: sets this computer up with a link from the server. The
+    /// reason of a failure is also in the registry, because nobody sees what a package prints.
+    pub fn deploy(link: &str) -> Result<()> {
+        let done = deploy_with(link);
+        if let Err(e) = &done {
+            let _ = write(DEPLOY, "Problem", &e.to_string());
+        } else {
+            unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, wide(DEPLOY).as_ptr()) };
+        }
+        done
+    }
+    fn deploy_with(link: &str) -> Result<()> {
+        let o = crate::engine::managed::order(link)?;
+        let usual = || Some(known(FOLDERID_Windows)?.ancestors().last()?.join("Trove"));
+        let root = o.root.or_else(usual).ok_or("Windows does not say where it is")?;
+        if folder::owner(&root).is_some() {
+            return Err(
+                format!("{} is a folder that Trove syncs already. Choose another", root.display()).into()
+            );
+        }
+        let there = service()?.is_some();
+        // A newer one, which has updated itself, stays.
+        let version =
+            |mut r: Remote| Ok::<_, crate::Error>(r.ask(&json!({"do": "status"}))?["ok"]["version"].clone());
+        let old = if there { remote(30).and_then(version).ok() } else { None };
+        if !old
+            .is_some_and(|v| v == crate::VERSION || update::newer(v.as_str().unwrap_or(""), crate::VERSION))
+        {
+            let made = install();
+            if made.is_err() && !there {
+                let _ = uninstall();
+            }
+            made?;
+        }
+        let mut undo = Undo::default();
+        let go = |undo: &mut Undo| -> Result<Value> {
+            let place = prepare(&root, undo)?;
+            let what = json!({"do": "manage", "link": o.link, "root": root, "place": place, "free_after": o.free_after});
+            remote(30)?.ask(&what)
+        };
+        let done = match go(&mut undo) {
+            Ok(a) if a["error"].is_object() => Err(a["error"]["message"].as_str().unwrap_or("").into()),
+            Ok(_) => Ok(()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = done {
+            drop(undo);
+            if !there {
+                let _ = uninstall();
+            }
+            return Err(e);
+        }
+        undo.0.clear();
+        // The package is what stands in Windows' list of apps.
+        number(UNINSTALL, "SystemComponent", 1)?;
+        sidebar(MANAGED, Some(("", &root)))?;
+        Ok(())
     }
 
     fn remote(patience: u64) -> Result<Remote> {
@@ -766,7 +858,10 @@ mod windows_side {
             sidebar(v["folder_id"].as_str().unwrap_or(""), None)?;
         }
         // Nothing stays behind that has nothing to do.
-        if folders.is_empty() && (fresh || (what == "remove_folder" && a["error"].is_null())) {
+        if folders.is_empty()
+            && a["ok"]["managed"] != true
+            && (fresh || (what == "remove_folder" && a["error"].is_null()))
+        {
             drop(r);
             uninstall()?;
         }

@@ -479,6 +479,11 @@ ops! {
          b("revoke_devices", Flag, "Also cut off every device; use when the key leaked. Default false")], W(keys::roll_key);
     revoke_key DELETE "/api/v1/keys/{key_id}", "admin", High, yes, "key.revoked",
         "End a key and all its devices at once. It cannot be undone.", "The key.", [KEY], W(keys::revoke_key);
+    create_deploy_link POST "/api/v1/keys/{key_id}/deploy-link", "admin", High, no, "key.deploy_link",
+        "Make a link with which any number of computers connect themselves to this key, for example when IT installs Trove on them. It can do nothing else. The one before stops working; computers stay connected.",
+        "The link, once. Whoever has it can connect a computer and so open the folders of this key.", [KEY], W(keys::create_deploy_link);
+    remove_deploy_link DELETE "/api/v1/keys/{key_id}/deploy-link", "admin", Low, yes, "key.deploy_link",
+        "End that link. Computers that were connected with it stay connected.", "The key.", [KEY], W(keys::remove_deploy_link);
     request_key POST "/api/v1/key-requests", "public", Low, no, "key.requested",
         "For somebody who lost their key: ask an admin for a new one.", "token, which collects the key later, and code, which the admin will ask for.",
         [b("name", Text, "Who is asking").need()], W(keys::request_key);
@@ -493,7 +498,7 @@ ops! {
          b("code", Text, "The six digits on their screen. Ask the owner of the key for them; never guess").need()], W(keys::approve_key_request);
     dismiss_key_request DELETE "/api/v1/key-requests/{request_id}", "admin", Low, yes, "key.request_dismissed",
         "Refuse a request for a new key.", "The request.", [REQUEST], W(keys::dismiss_key_request);
-    register_device POST "/api/v1/devices", "any, with a key secret or handoff code", Low, no, "device.registered",
+    register_device POST "/api/v1/devices", "any, with a key secret, handoff code or deploy link", Low, no, "device.registered",
         "Add a device to the calling key.", "The device and its token.",
         [b("kind", OneOf(&["sync", "browser"]), "What it is").need(),
          b("name", Text, "Its name").need(),

@@ -5,6 +5,8 @@ use crate::hash::Hash;
 pub const KEY: &str = "trv_";
 pub const DEVICE: &str = "trd_";
 pub const HANDOFF: &str = "trh_";
+/// Adds computers to one key, and does nothing else. For setting up many of them.
+pub const DEPLOY: &str = "tre_";
 pub const LINK: &str = "trl_";
 pub const REQUEST: &str = "trq_";
 
@@ -44,7 +46,7 @@ pub fn parse(input: &str) -> Result<String, Bad> {
     let s: String =
         input.chars().filter(|c| !c.is_whitespace() && *c != '-').map(|c| c.to_ascii_lowercase()).collect();
     let (prefix, rest) = s.split_once('_').ok_or(Bad::Form)?;
-    if !["trv", "trd", "trh", "trl", "trq"].contains(&prefix) || rest.len() != 36 {
+    if !["trv", "trd", "trh", "tre", "trl", "trq"].contains(&prefix) || rest.len() != 36 {
         return Err(Bad::Form);
     }
     let rest: String = rest

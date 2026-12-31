@@ -84,10 +84,13 @@ fn key_json(c: &Connection, k: &Key) -> Result<Value> {
         )
         .optional()?
         .flatten();
+    let deploy: Option<i64> = c
+        .query_row("SELECT created_at FROM deploy_code WHERE key_id=?1", [&k.id], |r| r.get(0))
+        .optional()?;
     Ok(json!({
         "key_id": k.id, "label": k.label, "scopes": k.scopes, "created_at": at(Some(k.created_at)),
         "revoked_at": at(k.revoked_at), "last_used_at": at(seen), "device_count": devices,
-        "old_secret_until": at(grace), "access": access_of(c, &k.id)?,
+        "old_secret_until": at(grace), "deploy_link_since": at(deploy), "access": access_of(c, &k.id)?,
     }))
 }
 
@@ -320,6 +323,8 @@ fn replace_secret(call: &Call, tx: &mut Tx, k: &Key, grace: i64, revoke: bool, m
         .optional()?;
     lock(&call.app.links).retain(|_, l| Some(&l.device_id) != own.as_ref());
     let gone = if revoke {
+        // Otherwise whoever connected a computer with it could do so again.
+        tx.c.execute("DELETE FROM deploy_code WHERE key_id=?1", [&k.id])?;
         revoke_devices(tx, "WHERE key_id=?1 AND kind IN ('sync','browser')", [&k.id], "key_rolled")?
     } else {
         vec![]
@@ -477,6 +482,7 @@ pub fn revoke_key(call: &Call, tx: &mut Tx) -> Result<Value> {
             "UPDATE key_secret SET expires_at=?2 WHERE key_id=?1 AND (expires_at IS NULL OR expires_at>?2)",
             params![k.id, tx.now],
         )?;
+        tx.c.execute("DELETE FROM deploy_code WHERE key_id=?1", [&k.id])?;
         let gone = revoke_devices(tx, "WHERE key_id=?1", [&k.id], "key_revoked")?;
         tx.fx.access.insert(k.id.clone());
         let msg = format!("{} revoked the key {}", tx.who.label(), k.label);
@@ -485,6 +491,28 @@ pub fn revoke_key(call: &Call, tx: &mut Tx) -> Result<Value> {
         )?;
     }
     key_json(tx.c, &find_key(tx.c, &k.id)?)
+}
+
+/// Makes the link that sets up many computers with a key. It ends the one before.
+pub fn create_deploy_link(call: &Call, tx: &mut Tx) -> Result<Value> {
+    let k = live_key(tx.c, call.need("key_id"))?;
+    let code = secret::new(secret::DEPLOY);
+    tx.c.execute(
+        "INSERT INTO deploy_code VALUES (?1,?2,?3) ON CONFLICT (key_id) DO UPDATE SET code_hash=?2, created_at=?3",
+        params![k.id, secret::stored(&code).as_bytes(), tx.now],
+    )?;
+    let msg = format!("{} made a link that connects computers to the key {}", tx.who.label(), k.label);
+    tx.event(Event::new("key.deploy_link", msg).data(json!({"target_key_id": k.id, "on": true})))?;
+    Ok(json!({"key_id": k.id, "link": call.app.pairing_link(&code)}))
+}
+
+pub fn remove_deploy_link(call: &Call, tx: &mut Tx) -> Result<Value> {
+    let k = find_key(tx.c, call.need("key_id"))?;
+    if tx.c.execute("DELETE FROM deploy_code WHERE key_id=?1", [&k.id])? > 0 {
+        let msg = format!("{} ended the link that connects computers to the key {}", tx.who.label(), k.label);
+        tx.event(Event::new("key.deploy_link", msg).data(json!({"target_key_id": k.id, "on": false})))?;
+    }
+    key_json(tx.c, &k)
 }
 
 const DEVICE_COLS: &str = "device_id, key_id, kind, name, added_by, shared, platform, app_version, created_at, last_seen_at, last_ip,
@@ -639,6 +667,9 @@ pub fn register_device(call: &Call, tx: &mut Tx) -> Result<Value> {
         .hint("Use create_handoff to add a device from this one."));
     }
     let kind = call.need("kind");
+    if w.via == Via::Deploy && kind != "sync" {
+        return Err(ApiError::invalid("This link only connects computers"));
+    }
     let mut added_by = None;
     if let Some((by, made_for, _)) = &w.handoff {
         if *made_for != kind {
@@ -688,7 +719,7 @@ pub fn register_device(call: &Call, tx: &mut Tx) -> Result<Value> {
     (tx.who.device_id, tx.who.device_name) = (Some(id.clone()), Some(name));
     tx.event(Event::new("device.registered", msg).data(json!({
         "added_by": added_by, "kind": kind, "shared": call.flag("shared"), "platform": call.text("platform"),
-        "app_version": call.text("app_version"),
+        "app_version": call.text("app_version"), "deployed": w.via == Via::Deploy,
     })))?;
     let mut v =
         tx.c.query_row(&format!("SELECT {DEVICE_COLS} FROM device WHERE device_id=?1"), [&id], device_row)?;

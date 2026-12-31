@@ -25,6 +25,8 @@ pub enum Via {
     Key,
     Device,
     Handoff,
+    /// The code that sets up many computers.
+    Deploy,
 }
 
 #[derive(Clone, Debug)]
@@ -190,6 +192,30 @@ pub fn authenticate(
             last_ip: None,
         }));
     }
+    if canonical.starts_with(secret::DEPLOY) {
+        let mut q = c.prepare_cached(
+            "SELECT k.key_id, k.label, d.device_id FROM deploy_code s JOIN key k USING (key_id)
+             JOIN device d ON d.key_id=k.key_id AND d.kind='direct' WHERE s.code_hash=?1 AND k.revoked_at IS NULL",
+        )?;
+        let row = q
+            .query_row([hash.as_bytes()], |r| {
+                let label: String = r.get(1)?;
+                Ok(Caller {
+                    key_id: r.get(0)?,
+                    device_name: label.clone(),
+                    key_label: label,
+                    scopes: vec![],
+                    device_id: r.get(2)?,
+                    kind: "deploy".into(),
+                    via: Via::Deploy,
+                    handoff: None,
+                    last_seen: Some(now),
+                    last_ip: None,
+                })
+            })
+            .optional()?;
+        return Ok(row.ok_or("unknown"));
+    }
     Ok(Err("unknown"))
 }
 
@@ -212,7 +238,7 @@ pub struct Seen {
 impl Caller {
     /// Notes that the device was here. Written at most once a minute, so that reading costs no writes.
     pub fn seen(&self, app: &App, actor: &Actor, version: Option<&str>, now: i64) {
-        if self.via == Via::Handoff {
+        if matches!(self.via, Via::Handoff | Via::Deploy) {
             return;
         }
         let same_ip = self.last_ip == actor.ip;
