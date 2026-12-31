@@ -73,7 +73,7 @@ function frame() {
   side.append(...[
     brand(), h('h3', 'Folders'), ...list(folders.filter(f => f.role)),
     sees('folders.create') && button([icon('plus'), 'Add folders'], () => addFolder(me, start), 'plain'),
-    me.scopes.includes('admin') && to('#/explore', 'folder', 'Files'),
+    me.scopes.includes('admin') && to('#/explore', 'folder', 'All files'),
     shares.length > 0 && to('#/shared', 'people', 'Shared with me'),
     binned().length > 0 && to('#/trash', 'trash', 'Deleted files'),
     h('h3', 'Trove'), sees('audit.read') && to('#/server', 'heart', 'Overview'), sees('audit.read') && to('#/backup', 'copies', 'Backup'), to('#/keys', 'laptop', 'Keys and computers', requests),

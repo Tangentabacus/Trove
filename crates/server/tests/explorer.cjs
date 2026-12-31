@@ -66,6 +66,7 @@ const EVIL = '<script>parent.hacked = top.hacked = 1; new Image().src = "/hacked
         failed++;
         console.log('FAIL', n, e.message.split('\n').slice(0, 6).join(' | '));
         await shot('fail-' + n.replace(/\W/g, '_'));
+        if (failed > 2) throw Error('too much went wrong');
         await p.evaluate(() => document.querySelectorAll('dialog').forEach(d => d.remove()));
       }
     };
@@ -75,7 +76,7 @@ const EVIL = '<script>parent.hacked = top.hacked = 1; new Image().src = "/hacked
       return { ...k, folder: (await call(k.secret, 'POST', 'folders', { name })).folder_id };
     };
     const nia = await person('Nia', 'Nia’s documents'), vera = await person('Vera', 'Film archive');
-    const boss = await call(sam.secret, 'POST', 'keys', { label: 'Office', scopes: ['admin'] });
+    await call(sam.secret, 'PATCH', `keys/${nia.key_id}`, { group: 'Studio' });
     await call(nia.secret, 'PUT', `folders/${nia.folder}/access/${vera.key_id}`, { role: 'viewer' });
     const src = W + '/src';
     fs.mkdirSync(src);
@@ -94,12 +95,15 @@ const EVIL = '<script>parent.hacked = top.hacked = 1; new Image().src = "/hacked
 
     await step('all folders by person', async () => {
       await p.goto(AT);
-      await p.fill('[name=key]', boss.secret);
+      await p.fill('[name=key]', sam.secret);
       await p.click('button[type=submit]');
-      await p.click('.side a:has(span:text-is("Files"))');
+      await p.click('.side a[href="#/explore"]');
       await p.waitForSelector('.owned:has(h2:has-text("Nia")) .item:has-text("Nia’s documents")');
       await p.waitForSelector('.owned:has(h2:has-text("Vera")) .item:has-text("Film archive")');
+      await p.waitForSelector('.owned:has(h2:has-text("Nia")) .tag:text-is("Studio")');
       await shot('people');
+      await p.selectOption('[name=who]', { label: 'Group: Studio' });
+      must(await p.locator('.owned').count() === 1, 'one group');
       await p.selectOption('[name=who]', { label: 'Vera' });
       must(await p.locator('.owned').count() === 1, 'one person');
       await p.selectOption('[name=who]', '');
@@ -117,7 +121,7 @@ const EVIL = '<script>parent.hacked = top.hacked = 1; new Image().src = "/hacked
       must(await p.inputValue('.filters [name=q]') === 'people', 'the search is still there');
     });
     await step('a folder of somebody else', async () => {
-      await p.click('.side a:has(span:text-is("Files"))');
+      await p.click('.side a[href="#/explore"]');
       await p.click('.item:has-text("Nia’s documents")');
       await p.waitForSelector('.note.owner:has-text("Belongs to Nia"):has-text("Also used by Vera")');
       await p.locator('.item:has-text("budget.xlsx") .size').click();
@@ -165,14 +169,14 @@ const EVIL = '<script>parent.hacked = top.hacked = 1; new Image().src = "/hacked
       await p.keyboard.press('Escape');
       await p.waitForSelector('dialog', { state: 'detached' });
       for (let n = 0; disk('windows.txt').toString() !== 'one\r\n2\r\nthree\r\n'; n++) { must(n < 50, 'on the disk'); await p.waitForTimeout(100); }
-      await p.waitForSelector('.item:has(.name:text-is("windows.txt")) .by:has-text("Office")');
+      await p.waitForSelector('.item:has(.name:text-is("windows.txt")) .by:has-text("Sam")');
       await p.locator('.item:has(.name:text-is("windows.txt")) .size').click();
       await p.click('.about button:text-is("Versions")');
       await p.waitForSelector('.version:has-text("Version 1"):has-text("Nia")');
       await shot('versions');
       await p.click('dialog button:text-is("Close")');
       const { items } = await call(nia.secret, 'GET', 'events?type=file.modified');
-      must(items[0].message.startsWith('Office, as an admin, changed') && items[0].data.as_admin, items[0].message);
+      must(items[0].message.startsWith('Sam, as an admin, changed') && items[0].data.as_admin, items[0].message);
     });
     await step('edit keeps the encoding', async () => {
       await edit('wide.txt');

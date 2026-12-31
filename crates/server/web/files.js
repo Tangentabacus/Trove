@@ -374,7 +374,7 @@ export async function filesView(main, folder, id, { trash = false, live, desk })
       if (e) up.unshift(e);
     }
     const step = (text, to) => { const a = h('a', { href: href(to) }, text); if (may) target(a, { id: to ?? null }); return a; };
-    crumbs.replaceChildren(...(desk ? [h('a', { href: '#/explore' }, 'Files'), h('span.soft', '/')] : []), ...(here ? [step(folder.name), h('span.soft', '/'), ...up.flatMap(e => [step(e.name, e.entry_id), h('span.soft', '/')]), h('h1.cut', here.name)] : [h('h1.cut', folder.name)]));
+    crumbs.replaceChildren(...(desk ? [h('a', { href: '#/explore' }, 'All files'), h('span.soft', '/')] : []), ...(here ? [step(folder.name), h('span.soft', '/'), ...up.flatMap(e => [step(e.name, e.entry_id), h('span.soft', '/')]), h('h1.cut', here.name)] : [h('h1.cut', folder.name)]));
     document.title = `${here?.name ?? folder.name} – Trove`;
   }
 

@@ -146,8 +146,8 @@ async function start(main, folders, params) {
     await load();
   };
 
-  document.title = 'Files – Trove';
-  add(main, h('div.head', h('h1.grow', 'Files'), h('p.soft.small', `${count(folders.length, 'folder')}, ${count(folders.reduce((n, f) => n + f.files, 0), 'file')}, ${size(folders.reduce((n, f) => n + f.size, 0))}`)),
+  document.title = 'All files – Trove';
+  add(main, h('div.head', h('h1.grow', 'All files'), h('p.soft.small', `${count(folders.length, 'folder')}, ${count(folders.reduce((n, f) => n + f.files, 0), 'file')}, ${size(folders.reduce((n, f) => n + f.size, 0))}`)),
     h('div.filters', h('div.search', icon('search'), search), who, kind, since, larger, sort), box);
   update();
 }

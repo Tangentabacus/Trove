@@ -281,3 +281,4 @@ textarea.editor:focus-visible { outline-offset: -2px; }
   .item.plot { grid-template-columns: 1.6rem minmax(0, 1fr) auto; } .item.plot .count, .item.plot .dots { display: none; }
   .desk .item, .found .item { grid-template-columns: 1.6rem minmax(0, 1fr) auto 2.6rem; } .desk .by, .found .by { display: none; }
 }
+.note.owner .who, .whose .who, .by .who, .can .who { vertical-align: bottom; }

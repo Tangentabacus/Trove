@@ -706,7 +706,7 @@ let failed = 0;
       await q.goto('https://localhost:8499/');
       await q.fill('[name=key]', boss.secret);
       await q.click('button[type=submit]');
-      await q.click('.side a:has(span:text-is("Files"))');
+      await q.click('.side a[href="#/explore"]');
       await q.click('main .item:has-text("Family")');
       await q.waitForSelector('.item:has-text("note.txt")');
       await shot(q, 'admin-looks');
