@@ -204,7 +204,7 @@ export async function bringBack(page, code, back) {
       !b.encrypted && h('p.warn', 'It is not encrypted. If you chose a password for your backup, stop here: this is an older copy, or somebody else put it there.'),
       h('table', h('tbody', b.folders.map(f => h('tr', h('td', f.name), h('td.soft', `${count(f.files, 'file')}, ${size(f.bytes)}`))))),
       h('p.spaced', 'People, keys, computers and settings come back first, and then the files. You can sign in with your old key while the files are still coming.'),
-      h('p.small', 'Did you cut off a computer or change a key after this backup was made? Do that again right after you sign in, under Keys and computers.'),
+      h('p.small', 'Did you cut off a computer or change a key after this backup was made? Do that again right after you sign in, under Users and Computers.'),
       h('p.small.soft', 'The old server must stay off from now on. Give this one the old address, and computers connect again by themselves.'),
     ], { text: 'Bring it back', run: async () => {
       await api('POST', 'setup/restore', { code, ...from, encrypted: b.encrypted }, { token: '', tries: 1 });

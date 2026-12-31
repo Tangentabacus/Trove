@@ -77,9 +77,17 @@ pub const COLORS: &[&str] =
     &["teal", "blue", "indigo", "purple", "pink", "red", "orange", "amber", "green", "slate"];
 
 /// The color somebody chose, or one that follows from the key.
+/// Slate is never picked for a person, so it stands for the super admin.
 pub fn color(key: &str, chosen: Option<String>) -> String {
     let n = blake3::hash(key.as_bytes()).as_bytes()[0] as usize % (COLORS.len() - 1);
     chosen.unwrap_or_else(|| COLORS[n].into())
+}
+
+fn look_of(key: &str, scopes: &[String], chosen: Option<String>) -> String {
+    match chosen {
+        None if standing(scopes) == "super" => "slate".into(),
+        c => color(key, c),
+    }
 }
 
 /// What somebody is to the server.
@@ -123,7 +131,7 @@ fn key_json(c: &Connection, k: &Key) -> Result<Value> {
     Ok(json!({
         "key_id": k.id, "label": k.label, "scopes": k.scopes, "created_at": at(Some(k.created_at)),
         "revoked_at": at(k.revoked_at), "last_used_at": at(seen), "device_count": devices,
-        "role": standing(&k.scopes), "color": color(&k.id, chosen), "group": group,
+        "role": standing(&k.scopes), "color": look_of(&k.id, &k.scopes, chosen), "group": group,
         "secret_since": at(since), "code_since": codes, "recovery_codes_left": recovery, "old_secret_until": at(grace), "deploy_link_since": at(deploy), "access": access_of(c, &k.id)?,
     }))
 }
@@ -138,7 +146,7 @@ pub fn get_self(call: &Call, c: &Connection) -> Result<Value> {
     let (codes, recovery) = codes::state(c, &w.key_id)?;
     let (chosen, group) = look(c, &w.key_id)?;
     Ok(json!({
-        "color": color(&w.key_id, chosen), "group": group,
+        "color": look_of(&w.key_id, &w.scopes, chosen), "group": group,
         "role": standing(&w.scopes), "code_since": codes, "recovery_codes_left": recovery,
         // Servers from before 0.7 have no super admin until somebody makes one.
         "super_admin": superadmin::find(c)?.is_some(),
@@ -379,7 +387,14 @@ pub fn update_key(call: &Call, tx: &mut Tx) -> Result<Value> {
         params![k.id, color, group],
     )?;
     if !after.is_empty() {
-        let msg = format!("{} changed the key {}", tx.who.label(), k.label);
+        // The role is what somebody looks for later, so it is said and not only in the data.
+        let is = |v: Option<&Value>| v.is_some_and(|v| v.to_string().contains("\"admin\""));
+        let (by, was, now) = (tx.who.label(), is(before.get("scopes")), is(after.get("scopes")));
+        let msg = match (was, now) {
+            (false, true) => format!("{by} made {} an admin", k.label),
+            (true, false) => format!("{by} took the admin role from {}", k.label),
+            _ => format!("{by} changed the key {}", k.label),
+        };
         tx.event(
             Event::new("key.updated", msg)
                 .data(json!({"target_key_id": k.id, "before": before, "after": after})),

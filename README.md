@@ -206,16 +206,21 @@ There are no accounts and no passwords. A key identifies a person and carries th
 
 | Server scope | Allows |
 |---|---|
-| `admin` | Manage keys, devices, folders and settings, and read every folder |
+| `super` | The one super admin: decides who is an admin, and changes the backup, remote access and what protects the server |
+| `admin` | Manage users, computers, folders and settings, and read every folder |
 | `audit.read` | Read-only view of all metadata and events, without file contents |
 | `config.write` | Change settings |
 | `folders.create` | Create folders |
 
 - **Sharing.** A folder, a directory or a single file can be shared with another key on the server, with a role and with or without downloading. Shares of single items live in the web app, and whole folders sync to computers. Sharing without downloading limits the browser to viewing and does not stop screenshots.
 - **Rolling.** A key's secret can be replaced without disconnecting its computers. The old one can stay valid for up to 7 days.
-- **Lost keys.** A person asks for a new key on the sign-in page, and an admin approves it with a six-digit code that the person reads out. If every admin key is lost, run `docker exec trove /trove-server new-admin-key`.
+- **Lost keys.** A person asks for a new key on the sign-in page, and an admin approves it with a six-digit code that the person reads out. If the super admin's key or phone is lost, run `docker exec trove /trove-server recover-super-admin`.
+- **Super admin.** Every server has one. It has no files and no computers, signs in with its key and a code from an authenticator app, and gives a new code for each thing that only it can do. It is signed out after 15 minutes without use, and each sign-in sends an alert.
+- **Admins.** Any user can also be an admin. They keep their own folders and computers, and manage everybody else. They cannot change another admin.
+- **Codes from a phone.** Optional for everybody else. Trove then asks in a new browser and before risky steps, never in everyday use, and never on computers that sync.
+- **Users.** Each has a name, a color, a group and a page with their folders, computers, shares and activity.
 
-An admin can open every file, and downloads are logged. Make an emergency admin key and lock it away.
+An admin can open every file, and downloads are logged. Lock the key of the super admin away, apart from your own.
 
 ## Security
 
@@ -288,7 +293,7 @@ Settings are in the web app. Only what has to be known before it runs is an envi
 | Server command | Does |
 |---|---|
 | `run` | Runs the server. This is the default |
-| `new-admin-key [LABEL]` | Creates an admin key, also while the server runs |
+| `recover-super-admin` | Gives the super admin a new key and asks for a new phone, also while the server runs |
 | `add-library PATH` | Allows another directory to hold folders |
 | `restore [--library PATH]` | Replaces the database with the latest snapshot |
 | `read-backup [--from DIR] [--to DIR] [TEXT]` | Lists or extracts files from a backup |

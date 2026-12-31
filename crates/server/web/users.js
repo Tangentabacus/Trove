@@ -1,5 +1,5 @@
 // Everybody who uses this server: the list, a page for each, and their computers.
-import { deploy, state, two, title } from '/admin.js';
+import { ALL, deploy, state, title } from '/admin.js';
 import { ROLES } from '/share.js';
 import { api, all, h, add, icon, button, toast, attempt, dialog, confirm, form, field, menu, size, count, moment, ago, date, newKey, person } from '/lib.js';
 
@@ -117,7 +117,7 @@ async function superAdmin() {
       e.preventDefault();
       try { close(await api('POST', 'super-admin', { key: secret })); } catch (x) { error.textContent = x.message; error.hidden = false; }
     } }, h('h2', 'The key of the super admin'), newKey({ label: 'the super admin', secret }, 'Save it in a password manager, or print it and lock it away. You need it only now and then.'),
-    h('p', 'When you sign in with it the first time, you add your phone. After that, it takes the key and a code from the phone.'),
+    h('p.spaced', 'When you sign in with it the first time, you add your phone. After that, it takes the key and a code from the phone.'),
     h('label.row.spaced', h('input', { type: 'checkbox', required: true }), 'I have saved the key'), error,
     h('div.actions', button('Cancel', () => close()), h('button.button.main', { type: 'submit' }, 'Turn it on')));
   });
@@ -162,7 +162,7 @@ export async function users(main, me, folders) {
     const some = shown.filter(k => k.role !== 'super'), used = groupsOf(some), rest = some.filter(k => !k.group), top = shown.filter(k => k.role === 'super');
     const part = (name, all, g) => all.length > 0 && h('section.group', name && h('div.row', h('h2', name), h('span.small.soft', all.length), g && admin(me) && button(icon('more'), e => menu(e.currentTarget, [['Rename the group', () => rename(g)], ['Dissolve the group', () => dissolve(g)]]), 'plain', { 'aria-label': `Actions for the group ${g}` })), h('div.list', all.map(row)));
     list.replaceChildren();
-    add(list, used.map(g => part(g, some.filter(k => k.group === g), g)), part(used.length && 'No group', rest), part('Runs the server', top), !shown.length && h('p.empty', 'Nobody has that name.'));
+    add(list, used.map(g => part(g, some.filter(k => k.group === g), g)), part(used.length > 0 && 'No group', rest), part('Runs the server', top), !shown.length && h('p.empty', 'Nobody has that name.'));
   };
   const load = async () => {
     const [k, d, requests] = await Promise.all([all('keys'), all('devices'), admin(me) ? all('key-requests') : []]);
@@ -178,7 +178,7 @@ export async function users(main, me, folders) {
 }
 
 export async function user(main, me, id, folders) {
-  const [k, keys, events] = await Promise.all([api('GET', `keys/${id}`), all('keys'), api('GET', `events?key_id=${encodeURIComponent(id)}&limit=12`)]);
+  const [k, keys, events] = await Promise.all([api('GET', `keys/${id}`), all('keys'), api('GET', `events?key_id=${encodeURIComponent(id)}&limit=12&${ALL}`)]);
   const again = () => dispatchEvent(new Event('hashchange')), groups = [...new Set(keys.map(k => k.group).filter(Boolean))].sort();
   const mine = k.key_id === me.key_id, top = k.role === 'super', todo = actions(me, k, groups, again, () => { location.hash = '#/users'; });
   const look = new Map(keys.map(x => [x.key_id, x])), who = p => person(look.get(p.key_id) ?? p);
@@ -227,7 +227,7 @@ h('p', h('b', 'Why both? '), 'If a laptop is lost, you cut off that laptop and w
 // Everybody's computers for those who may see them, and otherwise one's own.
 export async function computers(main, me) {
   const wide = admin(me) || me.scopes.includes('audit.read'), box = h('div'), about = h('div');
-  title(main, wide ? 'Computers' : 'Keys and computers', h('a.button.main', { href: '#/connect' }, icon('plus'), 'Connect a computer'));
+  title(main, 'Computers', h('a.button.main', { href: '#/connect' }, icon('plus'), 'Connect a computer'));
   add(main, about, box);
   const load = async () => {
     const [keys, devices] = await Promise.all([wide ? all('keys') : [me], all('devices')]);
