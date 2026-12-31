@@ -5,6 +5,7 @@ pub mod app;
 pub mod auth;
 pub mod away;
 pub mod backup;
+pub mod chip;
 pub mod config;
 pub mod db;
 pub mod error;

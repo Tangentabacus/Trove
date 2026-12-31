@@ -41,6 +41,12 @@ pub struct Caller {
     pub via: Via,
     /// For a handoff: the device that made it, the kind of device it is for, and the code's hash.
     pub handoff: Option<(Option<String>, &'static str, Hash)>,
+    /// Whether the server knows the security chip of this computer.
+    pub chip: bool,
+    /// Whether the computer has shown within the last hour that it has this chip.
+    pub proven: bool,
+    /// The hash of the token of a device, if that is what it sent.
+    pub token: Option<Hash>,
     last_seen: Option<i64>,
     last_ip: Option<String>,
 }
@@ -86,6 +92,9 @@ fn device_scopes(json: &str, kind: &str, added: bool) -> Vec<String> {
     if makes { vec!["folders.create".into()] } else { vec![] }
 }
 
+/// The reason when a session has ended. The app makes a new one, so this is nothing for the log.
+pub const SESSION_OVER: &str = "session";
+
 /// Looks a secret up. The error is the reason, which only the log gets to see.
 pub fn authenticate(
     app: &App,
@@ -117,6 +126,9 @@ pub fn authenticate(
                     kind: "direct".into(),
                     via: Via::Key,
                     handoff: None,
+                    chip: false,
+                    proven: false,
+                    token: None,
                     last_seen: r.get(6)?,
                     last_ip: r.get(7)?,
                 };
@@ -130,14 +142,19 @@ pub fn authenticate(
             Some((c, ..)) => Ok(c),
         });
     }
-    if canonical.starts_with(secret::DEVICE) {
+    let session = canonical.starts_with(secret::SESSION);
+    if session || canonical.starts_with(secret::DEVICE) {
+        let device = if session { app.chips.device(&hash, now) } else { None };
+        if session && device.is_none() {
+            return Ok(Err(SESSION_OVER));
+        }
         let mut q = c.prepare_cached(
             "SELECT k.key_id, k.label, k.scopes, k.revoked_at, d.revoked_at, d.expires_at, d.device_id, d.name, d.kind,
-             d.added_by, d.last_seen_at, d.last_ip
-             FROM device d JOIN key k USING (key_id) WHERE d.token_hash=?1",
+             d.added_by, d.last_seen_at, d.last_ip, EXISTS (SELECT 1 FROM device_chip x WHERE x.device_id=d.device_id)
+             FROM device d JOIN key k USING (key_id) WHERE d.token_hash=?1 OR d.device_id=?2",
         )?;
         let row = q
-            .query_row([hash.as_bytes()], |r| {
+            .query_row(params![(!session).then_some(hash.as_bytes()), device], |r| {
                 let kind: String = r.get(8)?;
                 let added = r.get::<_, Option<String>>(9)?.is_some();
                 let scopes = device_scopes(r.get_ref(2)?.as_str()?, &kind, added);
@@ -150,6 +167,9 @@ pub fn authenticate(
                     kind,
                     via: Via::Device,
                     handoff: None,
+                    chip: r.get(12)?,
+                    proven: session,
+                    token: (!session).then_some(hash),
                     last_seen: r.get(10)?,
                     last_ip: r.get(11)?,
                 };
@@ -188,6 +208,9 @@ pub fn authenticate(
             kind: "handoff".into(),
             via: Via::Handoff,
             handoff: Some((h.device_id, h.kind, hash)),
+            chip: false,
+            proven: false,
+            token: None,
             last_seen: Some(now),
             last_ip: None,
         }));
@@ -209,6 +232,9 @@ pub fn authenticate(
                     kind: "deploy".into(),
                     via: Via::Deploy,
                     handoff: None,
+                    chip: false,
+                    proven: false,
+                    token: None,
                     last_seen: Some(now),
                     last_ip: None,
                 })
@@ -375,6 +401,11 @@ pub fn denied(reason: &'static str, need: &str, message: String) -> ApiError {
     }
 }
 
+/// A refusal that says nothing about why, except to the log.
+pub fn denied_as(reason: &'static str) -> ApiError {
+    ApiError { denied: Some((reason, None)), ..ApiError::of(Code::Unauthorized) }
+}
+
 /// Failed sign-ins per address.
 #[derive(Default)]
 pub struct Limiter(Mutex<HashMap<IpAddr, Failures>>);
@@ -405,8 +436,8 @@ impl Limiter {
         if now - f.since >= 60_000 {
             (f.since, f.count) = (now, 0);
         }
-        // A valid key that lacks a permission is not someone guessing.
-        if !matches!(reason, "scope" | "role") {
+        // A valid key that lacks a permission, or a valid token without its chip, is not someone guessing.
+        if !matches!(reason, "scope" | "role" | "chip") {
             f.count += 1;
             if f.count >= 10 {
                 f.blocked_until = now + 60_000;
@@ -428,6 +459,10 @@ pub fn log_denied(app: &App, actor: &Actor, ip: IpAddr, reason: &'static str, ne
     if let Some(count) = app.limiter.fail(ip, reason, now) {
         let what = match reason {
             "scope" | "role" => format!("{} was refused: {} needed", actor.label(), need.unwrap_or("more")),
+            "chip" => format!(
+                "Something at {ip} used the token of {} without its security chip, and was refused",
+                actor.device_name.as_deref().unwrap_or("a computer")
+            ),
             "setup_code" => format!("A wrong setup code was given from {ip}"),
             _ => format!("A sign-in from {ip} was refused: the credential is {reason}"),
         };

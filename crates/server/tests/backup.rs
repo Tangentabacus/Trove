@@ -466,7 +466,19 @@ async fn what_was_cut_off_stays_cut_off() {
         l.split_once("key=").unwrap().1.to_string()
     };
     let (ended, replaced) = (link(&desk).await, link(&vans).await);
+    let device = async |c: &common::Client| {
+        c.get("/api/v1/self").await["device"]["device_id"].as_str().unwrap().to_string()
+    };
+    let (tied, reset) = (w.computer("tied").await, w.computer("reset").await);
+    let (tied_id, reset_id) = (device(&tied).await, device(&reset).await);
+    let tie = |id: &str| {
+        w.db().execute("INSERT INTO device_chip VALUES (?1, x'04', 1)", [id]).unwrap();
+    };
+    tie(&reset_id);
     assert_eq!(back_up(&w).await.error, None);
+    // Whoever has a copy of the token must not get in because the backup knows less of the chips.
+    tie(&tied_id);
+    w.admin.delete(&format!("/api/v1/devices/{reset_id}/chip")).await;
     w.admin.delete(&desk).await;
     let current = link(&vans).await;
 
@@ -490,6 +502,7 @@ async fn what_was_cut_off_stays_cut_off() {
     let status =
         async |token: &str| w.admin.with(token).call("GET", "/api/v1/self", Value::Null).await.status;
     assert_eq!((status(&stolen.token).await, status(&phone.token).await), (401, 200));
+    assert_eq!((status(&tied.token).await, status(&reset.token).await), (401, 200));
     assert_eq!((status(&vera.token).await, status(new.as_str().unwrap()).await), (401, 200));
     assert_eq!((status(&max.token).await, status(&token).await), (401, 200));
     let connects = async |code: &str| {

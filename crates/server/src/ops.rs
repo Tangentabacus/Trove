@@ -7,6 +7,8 @@ use crate::{
     auth::{Caller, Who},
     away,
     backup::api as backup,
+    chip,
+    config::ChipCheck,
     db::Tx,
     error::{ApiError, Result},
     event::Actor,
@@ -400,7 +402,8 @@ ops! {
          b("silent_after_days", Whole(1, 3650), "Log device.silent for a device not heard from for this long"),
          b("tls_names", Texts, "Extra names and addresses for the certificate"),
          b("trusted_proxies", Texts, "Addresses whose forwarded headers are believed"),
-         b("mdns", Flag, "Announce the server on the local network")], W(status::update_config);
+         b("mdns", Flag, "Announce the server on the local network"),
+         b("chip_check", OneOf(ChipCheck::NAMES), "Whether computers prove with their security chip (TPM) which one they are: off, on for those that have one, or required, which refuses all others")], W(status::update_config);
     get_away GET "/api/v1/away", "admin", Read, no, API,
         "Whether computers can reach the server away from home, through its own Tailscale.",
         "state (off, starting, sign_in, approve, on or unavailable), on, why_not, address, name, account, expires_at, sign_in_url and trouble.",
@@ -459,6 +462,15 @@ ops! {
     put_setting PUT "/api/v1/self/settings/{name}", "any", Low, no, API,
         "Remember a setting of the app for all computers of your key.", "version and values: all settings of the key.",
         [p("name", "The app's name for it"), b("on", Flag, "Whether it is on").need()], W(keys::put_setting);
+    get_challenge GET "/api/v1/self/challenge", "any, with a device token", Read, no, "none",
+        "For the app on a computer: something to sign with the computer's security chip.", "check (whether this server wants proof), known (whether it knows this computer's chip) and challenge, good for a minute.",
+        [], R(chip::get_challenge);
+    prove_device POST "/api/v1/self/proof", "any, with a device token", Low, no, "device.chip",
+        "For the app on a computer: prove with its security chip which computer it is. The first time, this ties the computer to the chip.",
+        "token, which the computer uses for everything else, and expires_in, in seconds.",
+        [b("challenge", Text, "From get_challenge").need(),
+         b("signature", Text, "ECDSA P-256 with SHA-256, as r and s of 32 bytes each, in hexadecimal").need(),
+         b("public_key", Text, "The first time: the chip's key, as 65 bytes in hexadecimal")], W(chip::prove_device);
     list_keys GET "/api/v1/keys", "audit.read", Read, yes, API,
         "All keys.", "items.", [], R(keys::list_keys);
     get_key GET "/api/v1/keys/{key_id}", "audit.read", Read, yes, API,
@@ -504,7 +516,8 @@ ops! {
          b("name", Text, "Its name").need(),
          b("shared", Flag, "Whether several people use this computer; default false"),
          b("platform", Text, "Operating system"),
-         b("app_version", Text, "Version of the client")], W(keys::register_device);
+         b("app_version", Text, "Version of the client"),
+         b("replaces", Text, "The token that this computer had before. If it belongs to the same key, that device is cut off")], W(keys::register_device);
     list_devices GET "/api/v1/devices", "any", Read, yes, API,
         "Devices with their state, lag and issues. Your own, or all with audit.read.", "items.",
         [q("key_id", Text, "Only devices of this key"), q("folder_id", Text, "Only devices that sync this folder")], R(keys::list_devices);
@@ -516,6 +529,9 @@ ops! {
     revoke_device DELETE "/api/v1/devices/{device_id}", "any", High, yes, "device.revoked",
         "Cut one device off from the server, and devices added through it. Files already on it stay there.", "The IDs of the devices cut off.",
         [DEVICE, q("keep_added", Flag, "Leave devices that were added through this one; default false")], W(keys::revoke_device);
+    reset_chip DELETE "/api/v1/devices/{device_id}/chip", "admin", High, yes, "device.chip",
+        "Forget the security chip of a computer, after a repair for example. It connects by itself with the chip it has now. Until then its token alone is enough, so cut the computer off instead if it may have been stolen or copied.", "The device.",
+        [DEVICE], W(chip::reset_chip);
     create_handoff POST "/api/v1/handoff", "any", Low, no, API,
         "Make a one-time link that adds a browser or a computer to your key.", "link, code and expires_at.",
         [b("kind", OneOf(&["browser", "sync"]), "What the link is for").need()], W(keys::create_handoff);

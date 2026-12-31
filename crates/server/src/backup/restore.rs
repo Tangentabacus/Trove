@@ -217,6 +217,9 @@ pub fn swap(data: &Path, new: &Path) -> io::Result<()> {
     fs::rename(new, &to)
 }
 
+/// Rows of a table that older servers do not have.
+type Later = Option<Vec<(String, Vec<u8>, i64)>>;
+
 /// What the database before the restore knows better than the backup.
 #[derive(Default)]
 pub struct Before {
@@ -230,7 +233,9 @@ pub struct Before {
     secrets: Vec<(String, Vec<u8>, i64, Option<i64>)>,
     /// Key, hash and creation of the links that set up many computers. `None` if that server was too old to
     /// have any.
-    links: Option<Vec<(String, Vec<u8>, i64)>>,
+    links: Later,
+    /// Device, public key and since when, of the computers that are tied to their security chip. `None` likewise.
+    chips: Later,
 }
 
 impl Before {
@@ -264,22 +269,23 @@ impl Before {
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?)
         };
-        let has_links: bool = c.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='deploy_code')",
-            [],
-            |r| r.get(0),
-        )?;
-        let links = if has_links {
-            let mut q = c.prepare("SELECT key_id, code_hash, created_at FROM deploy_code")?;
-            Some(
-                q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                    .collect::<rusqlite::Result<_>>()?,
-            )
-        } else {
-            None
+        // Of a table that older servers do not have.
+        let later = |table: &str, columns: &str| -> Result<Later> {
+            let there: bool = c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                [table],
+                |r| r.get(0),
+            )?;
+            if !there {
+                return Ok(None);
+            }
+            let mut q = c.prepare(&format!("SELECT {columns} FROM {table}"))?;
+            let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            Ok(Some(rows.collect::<rusqlite::Result<_>>()?))
         };
         Ok(Before {
-            links,
+            links: later("deploy_code", "key_id, code_hash, created_at")?,
+            chips: later("device_chip", "device_id, public_key, created_at")?,
             same: meta(&c, "server_id")? == meta(now, "server_id")?,
             places: used.then_some(places),
             keys: gone("key")?,
@@ -377,6 +383,16 @@ impl Before {
                 c.execute(
                     "INSERT INTO deploy_code SELECT key_id, ?2, ?3 FROM key WHERE key_id=?1 AND revoked_at IS NULL",
                     params![key, hash, created],
+                )?;
+            }
+        }
+        // So is what is known of the chips. A copied token must not get a second chance to bring its own.
+        if let Some(chips) = &self.chips {
+            c.execute("DELETE FROM device_chip", [])?;
+            for (device, public, created) in chips {
+                c.execute(
+                    "INSERT INTO device_chip SELECT device_id, ?2, ?3 FROM device WHERE device_id=?1",
+                    params![device, public, created],
                 )?;
             }
         }

@@ -86,7 +86,7 @@ impl Engine {
         let _one = lock(&self.linking);
         let c = lock(&self.shared.config).clone();
         // Installing it once more, as an update does, leaves a connection that works alone.
-        let refused = lock(&self.shared.problem).0 == "unauthorized";
+        let refused = matches!(lock(&self.shared.problem).0.as_str(), "unauthorized" | "chip_wrong");
         let same = c.server.is_some() && !refused && c.managed.as_ref().is_some_and(|m| m.code == code);
         let before = c.managed.clone();
         let m = Managed {
