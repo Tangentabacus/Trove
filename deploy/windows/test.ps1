@@ -865,6 +865,8 @@ Api PUT "folders/$cams/access/$($fleet.key_id)" @{ role = 'editor' } | Out-Null
 Until 'a folder that the key gets later comes by itself' 60 { Test-Path "$root\Footage\.trove" }
 As anna "Set-Content '$root\Footage\clip.mp4' clip -NoNewline" | Out-Null
 Until 'and syncs' 60 { (There 'Footage/clip.mp4') -match 'clip' }
+$days = { ((Shared).folders | ForEach-Object { "$($_.free_after)" }) -join ' ' }
+Expect 'Both clear themselves after the days in the link' (& $days) '^30 30$'
 Explorer "$root\Footage" '9-managed'
 $apps = Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\* | Where-Object { $_.DisplayName -like 'Trove*' -and -not $_.SystemComponent }
 if (@($apps).Count -ne 1) { throw "Windows lists Trove more than once: $($apps.DisplayName -join ', ')" }
@@ -877,9 +879,10 @@ $code = Package "/i `"$Managed`" LINK=`"$link$tail`" REINSTALL=ALL REINSTALLMODE
 if ($code) { throw "Installing it again failed with $code`: $(& $problem)" }
 if ((Shared).version -ne '99.0.0') { throw 'An older package replaced a newer program' }
 $newer = (Get-Item "$Updates\download\v99.0.0\Trove-Managed-99.0.0.msi").FullName
-$code = Package "/i `"$newer`" LINK=`"$link$tail`""
+$code = Package "/i `"$newer`" LINK=`"$link$($tail -replace '=30', '=7')`""
 if ($code) { throw "A newer package failed with $code`: $(& $problem)" }
 Until 'a newer package leaves the connection alone' 30 { (Shared).connection.state -eq 'online' }
+Expect 'and changes the days' (& $days) '^7 7$'
 if ((& $mine) -ne 1) { throw 'The server lists the computer more than once' }
 As ben "Set-Content '$root\Team\later.txt' 'after the package' -NoNewline" | Out-Null
 Until 'and it still syncs' 60 { (There 'Team/later.txt') -match 'after the package' }

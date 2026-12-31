@@ -1190,7 +1190,11 @@ async fn managed() {
         v["link"].as_str().unwrap().replace("nas.test", "127.0.0.1")
     };
     let right = |l: &str| l.replace(":9443", &format!(":{}", w.addr.port()));
-    let order = |l: &str| json!({"do": "manage", "link": l, "root": root, "place": place});
+    let after = |l: &str, days: Value| json!({"do": "manage", "link": l, "root": root, "place": place, "free_after": days});
+    let order = |l: &str| after(l, json!(30));
+    let days = |c: &Computer| -> Vec<Value> {
+        c.status()["folders"].as_array().unwrap().iter().map(|f| f["free_after"].clone()).collect()
+    };
     let live = async || {
         let all = w.admin.get("/api/v1/devices").await["items"].as_array().unwrap().clone();
         all.iter().filter(|d| d["kind"] == "sync" && d["revoked_at"].is_null()).count()
@@ -1229,6 +1233,12 @@ async fn managed() {
     until("the new folder is here", || root.join("Policies/.trove/root").exists()).await;
     let stop = json!({"do": "remove_folder", "folder_id": more});
     assert_eq!(c.try_ask(stop).await.unwrap_err().0, "managed");
+    // Files leave after as many days as the link says, and a new link changes it for every folder.
+    assert_eq!(days(&c), [30, 30]);
+    c.ask(after(&l, json!(7))).await;
+    assert_eq!(days(&c), [7, 7]);
+    c.ask(after(&l, Value::Null)).await;
+    assert_eq!(days(&c), [Value::Null, Value::Null]);
 
     // Removed and installed again, it goes on with the same directories.
     c.ask(json!({"do": "disconnect"})).await;
