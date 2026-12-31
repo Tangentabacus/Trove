@@ -9,6 +9,7 @@ There are no accounts. A key is both the identity and the permission.
 | `trv_` | Key secret | Until rolled or revoked |
 | `trd_` | Device token | Until revoked; browser tokens expire after 12 idle hours |
 | `trh_` | Handoff code, to add a browser or a computer | One use; 60 seconds for a browser, 10 minutes for a computer |
+| `tre_` | Code that sets up many computers with one key (§4) | Until ended or replaced |
 | `trq_` | Token of a request for a new key; it collects the key once an admin has approved | 7 days |
 | `trl_` | Content link code, for one file or directory | 1 hour |
 
@@ -127,7 +128,7 @@ At most two secrets are valid at once. Rolling again during a grace period ends 
 
 ## 4. Lifecycle of a device
 
-`register_device` takes a key secret or a handoff code, plus a kind and a name, and returns a token.
+`register_device` takes a key secret, a handoff code or the code of a deploy link, plus a kind and a name, and returns a token.
 
 | Kind | Used by | Scopes | Ends |
 |---|---|---|---|
@@ -143,6 +144,12 @@ A `sync` device may be marked `shared`, meaning that several people on that comp
 `revoke_device` ends the token and closes its stream. A `direct` device cannot be revoked alone; roll the key. Files already on a revoked device stay there, because the server cannot reach into it.
 
 **Adding a computer from a computer.** `create_handoff` with `kind: sync` lets any `sync` or `browser` device add another device to the same key, without the key secret. The new one never has more access than the key's folder roles. The risk is that a stolen, unlocked computer could add another, so each addition is logged, and `revoke_device` on a device also ends every device added through it unless told otherwise.
+
+**Adding many computers.** `create_deploy_link` makes a link for one key that works any number of times, for the command with which IT installs Trove ([client.md §13](client.md#13-computers-that-it-sets-up)). Install commands end up in management systems and logs, so neither a key nor an admin's access belongs there. The code in this link can register `sync` devices for that key, and nothing else: it cannot list a file or a folder.
+
+- Whoever has it can connect a computer of their own and then has what the key has. So give such computers a key of their own, with only the folders they need. The dashboard makes one.
+- Each key has at most one. A new one ends the one before, and so do `remove_deploy_link`, revoking the key, and rolling it with `revoke_devices`. Computers that are connected stay connected otherwise.
+- Every computer gets a token of its own, so one can be cut off alone. The event `device.registered` says `deployed`.
 
 ## 5. The dashboard
 

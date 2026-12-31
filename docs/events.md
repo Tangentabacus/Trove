@@ -69,12 +69,13 @@ Secrets never appear. Values under `data` only gain fields over time.
 |---|---|---|
 | `key.created` | Including the first key, from setup or the command line | `target_key_id`, `scopes`, `access` |
 | `key.updated` | Label or scopes changed | `target_key_id`, `before`, `after` |
+| `key.deploy_link` | | `target_key_id`, `on` |
 | `key.rolled` | | `target_key_id`, `grace_until`, `devices_revoked` |
 | `key.requested` | Somebody without a key asked for a new one | `request_id`, `name` |
 | `key.request_approved` | An admin confirmed who it is | `request_id`, `target_key_id` |
 | `key.request_dismissed` | An admin refused it | `request_id`, `name` |
 | `key.revoked` | | `target_key_id`, `devices_revoked` |
-| `device.registered` | | `added_by` (a device, if a handoff was used), `kind`, `shared`, `platform`, `app_version` |
+| `device.registered` | | `added_by` (a device, if a handoff was used), `kind`, `shared`, `platform`, `app_version`, `deployed` (with the link for many computers) |
 | `device.updated` | Renamed | `target_device_id`, `before`, `after` |
 | `device.revoked` | One per device, also when caused by a key | `target_device_id`, `cause` |
 | `device.issue` | A device reported a new problem | `issue`, `detail` |

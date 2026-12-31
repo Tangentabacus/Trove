@@ -325,7 +325,7 @@ async fn sign_in(
         ..Actor::default()
     };
     match found {
-        Ok(w) if w.via == Via::Handoff && op.name != "register_device" => {
+        Ok(w) if matches!(w.via, Via::Handoff | Via::Deploy) && op.name != "register_device" => {
             auth::log_denied(app, &anonymous, ip, "unknown", None, now);
             Err(ApiError::of(Code::Unauthorized))
         }

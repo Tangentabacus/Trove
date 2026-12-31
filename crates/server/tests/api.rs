@@ -266,9 +266,53 @@ async fn keys_and_devices() {
     ] {
         assert!(log.contains(&format!("\"type\":\"{t}\"")), "{t} is not in the log");
     }
-    for p in ["trv_", "trd_", "trh_", "trl_"] {
+    for p in ["trv_", "trd_", "trh_", "tre_", "trl_"] {
         assert!(!log.contains(p), "a secret is in the log");
     }
+}
+
+/// The link for the install command of many computers (docs/keys.md §4).
+#[tokio::test(flavor = "multi_thread")]
+async fn many_computers() {
+    let w = World::new().await;
+    let vera_c = w.key("Evidence room", "editor").await;
+    let vera = vera_c.get("/api/v1/self").await["key_id"].as_str().unwrap().to_string();
+    // One link connects many computers, and does nothing else.
+    let made = w.admin.post(&format!("/api/v1/keys/{vera}/deploy-link"), json!({})).await;
+    let code = made["link"].as_str().unwrap().split("key=").nth(1).unwrap().to_string();
+    let deploy = w.admin.with(&code);
+    for what in ["/api/v1/self", "/api/v1/folders", "/api/v1/devices"] {
+        assert_eq!(deploy.call("GET", what, Value::Null).await.code(), "unauthorized");
+    }
+    let page = json!({"kind": "browser", "name": "a page"});
+    assert_eq!(deploy.call("POST", "/api/v1/devices", page).await.code(), "invalid_request");
+    let mut fleet = vec![];
+    for name in ["pc-1", "pc-2"] {
+        let d = deploy.post("/api/v1/devices", json!({"kind": "sync", "name": name, "shared": true})).await;
+        fleet.push(w.admin.with(d["token"].as_str().unwrap()));
+        assert_eq!(fleet.last().unwrap().get("/api/v1/self").await["key_id"], vera);
+    }
+    assert!(w.admin.get(&format!("/api/v1/keys/{vera}")).await["deploy_link_since"].is_string());
+    let path = format!("/api/v1/keys/{vera}/deploy-link");
+    assert_eq!(vera_c.call("POST", &path, json!({})).await.code(), "forbidden");
+    let more = async |code: &str| {
+        let c = w.admin.with(code);
+        c.call("POST", "/api/v1/devices", json!({"kind": "sync", "name": "pc-3"})).await.code()
+    };
+    let next = w.admin.post(&path, json!({})).await["link"].as_str().unwrap().to_string();
+    assert_eq!(more(&code).await, "unauthorized", "the link before still works");
+    w.admin.delete(&path).await;
+    assert_eq!(more(next.split("key=").nth(1).unwrap()).await, "unauthorized", "it still works");
+    // What it connected stays.
+    fleet[0].get("/api/v1/self").await;
+
+    // Whoever cuts off all computers of a key means those that come back with the link too.
+    let last = w.admin.post(&path, json!({})).await["link"].as_str().unwrap().to_string();
+    w.admin.post(&format!("/api/v1/keys/{vera}/roll"), json!({"revoke_devices": true})).await;
+    assert_eq!(more(last.split("key=").nth(1).unwrap()).await, "unauthorized", "it survives the cut");
+    let log = w.admin.raw("GET", "/api/v1/events/export", &[], "").await;
+    let log = String::from_utf8(log.body.to_vec()).unwrap();
+    assert!(log.contains("\"type\":\"key.deploy_link\"") && !log.contains("tre_"));
 }
 
 /// What apps of other versions rely on (docs/protocol.md §12).
