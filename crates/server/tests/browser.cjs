@@ -811,7 +811,7 @@ const phone = secret => {
       await q.click('[aria-label=Menu]');
       await q.waitForTimeout(400);
       await shot(q, 'p-menu');
-      await q.click('.side a:has(span:text-is("Keys and computers"))');
+      await q.click('.side a:has(span:text-is("Computers"))');
       await q.waitForSelector('main .card');
       const o = await q.evaluate(() => document.documentElement.scrollWidth);
       if (o > 390) throw Error('too wide ' + o);

@@ -171,7 +171,7 @@ export async function deploy(me, key) {
 export const state = (d, f) => f.state === 'stopped' ? ['bad', f.reason || 'Stopped'] : f.state === 'paused' ? ['warn', 'Paused'] : f.issues?.length ? ['warn', two(f).length < f.issues.length ? count(f.issues.length - two(f).length, 'item') + ' cannot sync' : count(f.issues.length, 'item') + ' with two versions']
   : f.behind || f.pending?.count ? ['', `${count((f.behind || 0) + (f.pending?.count || 0), 'change')} to go`] : ['good', 'Up to date'];
 
-const ALL = ['file', 'folder', 'device', 'key', 'auth', 'sync', 'server', 'config'].map(t => `type=${t}.*`).join('&');
+export const ALL = ['file', 'folder', 'device', 'key', 'auth', 'sync', 'server', 'config'].map(t => `type=${t}.*`).join('&');
 const GROUPS = [[ALL, 'What happened'], ['type=file.*', 'Files'], ['type=device.*', 'Computers'], ['type=key.*', 'Keys'], ['type=auth.*', 'Sign-ins'], ['type=folder.*', 'Folders'],
   ['type=sync.*', 'Syncing'], ['type=server.*', 'The server'], ['type=config.*', 'Settings'], ['', 'Every single request']];
 export async function activity(main, me, folders, params) {

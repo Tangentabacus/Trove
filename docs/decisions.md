@@ -79,6 +79,8 @@ From the owner, 2026-12-29: the admin should be able to see all users, devices a
 
 The `admin` scope lists, opens and downloads files in every folder, and downloads are logged. Since 2026-12-31 it changes them too ([D52](#d52-an-admin-works-with-all-files)). A computer connected with an admin key does not get this, so it neither syncs everybody's files nor gives them away when it is stolen.
 
+Since 0.7.0, the few things that could lock out others or weaken the server are left to the super admin (D50).
+
 An AI agent with an admin key can read and change every file as well. One that should not gets `audit.read`, which shows no file contents. *Simple.*
 
 ### D11. Rolling keeps devices
@@ -339,6 +341,28 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 **A chip can break, so there are two ways back**: the key, and an admin's reset. Neither moves a file. *Durable.*
 
 **No attestation.** Proof that a key really is in a chip needs the certificates of every chip maker. It would only guard against people who have a valid key anyway. *Simple.*
+
+### D50. One super admin, and admins who are people
+**Adds**, asked for by the owner, 2026-12-31: a dedicated user that only runs the server and has no files, which can make any user an admin.
+
+**What only the super admin can do is short**: who is an admin, and the few settings with which somebody could weaken the server or hide what they did ([keys.md §2](keys.md#the-super-admin)). Admins do everything else, so the super admin's key can stay locked away. Without that line, one stolen key of one admin could lock out everybody. *Secure.*
+
+**It has no files and no computers**, so its key lies on no laptop, and nothing is lost if it changes hands. *Secure, simple.*
+
+**It cannot be deleted, and there is exactly one.** Nobody has to think about who is left to help. It replaces the emergency key of D32. *Simple.*
+
+**One command on the server brings it back, without questions.** Whoever can run it can also open the database. More steps would only stand in the way of the owner. It leaves a line in the log and sends an alert. *Simple.*
+
+**An update changes nothing by itself.** A server from before goes on with its admins until one of them has saved the key of the super admin. *Durable.*
+
+### D51. A second step that stays out of the way
+**Adds**, asked for by the owner, 2026-12-31: a code from a phone, needed by the super admin and optional for everybody else, and not asked for in everyday use ([keys.md §11](keys.md#11-codes-from-a-phone)).
+
+**Asked when something is new or does harm**: another browser, another computer, keys and settings. Opening files is neither. Computers that sync have their own proof (D49). *Simple, secure.*
+
+**The super admin gives one code for each thing it does.** It does few, and each of them matters. A page left open is then worth little. *Secure.*
+
+**Authenticator apps, not passkeys, texts or emails.** Browsers refuse passkeys for a server with a certificate of its own making, which most have here. Texts and emails need a service in between. *Simple.*
 
 ### D52. An admin works with all files
 **Adds**, asked for by the owner, 2026-12-31: a fuller file explorer for admins that shows clearly whose files are whose, with a better preview and an editor that other users do not have.

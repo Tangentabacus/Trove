@@ -93,7 +93,7 @@ function frame() {
     sees('folders.create') && !top && button([icon('plus'), 'Add folders'], () => addFolder(me, start), 'plain'),
     shares.length > 0 && to('#/shared', 'people', 'Shared with me'),
     binned().length > 0 && !top && to('#/trash', 'trash', 'Deleted files'),
-    h('h3', wide ? 'This server' : 'Trove'), wide && to('#/server', 'heart', 'Overview'), wide && to('#/users', 'people', 'Users', requests), me.scopes.includes('admin') && to('#/explore', 'folder', 'All files'), to('#/computers', 'laptop', wide ? 'Computers' : 'Keys and computers'),
+    h('h3', wide ? 'This server' : 'Trove'), wide && to('#/server', 'heart', 'Overview'), wide && to('#/users', 'people', 'Users', requests), me.scopes.includes('admin') && to('#/explore', 'folder', 'All files'), to('#/computers', 'laptop', 'Computers'),
     to('#/activity', 'list', 'Activity'), wide && to('#/backup', 'copies', 'Backup'), to('#/settings', 'gear', 'Settings'),
     top && button([icon('plus'), 'Add folders'], () => addFolder(me, start), 'plain'), top && binned().length > 0 && to('#/trash', 'trash', 'Deleted files'),
   ].filter(Boolean));
