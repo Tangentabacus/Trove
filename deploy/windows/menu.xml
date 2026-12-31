@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Makes trove-menu.dll known to the first right-click menu of Windows 11, which only takes entries of packages.
+     Everything stays where the installer puts it, and this holds nothing but names. The number in Publisher is
+     how Windows knows a package without a signature. Raise the version when something in here changes. -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap10 desktop4 com rescap">
+  <Identity Name="Trove.Menu" Publisher="CN=Trove, OID.2.25.311729368913984317654407730594956997722=1" Version="1.0.0.0" ProcessorArchitecture="x64"/>
+  <Properties>
+    <DisplayName>Trove</DisplayName>
+    <PublisherDisplayName>Trove</PublisherDisplayName>
+    <Logo>trove.png</Logo>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+  </Properties>
+  <Resources><Resource Language="en-us"/></Resources>
+  <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0"/></Dependencies>
+  <Capabilities><rescap:Capability Name="runFullTrust"/></Capabilities>
+  <Applications>
+    <Application Id="Trove" Executable="Trove.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements AppListEntry="none" DisplayName="Trove" Description="Trove" BackgroundColor="transparent" Square150x150Logo="trove.png" Square44x44Logo="trove.png"/>
+      <Extensions>
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop4:ItemType Type="*"><desktop4:Verb Id="TroveVersions" Clsid="3d1c7a52-9e0b-4f6d-8a41-c25be7f09d13"/></desktop4:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="Trove"><com:Class Id="3d1c7a52-9e0b-4f6d-8a41-c25be7f09d13" Path="trove-menu.dll" ThreadingModel="STA"/></com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+</Package>

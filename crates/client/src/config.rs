@@ -31,6 +31,22 @@ pub struct Config {
     pub away: bool,
     /// The user has seen that this is possible, and does not want to hear it again.
     pub away_seen: bool,
+    /// Only in the engine that works for everybody, on a computer that IT has set up (docs/client.md §13).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed: Option<Managed>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Managed {
+    /// The link to connect with, until that has worked.
+    pub link: Option<String>,
+    /// The hash of its code, to tell whether another link is a new one.
+    pub code: String,
+    /// The directory that the folders go into, and which one it is, as for [`Everyone::place`].
+    pub root: PathBuf,
+    pub place: (u64, u64),
+    /// Days until files that were not used become online only.
+    pub free_after: Option<u32>,
 }
 
 /// What the user can switch on the settings page (docs/client.md §12). Everything is on until somebody

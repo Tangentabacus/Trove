@@ -1,4 +1,4 @@
-//! The check-up of a folder (docs/client.md §13): reads every file that is on this computer, and compares it
+//! The check-up of a folder (docs/client.md §14): reads every file that is on this computer, and compares it
 //! and the list of files with what the server has.
 //!
 //! It runs beside the folder's loop and changes nothing itself. What it finds goes to the loop, which looks

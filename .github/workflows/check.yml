@@ -163,7 +163,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --locked -p trove-core -p trove-engine -p trove-client -p trove-app --all-targets -- -D warnings
+      - run: cargo clippy --locked -p trove-core -p trove-engine -p trove-client -p trove-app -p trove-menu --all-targets -- -D warnings
       - run: cargo test --locked -p trove-core -p trove-engine -p trove-client --no-fail-fast
       - run: cargo test --locked -p trove-client --test update -- --ignored
 
@@ -188,7 +188,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: trove-setup-next
-          path: dist/*-99.0.0.exe
+          path: dist/*-99.0.0.*
 
   # Installs it, syncs with a real server, updates it and removes it.
   install:
@@ -224,7 +224,7 @@ jobs:
         shell: bash
         env: { GOOS: linux, CGO_ENABLED: 0 }
       - run: wsl --install -d Ubuntu --no-launch
-      - run: deploy\windows\test.ps1 -Setup (Get-Item got\Trove-Setup*).FullName -Server (Get-Item got\trove-server*).FullName -Updates updates -Away (Get-Item got\trove-away*).FullName -Testnet got\testnet
+      - run: deploy\windows\test.ps1 -Setup (Get-Item got\Trove-Setup*).FullName -Server (Get-Item got\trove-server*).FullName -Updates updates -Away (Get-Item got\trove-away*).FullName -Testnet got\testnet -Managed (Get-Item got\Trove-Managed*).FullName
       - uses: actions/upload-artifact@v7
         if: always()
         with:

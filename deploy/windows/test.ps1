@@ -1,10 +1,10 @@
 # Tries the installer on this computer, against a real server that runs in WSL, and takes pictures.
 #   test.ps1 -Setup Trove-Setup-1.2.3.exe -Server trove-server-1.2.3-linux-x86_64 -Updates dir
-#     -Away trove-away-1.2.3-linux-x86_64 -Testnet testnet [-Pictures dir]
+#     -Away trove-away-1.2.3-linux-x86_64 -Testnet testnet -Managed Trove-Managed-1.2.3.msi [-Pictures dir]
 # The last one stands in for Tailscale's service (away/testnet), built for Linux.
 # The updates are laid out as on GitHub, with version 99.0.0 as the latest, and their public key is in the file "key".
 # Only for throwaway machines: it installs Trove, syncs folders of this user, and removes Trove again.
-param([Parameter(Mandatory)] $Setup, [Parameter(Mandatory)] $Server, [Parameter(Mandatory)] $Updates, [Parameter(Mandatory)] $Away, [Parameter(Mandatory)] $Testnet, $Pictures = 'pictures')
+param([Parameter(Mandatory)] $Setup, [Parameter(Mandatory)] $Server, [Parameter(Mandatory)] $Updates, [Parameter(Mandatory)] $Away, [Parameter(Mandatory)] $Testnet, [Parameter(Mandatory)] $Managed, $Pictures = 'pictures')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 New-Item -ItemType Directory -Force $Pictures | Out-Null
@@ -387,6 +387,93 @@ if (Online "$files\kept.bin") { throw 'It freed a file that is always kept' }
 if ((Get-FileHash "$files\film.mov").Hash -ne $hash) { throw 'It came back differently' }
 Until 'all is well after that' 60 { (Health).state -eq 'ok' }
 
+Say 'The right-click menu'
+# What the menu offers for a file, as Windows puts it together, without the marks for the keyboard.
+function Menu($path) { (New-Object -ComObject Shell.Application).Namespace((Split-Path $path)).ParseName((Split-Path $path -Leaf)).Verbs() | Where-Object Name }
+function Pick($path, $entry) {
+    $v = Menu $path | Where-Object { $_.Name.Replace('&', '') -eq $entry }
+    if (-not $v) { throw "The menu of $path has no '$entry', only: $((Menu $path).Name -join ', ')" }
+    @($v)[0].DoIt()
+}
+$plan = "$files\Post\Plan 100%.txt"
+[IO.File]::WriteAllText($plan, 'the first plan')
+Until 'a plan is on the server' 60 { (There 'Files/Post/Plan 100%.txt') -match 'the first plan' }
+Start-Sleep 2
+[IO.File]::WriteAllText($plan, 'a worse plan')
+Until 'and so is a worse one' 60 { (There 'Files/Post/Plan 100%.txt') -match 'a worse plan' }
+Until 'the entry is there' 30 { (Menu $plan).Name -contains 'Older versions' }
+Write-Host "The menu has: $((Menu $plan).Name -join ', ')"
+$outside = "$env:USERPROFILE\Outside\outside.txt"
+New-Item -ItemType Directory (Split-Path $outside) | Out-Null
+Set-Content $outside 'x'
+if ((Menu $outside).Name -contains 'Older versions') { throw 'It is there for files that are not in Trove' }
+Pick $plan 'Free up space'
+Until 'Free up space in the menu frees a file' 60 { Online $plan }
+Pick $plan 'Always keep on this device'
+Until 'Always keep on this device in the menu brings it back' 60 { -not (Online $plan) }
+Until 'all is well' 60 { (Health).state -eq 'ok' }
+Pick $plan 'Older versions'
+# Pressed again if nothing comes of it, because the page may not listen yet when its button is there.
+$tries = 0
+Until 'an older version is there to look at' 30 {
+    $there = Get-ChildItem "$env:LOCALAPPDATA\Trove\versions" -Recurse -Filter 'Plan 100% (version 1).txt' -ErrorAction SilentlyContinue
+    if (-not $there -and $script:tries++ % 10 -eq 0) { Choose 'Open' | Out-Null }
+    $there
+}
+Write-Host "It took $tries looks"
+Start-Sleep 3
+Picture '8-older-version-open'
+Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+Until 'it can be restored' 30 { Choose 'Restore' }
+Until 'the older version is here' 60 { (Get-Content $plan -Raw -ErrorAction SilentlyContinue) -eq 'the first plan' }
+if ((There 'Files/Post/Plan 100%.txt') -notmatch 'the first plan') { throw 'The server has another one' }
+Start-Sleep 2
+Picture '8-older-versions'
+# Windows Server 2025 has the two menus of Windows 11. The tests run as an administrator, so nobody is asked.
+Until 'it is asked to go into the first menu' 30 { Choose 'Put it there' }
+Until 'it is in the first menu' 60 { (Status) -and (Get-AppxPackage Trove.Menu) }
+Until 'and only once' 20 { -not (Test-Path -LiteralPath 'HKCU:\Software\Classes\*\shell\Trove.Versions') }
+Get-Process Trove | ForEach-Object CloseMainWindow | Out-Null
+Add-Type -Namespace Keys -Name Board -MemberDefinition '[DllImport("user32")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);'
+function First-Menu($path, $picture) {
+    Start-Process explorer.exe "`"$(Split-Path $path)`""
+    Start-Sleep 5
+    $ui = [Windows.Automation.AutomationElement]
+    $is = [Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)
+    # Explorer may leave out the ending.
+    $names = (Split-Path $path -Leaf), (Split-Path $path -LeafBase)
+    $item = $ui::RootElement.FindAll('Descendants', $is) | Where-Object { $_.Current.Name -in $names } | Select-Object -First 1
+    if (-not $item) { Picture $picture; throw "Explorer does not show $path" }
+    $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $item.SetFocus()
+    # The key beside the right Ctrl opens the first menu.
+    0, 2 | ForEach-Object { [Keys.Board]::keybd_event(0x5D, 0, $_, [UIntPtr]::Zero) }
+    Start-Sleep 4
+    Picture $picture
+}
+# An entry of a menu that is open.
+function Entry($name) {
+    $ui = [Windows.Automation.AutomationElement]
+    $is = [Windows.Automation.AndCondition]::new([Windows.Automation.PropertyCondition]::new($ui::NameProperty, $name), [Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty, [Windows.Automation.ControlType]::MenuItem))
+    $ui::RootElement.FindFirst('Descendants', $is)
+}
+function Close-Explorer { (New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() } }
+First-Menu $plan '8-first-menu'
+$e = Entry 'Older versions'
+if (-not $e) { throw 'The first menu does not have it' }
+if (-not (Entry 'Free up space')) { throw 'The first menu does not have Free up space' }
+$e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+Until 'the first menu opens the older versions' 30 { Choose 'Refresh' }
+Start-Sleep 2
+Picture '8-from-first-menu'
+Close-Explorer
+First-Menu $outside '8-first-menu-outside'
+if (-not (Entry 'Properties')) { throw 'This test tests nothing' }
+if (Entry 'Older versions') { throw 'The first menu has it for files that are not in Trove' }
+[Windows.Forms.SendKeys]::SendWait('{ESC}')
+Close-Explorer
+Remove-Item (Split-Path $outside) -Recurse
+
 Say 'A subfolder that is left out'
 $trip = ((Trove ask (@{ do = 'subfolders'; folder_id = $id } | ConvertTo-Json -Compress) | ConvertFrom-Json).subfolders | Where-Object name -eq 'Trip').id
 if (-not $trip) { throw 'The subfolder is not offered' }
@@ -560,8 +647,8 @@ wsl -u root -- sh -c "echo minutes of the meeting > /root/trove/files/Team/minut
 $pc = Api POST keys @{ label = 'Reception'; access = @(@{ folder_id = $teamId; role = 'editor' }) }
 function Everyone($what) { Trove everyone ($what | ConvertTo-Json -Depth 5 -Compress) | Out-Null }
 function Shared { try { Trove everyone status | ConvertFrom-Json } catch { $null } }
-$admin = $key; $key = $pc.secret; $link = (Api POST handoff @{ kind = 'sync' }).link; $key = $admin
-Everyone @{ do = 'share'; folder_id = $teamId; path = $team; link = $link }
+$admin = $key; $key = $pc.secret; $once = (Api POST handoff @{ kind = 'sync' }).link; $key = $admin
+Everyone @{ do = 'share'; folder_id = $teamId; path = $team; link = $once }
 Until 'its files are listed' 60 { Test-Path "$team\minutes.txt" }
 $service = Get-CimInstance Win32_Service -Filter "Name='TroveShared'"
 Write-Host "The service runs as $($service.StartName) from $($service.PathName)"
@@ -731,10 +818,81 @@ Everyone @{ do = 'remove_folder'; folder_id = $teamId }
 if (Get-Service TroveShared -ErrorAction SilentlyContinue) { throw 'The service stays although it has nothing to do' }
 if (Test-Path "$env:ProgramFiles\Trove") { Get-ChildItem "$env:ProgramFiles\Trove" -Recurse | Out-String | Write-Host; throw 'The service left something behind' }
 if (-not (Test-Path "$team\newer.txt") -or (There 'Team/newer.txt') -notmatch 'newer') { throw 'Files went with it' }
+
+Say 'A computer that IT sets up'
+# Runs the package as Intune does: silently, and as the system.
+function Package($what) {
+    $log = "$env:TEMP\package.log"
+    Unregister-ScheduledTask package -Confirm:$false -ErrorAction SilentlyContinue
+    Register-ScheduledTask package -User SYSTEM -RunLevel Highest -Action (New-ScheduledTaskAction -Execute msiexec.exe -Argument "$what /qn /l*v `"$log`"") | Out-Null
+    Start-ScheduledTask package
+    Start-Sleep 1
+    $end = (Get-Date).AddSeconds(150)
+    while ((Get-ScheduledTask package).State -eq 'Running') { if ((Get-Date) -gt $end) { throw 'The package does not end' }; Start-Sleep -Milliseconds 300 }
+    $code = (Get-ScheduledTaskInfo package).LastTaskResult
+    $said = Get-Content $log -Raw
+    if ($said -match 'tre_') { throw 'The code is in the log' }
+    if ($code) { ($said -split "`r?`n" | Select-String 'error|Deploy|Remove|return value 3' | Select-Object -Last 25) -join "`n" | Write-Host }
+    $code
+}
+$problem = { (Get-ItemProperty HKLM:\SOFTWARE\Trove -ErrorAction SilentlyContinue).Problem }
+wsl -u root -- sh -c "echo monday > /root/trove/files/Team/monday.txt"
+$cams = (Api POST folders @{ name = 'Footage' }).folder_id
+$fleet = Api POST keys @{ label = 'Evidence room'; access = @(@{ folder_id = $teamId; role = 'editor' }) }
+$link = (Api POST "keys/$($fleet.key_id)/deploy-link" @{}).link
+if ((Package "/i `"$Managed`"") -eq 0) { throw 'It installs without a link' }
+$ended = $link
+$link = (Api POST "keys/$($fleet.key_id)/deploy-link" @{}).link
+if ((Package "/i `"$Managed`" LINK=`"$ended`"") -eq 0) { throw 'It installs with a link that has ended' }
+Expect 'A link that has ended is refused, and the registry says why' (& $problem) 'does not accept'
+if (Get-Service TroveShared -ErrorAction SilentlyContinue) { throw 'It left a service behind' }
+# The computer is set up somewhere without the server.
+$root = 'C:\Managed Trove'
+$tail = '&root=C:/Managed%20Trove&free_after=30'
+Stop-Process -Id $serve.Id -Force -ErrorAction SilentlyContinue
+wsl -u root -- pkill trove-server
+Until 'the server is off' 20 { curl.exe -ksf "$at/api/v1/health" -o NUL; $LASTEXITCODE -ne 0 }
+$code = Package "/i `"$Managed`" LINK=`"$link$tail`""
+if ($code) { throw "The package failed with $code`: $(& $problem)" }
+$serve = Start-Process wsl -PassThru -WindowStyle Hidden -ArgumentList '-u root -- env TROVE_DATA=/root/trove TROVE_LISTEN=0.0.0.0:18443 TROVE_AWAY_CONTROL=http://127.0.0.1:18460 /root/trove-server'
+Until 'the computer connects itself and has the folder' 150 { Test-Path "$root\Team\monday.txt" }
+if ((Get-Content "$env:ProgramFiles\Trove\data\config.json" -Raw) -match 'tre_') { throw 'The code stays on the computer' }
+Expect 'Anna opens a file that nobody has opened' (As anna "Get-Content '$root\Team\monday.txt'") 'monday'
+As ben "Set-Content '$root\Team\from ben.txt' ben -NoNewline" | Out-Null
+Until 'what Ben puts there is on the server' 60 { (There 'Team/from ben.txt') -match 'ben' }
+Expect 'Nobody puts anything beside the folders' (As ben "New-Item -ItemType Directory '$root\Mine'; Test-Path '$root\Mine'") '(?s)denied.*False'
+Api PUT "folders/$cams/access/$($fleet.key_id)" @{ role = 'editor' } | Out-Null
+Until 'a folder that the key gets later comes by itself' 60 { Test-Path "$root\Footage\.trove" }
+As anna "Set-Content '$root\Footage\clip.mp4' clip -NoNewline" | Out-Null
+Until 'and syncs' 60 { (There 'Footage/clip.mp4') -match 'clip' }
+Explorer "$root\Footage" '9-managed'
+$apps = Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\* | Where-Object { $_.DisplayName -like 'Trove*' -and -not $_.SystemComponent }
+if (@($apps).Count -ne 1) { throw "Windows lists Trove more than once: $($apps.DisplayName -join ', ')" }
+$mine = { @((Api GET "devices?key_id=$($fleet.key_id)").items | Where-Object { $_.shared -and -not $_.revoked_at }).Count }
+New-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\TroveShared -Name Environment -PropertyType MultiString -Value "TROVE_UPDATES=$env:TROVE_UPDATES" -Force | Out-Null
+Restart-Service TroveShared
+Until 'the service updates itself' 180 { (Shared).version -eq '99.0.0' }
+# Intune may install the package once more at any time.
+$code = Package "/i `"$Managed`" LINK=`"$link$tail`" REINSTALL=ALL REINSTALLMODE=amus"
+if ($code) { throw "Installing it again failed with $code`: $(& $problem)" }
+if ((Shared).version -ne '99.0.0') { throw 'An older package replaced a newer program' }
+$newer = (Get-Item "$Updates\download\v99.0.0\Trove-Managed-99.0.0.msi").FullName
+$code = Package "/i `"$newer`" LINK=`"$link$tail`""
+if ($code) { throw "A newer package failed with $code`: $(& $problem)" }
+Until 'a newer package leaves the connection alone' 30 { (Shared).connection.state -eq 'online' }
+if ((& $mine) -ne 1) { throw 'The server lists the computer more than once' }
+As ben "Set-Content '$root\Team\later.txt' 'after the package' -NoNewline" | Out-Null
+Until 'and it still syncs' 60 { (There 'Team/later.txt') -match 'after the package' }
+$code = Package "/x `"$newer`""
+if ($code) { throw "Removing it failed with $code" }
+if ((Get-Service TroveShared -ErrorAction SilentlyContinue) -or (Test-Path "$env:ProgramFiles\Trove")) { throw 'It left something behind' }
+if (-not (Test-Path "$root\Team\later.txt")) { throw 'Files went with it' }
+if ((& $mine) -ne 0) { throw 'The server still lists the computer' }
+Unregister-ScheduledTask package -Confirm:$false
 Stop-Process -Id $web.Id -ErrorAction SilentlyContinue
 
 Say 'A link opens the window'
-Start-Process $link
+Start-Process $once
 Start-Sleep 5
 Picture '9-link'
 
@@ -747,6 +905,7 @@ if ($task) { throw 'The scheduled task is still there' }
 if (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Trove -ErrorAction SilentlyContinue) { throw 'It would still start' }
 if ((Get-FileHash "$files\film.mov").Hash -ne $hash) { throw 'Files are gone' }
 if (Sidebar) { throw 'It is still in the sidebar' }
+if ((Get-AppxPackage Trove.Menu) -or (Test-Path 'HKCU:\Software\Trove') -or (Test-Path -LiteralPath 'HKCU:\Software\Classes\*\shell\Trove.Versions')) { throw 'It is still in the right-click menu' }
 if ((There 'Files/after.txt') -notmatch 'after the update') { throw 'Files went from the server' }
 Stop-Process -Id $serve.Id, $relay.Id -ErrorAction SilentlyContinue
 Say 'All good'

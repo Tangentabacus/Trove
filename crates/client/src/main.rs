@@ -48,9 +48,22 @@ fn main() {
         std::process::exit(0);
     }
     match a[..] {
-        // These three are for Windows and for the window, see `trove_client::shared`.
+        // These are for Windows and for the window, see `trove_client::shared`.
         ["shared", "service"] => return shared::run_service(),
         ["shared", "for", port, secret] => return shared::serve_request(&format!("{port} {secret}")),
+        // What the package for IT runs.
+        ["shared", "deploy", link] => {
+            system::console();
+            if let Err(e) = shared::deploy(link) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        ["shared", "remove"] => {
+            let a = shared::act(&json!({"do": "uninstall"}));
+            std::process::exit(i32::from(a["error"].is_object()));
+        }
         ["shared", "uninstall"] => {
             shared::elevated(&json!({"do": "uninstall"}));
             return;
@@ -98,6 +111,11 @@ fn main() {
                 }
             }
             cloud::detach_others(&[]);
+            #[cfg(windows)]
+            {
+                let _ = trove_client::menu::put_back();
+                let _ = trove_client::menu::hide();
+            }
             return;
         }
         ["--version" | "version"] => return println!("trove-engine {VERSION}"),

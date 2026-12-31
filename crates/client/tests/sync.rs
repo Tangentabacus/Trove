@@ -1169,6 +1169,80 @@ async fn for_everybody() {
     c.stop().await;
 }
 
+/// A computer that IT has set up with one link (docs/client.md §13), apart from what only Windows does.
+#[tokio::test(flavor = "multi_thread")]
+async fn managed() {
+    use trove_client::engine::Engine as E;
+    use trove_engine::realfs::identity;
+    let w = World::new().await;
+    fs::write(w.files().join("a.txt"), "there").unwrap();
+    let key = w.key("Evidence room", "editor").await;
+    let id = key.get("/api/v1/self").await["key_id"].as_str().unwrap().to_string();
+    let dir = Arc::new(Dir::new());
+    let (public, root) = (dir.0.join("public"), dir.0.join("Trove"));
+    fs::create_dir(&public).unwrap();
+    fs::create_dir(&root).unwrap();
+    let place = json!(identity(&root).unwrap());
+    let start = |home: &str| Some(E::start_for_everyone(&dir.0.join(home), &public).unwrap().unwrap());
+    let mut c = Computer { engine: start("home"), dir: dir.clone(), folder: w.folder.clone() };
+    let link = async || {
+        let v = w.admin.post(&format!("/api/v1/keys/{id}/deploy-link"), json!({})).await;
+        v["link"].as_str().unwrap().replace("nas.test", "127.0.0.1")
+    };
+    let right = |l: &str| l.replace(":9443", &format!(":{}", w.addr.port()));
+    let order = |l: &str| json!({"do": "manage", "link": l, "root": root, "place": place});
+    let live = async || {
+        let all = w.admin.get("/api/v1/devices").await["items"].as_array().unwrap().clone();
+        all.iter().filter(|d| d["kind"] == "sync" && d["revoked_at"].is_null()).count()
+    };
+
+    // Whoever is not at the server yet waits. Nothing listens at this port.
+    let l = link().await;
+    let s = c.ask(order(&right(&l).replace(&format!(":{}", w.addr.port()), ":1"))).await;
+    assert_eq!((&s["managed"], &s["server"]), (&json!(true), &Value::Null));
+    // A link that the server does not know is an error, and changes nothing.
+    let old = right(&l);
+    let l = right(&link().await);
+    assert_eq!(c.try_ask(order(&old)).await.unwrap_err().0, "unauthorized");
+    c.ask(order(&l)).await;
+    let files = c.dir.0.join("Trove").join("Files");
+    let arrives = async |c: &Computer, p: PathBuf, data: &[u8]| has(&p, data, || c.status()).await;
+    let name = c.status()["available"][0]["name"].as_str().map(String::from);
+    arrives(&c, root.join(name.unwrap_or("Files".into())).join("a.txt"), b"there").await;
+    fs::write(files.join("b.txt"), "here").unwrap();
+    arrives(&c, w.files().join("b.txt"), b"here").await;
+    let config = fs::read_to_string(dir.0.join("home/config.json")).unwrap();
+    assert!(!config.contains("tre_"), "the code stays on the computer: {config}");
+
+    // Installing it again changes nothing. A new link connects it again, and the server lists it once.
+    c.ask(order(&l)).await;
+    assert_eq!(live().await, 1);
+    let l = right(&link().await);
+    c.ask(order(&l)).await;
+    assert_eq!(live().await, 1);
+    c.settled().await;
+
+    // A folder that the key gets later comes by itself, and cannot be stopped here.
+    let more = w.admin.post("/api/v1/folders", json!({"name": "Policies"})).await;
+    let more = more["folder_id"].as_str().unwrap().to_string();
+    w.admin.put(&format!("/api/v1/folders/{more}/access/{id}"), json!({"role": "viewer"})).await;
+    until("the new folder is here", || root.join("Policies/.trove/root").exists()).await;
+    let stop = json!({"do": "remove_folder", "folder_id": more});
+    assert_eq!(c.try_ask(stop).await.unwrap_err().0, "managed");
+
+    // Removed and installed again, it goes on with the same directories.
+    c.ask(json!({"do": "disconnect"})).await;
+    assert!(!files.join(".trove/root").exists() && c.status()["managed"] == false);
+    assert_eq!(live().await, 0);
+    c.stop().await;
+    fs::write(files.join("meanwhile.txt"), "still counts").unwrap();
+    c.engine = start("again");
+    c.ask(order(&l)).await;
+    arrives(&c, w.files().join("meanwhile.txt"), b"still counts").await;
+    assert_eq!(names(&root), ["Files", "Policies"]);
+    c.stop().await;
+}
+
 /// The server's disk damages files while no computer is there, and while one is (docs/storage.md §6).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_good_copy_repairs_the_server() {
@@ -1362,4 +1436,68 @@ async fn a_check_puts_mistaken_beliefs_right() {
     assert!(a.try_ask(json!({"do": "free_up"})).await.is_err());
     a.ask(json!({"do": "pause"})).await;
     assert_eq!(a.try_ask(json!({"do": "check"})).await.unwrap_err().0, "paused");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn older_versions() {
+    let w = World::new().await;
+    let secret = w.key("Sam's laptop", "editor").await.token;
+    let a = Computer::new(&w, &secret).await;
+    fs::create_dir_all(a.at("Work")).unwrap();
+    let (first, second) = (body(5_000_000, 1), body(10, 2));
+    fs::write(a.at("Work/plan.docx"), &first).unwrap();
+    let there = w.files().join("Work/plan.docx");
+    has(&there, &first, || a.status()).await;
+    a.settled().await;
+    fs::write(a.at("Work/plan.docx"), &second).unwrap();
+    has(&there, &second, || a.status()).await;
+    a.settled().await;
+
+    let path = a.at("Work/plan.docx");
+    let v = a.ask(json!({"do": "versions", "path": path})).await;
+    assert_eq!(
+        (&v["path"], &v["may_restore"], &v["unsent"]),
+        (&json!("Work/plan.docx"), &json!(true), &json!(false))
+    );
+    assert_eq!((&v["current"]["number"], v["items"].as_array().unwrap().len()), (&json!(2), 1));
+    let old = v["items"][0]["version_id"].clone();
+
+    // A copy to look at, twice, and nothing else changes.
+    for _ in 0..2 {
+        let c = a.ask(json!({"do": "copy_version", "path": path, "version_id": old})).await;
+        let c = Path::new(c["path"].as_str().unwrap());
+        assert_eq!(c.file_name().unwrap(), "plan (version 1).docx");
+        assert_eq!(fs::read(c).unwrap(), first);
+    }
+    assert_eq!(fs::read(&path).unwrap(), second);
+
+    a.ask(json!({"do": "restore_version", "path": path, "version_id": old})).await;
+    a.has("Work/plan.docx", &first).await;
+    a.settled().await;
+    let v = a.ask(json!({"do": "versions", "path": path})).await;
+    assert_eq!((&v["current"]["number"], &v["current"]["restored_from"]), (&json!(3), &json!(1)));
+
+    // What the server has not got yet would be lost.
+    a.ask(json!({"do": "pause"})).await;
+    fs::write(&path, "unsent").unwrap();
+    let no = a.try_ask(json!({"do": "restore_version", "path": path, "version_id": old})).await;
+    assert_eq!(no.unwrap_err().0, "unsent");
+    fs::write(a.at("new.txt"), "new").unwrap();
+    for (p, code) in [
+        (a.at("new.txt"), "not_sent"),
+        (a.at("Work"), "invalid"),
+        (a.dir.0.join("home/config.json"), "not_here"),
+    ] {
+        assert_eq!(a.try_ask(json!({"do": "versions", "path": p})).await.unwrap_err().0, code);
+    }
+
+    // Who may only look cannot bring anything back.
+    let secret = w.key("Guest", "viewer").await.token;
+    let b = Computer::new(&w, &secret).await;
+    b.has("Work/plan.docx", &first).await;
+    let v = b.ask(json!({"do": "versions", "path": b.at("Work/plan.docx")})).await;
+    assert_eq!(v["may_restore"], false);
+    let no =
+        b.try_ask(json!({"do": "restore_version", "path": b.at("Work/plan.docx"), "version_id": old})).await;
+    assert_eq!(no.unwrap_err().0, "forbidden");
 }

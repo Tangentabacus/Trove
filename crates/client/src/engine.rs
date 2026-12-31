@@ -16,6 +16,8 @@ use crate::{
     transfer::Pool,
     trust::{Judge, Trust},
 };
+pub mod managed;
+
 use bytes::Bytes;
 use serde_json::{Value, json};
 use std::{
@@ -86,6 +88,9 @@ impl Shared {
     }
     pub fn settings(&self) -> Settings {
         lock(&self.config).settings.clone()
+    }
+    pub fn folders(&self) -> Vec<Folder> {
+        lock(&self.config).folders.clone()
     }
     pub fn role(&self, folder: &str) -> Option<String> {
         let me = lock(&self.me);
@@ -161,6 +166,8 @@ pub struct Engine {
     key: Mutex<Option<String>>,
     /// One change of what is synced at a time.
     changing: Mutex<()>,
+    /// One attempt at a time to connect with the link of an install command.
+    linking: Mutex<()>,
     since: Mutex<Since>,
     /// Whether the server answered at its address in the private network, when that was last tried.
     away_works: Arc<Mutex<Option<bool>>>,
@@ -176,9 +183,9 @@ const WORTH_IT: u64 = 4 << 10;
 /// What the window offers to choose from. 0 stands for all.
 const UNUSED_DAYS: [i64; 3] = [30, 7, 0];
 
-type Reply = std::result::Result<Value, (&'static str, String)>;
+pub(crate) type Reply = std::result::Result<Value, (&'static str, String)>;
 
-fn wrong(e: impl std::fmt::Display) -> (&'static str, String) {
+pub(crate) fn wrong(e: impl std::fmt::Display) -> (&'static str, String) {
     ("failed", e.to_string())
 }
 
@@ -227,6 +234,7 @@ impl Engine {
             folders: Mutex::new(vec![]),
             key: Mutex::new(None),
             changing: Mutex::new(()),
+            linking: Mutex::new(()),
             since: Mutex::default(),
             away_works: Arc::default(),
             done: (Mutex::new(false), Condvar::new()),
@@ -261,6 +269,16 @@ impl Engine {
                     if later.is_none_or(|t| t <= Instant::now()) {
                         later = (!e.agree()).then(|| Instant::now() + Duration::from_secs(30));
                     }
+                    drop(e);
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            })?;
+        } else {
+            let w = Arc::downgrade(&e);
+            std::thread::Builder::new().name("managed".into()).spawn(move || {
+                let mut turns = managed::Turns::default();
+                while let Some(e) = w.upgrade() {
+                    e.mind_managed(&mut turns);
                     drop(e);
                     std::thread::sleep(Duration::from_millis(500));
                 }
@@ -335,7 +353,7 @@ impl Engine {
         Ok(())
     }
 
-    fn net(&self) -> std::result::Result<Arc<Net>, (&'static str, String)> {
+    pub(crate) fn net(&self) -> std::result::Result<Arc<Net>, (&'static str, String)> {
         let l = lock(&self.link);
         l.as_ref()
             .map(|l| l.net.clone())
@@ -537,14 +555,33 @@ impl Engine {
             {
                 Err(("forbidden", "You may only look at this folder".into()))
             }
+            // What an older version holds is no secret from those who can open the file.
+            "versions" => {
+                let mut a = self.handle(v)?;
+                if !self.may_change_at(v) {
+                    a["may_restore"] = false.into();
+                }
+                Ok(a)
+            }
+            "restore_version" if !self.may_change_at(v) => {
+                Err(("forbidden", "You may only look at this folder".into()))
+            }
+            "restore_version" => self.handle(v),
             "health" | "sync" | "rename" | "settle" | "answer" | "mend" | "ignore" | "ignore_nothing"
             | "check" | "space" | "free_up" => self.handle(v),
             _ => Err(("forbidden", "Only an administrator of this computer can change that".into())),
         }
     }
+    fn is_managed(&self) -> bool {
+        lock(&self.shared.config).managed.is_some()
+    }
     fn may_change(&self, id: &str) -> bool {
         let c = lock(&self.shared.config);
         c.folders.iter().any(|f| f.key() == id && f.everyone.as_ref().is_some_and(|e| e.change))
+    }
+
+    fn may_change_at(&self, v: &Value) -> bool {
+        self.folder_at(Path::new(v["path"].as_str().unwrap_or(""))).is_some_and(|id| self.may_change(&id))
     }
 
     pub fn handle(&self, v: &Value) -> Reply {
@@ -555,6 +592,7 @@ impl Engine {
             "health" => {
                 let mut h = self.health();
                 h["notify"] = self.shared.settings().notifications.into();
+                h["roots"] = json!(self.roots());
                 Ok(h)
             }
             "away" => self.set_away(v["on"].as_bool()),
@@ -564,6 +602,9 @@ impl Engine {
                 Ok(json!({}))
             }
             "set" => self.set(&text("name"), v["on"].as_bool()),
+            "versions" => self.versions(Path::new(&text("path"))),
+            "restore_version" => self.restore_version(Path::new(&text("path")), &text("version_id")),
+            "copy_version" => self.copy_version(Path::new(&text("path")), &text("version_id")),
             "rename" => self.fix(&text("folder_id"), Fix::Rename { path: text("path"), name: text("name") }),
             "settle" => {
                 let keep = match v["keep"].as_str() {
@@ -609,6 +650,7 @@ impl Engine {
             "locate" => self.locate(&text("folder_id"), Path::new(&text("path")), &v["place"]),
             "download_again" => self.download_again(&text("folder_id"), &v["place"]),
             "address" => self.move_server(&text("address")),
+            "manage" if self.shared.everyone => self.manage(v),
             "pair" => self.pair(&text("link"), v["name"].as_str()),
             "places" => Ok(self.places()),
             "check_place" => {
@@ -616,6 +658,11 @@ impl Engine {
                 Ok(json!({}))
             }
             "add_folder" => self.add_folder(v),
+            // It would come back at once.
+            "remove_folder" if self.is_managed() && self.shared.role(&text("folder_id")).is_some() => Err((
+                "managed",
+                "This computer was set up to have every folder of its key. Take the folder away from the key on the server first".into(),
+            )),
             "browse" => self.browse(&text("folder_id"), v["parent"].as_str()),
             "put_back" => self.put_back(&text("folder_id")),
             "remove_folder" => self.remove_folder(&text("folder_id")),
@@ -744,7 +791,7 @@ impl Engine {
         let (code, words) = lock(&self.shared.problem).clone();
         let online = self.shared.online.load(Ordering::Relaxed);
         json!({
-            "version": VERSION,
+            "version": VERSION, "managed": c.managed.is_some(),
             "server": c.server.as_ref().map(|s| json!({
                 "name": s.name, "address": s.addresses.first(), "label": s.label
             })),
@@ -1640,6 +1687,8 @@ impl Engine {
 
     /// Forgets the server. All files stay, except those that are online only.
     fn disconnect(&self) -> Reply {
+        // First, or its folders would come back.
+        self.shared.save(|c| c.managed = None).map_err(wrong)?;
         let ids: Vec<String> = lock(&self.shared.config).folders.iter().map(Folder::key).collect();
         for id in ids {
             self.remove_folder(&id)?;
@@ -1684,7 +1733,7 @@ fn unclaim(dir: &Path) {
     let _ = fs::remove_dir(own);
 }
 
-fn refused(f: Fail) -> (&'static str, String) {
+pub(crate) fn refused(f: Fail) -> (&'static str, String) {
     match &f {
         Fail::Offline(_) => ("offline", f.to_string()),
         Fail::Stranger => ("stranger", f.to_string()),
@@ -1737,7 +1786,7 @@ impl Shared {
         lock(&self.config).server.as_ref().map(|s| s.device_id.clone())
     }
     /// Tells every place here that belongs to a folder of the server, or to any.
-    fn tell(&self, folder: Option<&str>, m: impl Fn() -> Msg) {
+    pub(crate) fn tell(&self, folder: Option<&str>, m: impl Fn() -> Msg) {
         for (key, t) in lock(&self.tells).iter() {
             if folder.is_none_or(|f| key.split('.').next() == Some(f)) {
                 let _ = t.send(m());
