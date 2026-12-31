@@ -96,7 +96,10 @@ mod os {
                 SetThreadExecutionState,
             },
         },
-        UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Pictures, SHGetKnownFolderPath},
+        UI::Shell::{
+            FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
+            FOLDERID_Videos, SHGetKnownFolderPath,
+        },
     };
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -110,6 +113,9 @@ mod os {
             ("Desktop", FOLDERID_Desktop),
             ("Documents", FOLDERID_Documents),
             ("Pictures", FOLDERID_Pictures),
+            ("Downloads", FOLDERID_Downloads),
+            ("Music", FOLDERID_Music),
+            ("Videos", FOLDERID_Videos),
         ];
         let find = |id| unsafe {
             let mut p = null_mut();
@@ -243,7 +249,8 @@ mod os {
     use super::*;
 
     pub fn personal() -> Vec<(&'static str, PathBuf)> {
-        let all = ["Desktop", "Documents", "Pictures"].map(|n| (n, user_dir().join(n)));
+        let all = ["Desktop", "Documents", "Pictures", "Downloads", "Music", "Videos"]
+            .map(|n| (n, user_dir().join(n)));
         all.into_iter().filter(|(_, p)| p.is_dir()).collect()
     }
     pub fn keep_awake(_: bool) {}
