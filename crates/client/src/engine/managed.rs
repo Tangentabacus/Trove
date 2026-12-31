@@ -83,6 +83,7 @@ impl Engine {
         let place = serde_json::from_value(v["place"].clone()).map_err(wrong)?;
         let days = |v: &Value| v.as_u64().and_then(|n| u32::try_from(n).ok());
         let free_after = days(&v["free_after"]);
+        let _one = lock(&self.linking);
         let c = lock(&self.shared.config).clone();
         // Installing it once more, as an update does, leaves a connection that works alone.
         let refused = lock(&self.shared.problem).0 == "unauthorized";
@@ -115,7 +116,8 @@ impl Engine {
         Ok(self.status())
     }
 
-    /// Connects with the link of the install command, if that is still to be done.
+    /// Connects with the link of the install command, if that is still to be done. The caller holds `linking`,
+    /// or two attempts would connect this computer twice.
     fn follow_link(&self) -> std::result::Result<(), (&'static str, String)> {
         let c = lock(&self.shared.config).clone();
         let Some(link) = c.managed.and_then(|m| m.link) else { return Ok(()) };
@@ -156,7 +158,10 @@ impl Engine {
         if m.link.is_some() {
             let (at, wait) = *t.connect.get_or_insert((Instant::now(), Duration::from_secs(5)));
             if at <= Instant::now() {
-                let done = self.follow_link();
+                let done = {
+                    let _one = lock(&self.linking);
+                    self.follow_link()
+                };
                 if let Err((code, e)) = &done
                     && *code != "offline"
                 {

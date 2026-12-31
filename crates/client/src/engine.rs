@@ -142,6 +142,8 @@ pub struct Engine {
     key: Mutex<Option<String>>,
     /// One change of what is synced at a time.
     changing: Mutex<()>,
+    /// One attempt at a time to connect with the link of an install command.
+    linking: Mutex<()>,
     since: Mutex<Since>,
     /// Whether the server answered at its address in the private network, when that was last tried.
     away_works: Arc<Mutex<Option<bool>>>,
@@ -202,6 +204,7 @@ impl Engine {
             folders: Mutex::new(vec![]),
             key: Mutex::new(None),
             changing: Mutex::new(()),
+            linking: Mutex::new(()),
             since: Mutex::default(),
             away_works: Arc::default(),
             done: (Mutex::new(false), Condvar::new()),
