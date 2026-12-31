@@ -15,7 +15,7 @@
     <Property Id="BUILD">
       <RegistrySearch Id="Build" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" Type="raw" Win64="yes" />
     </Property>
-    <Condition Message="The link is missing. Add LINK=&quot;trove://…&quot; to the command, as the page “Set up many computers” on your server shows it."><![CDATA[Installed OR LINK]]></Condition>
+    <Condition Message="The link is missing. Add LINK=&quot;trove://...&quot; to the command, as the page &quot;Set up many computers&quot; on your server shows it."><![CDATA[Installed OR LINK]]></Condition>
 
     <!-- Kept out of the logs. -->
     <Property Id="LINK" Secure="yes" Hidden="yes" />
