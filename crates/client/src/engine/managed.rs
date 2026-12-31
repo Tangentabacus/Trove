@@ -66,9 +66,10 @@ pub(super) fn locked() -> (&'static str, String) {
 }
 
 /// Takes back what somebody changed by hand before the computer was managed, or before that locked it.
-pub(super) fn as_ordered(c: Config) -> Config {
-    if c.managed.is_none() {
-        return c;
+pub(super) fn as_ordered(mut c: Config) -> Config {
+    let Some(m) = &c.managed else { return c };
+    for e in c.folders.iter_mut().filter_map(|f| f.everyone.as_mut()) {
+        e.free_after = m.free_after;
     }
     Config { paused_until: 0, ignored: BTreeSet::new(), settings: Settings::default(), ..c }
 }
@@ -125,22 +126,12 @@ impl Engine {
             free_after,
             link: if same { before.as_ref().and_then(|m| m.link.clone()) } else { Some(link.into()) },
         };
-        // Folders that somebody had shared here before follow the link too.
-        let new_days = before.as_ref().is_none_or(|b| b.free_after != free_after);
         self.shared
             .save(|c| {
                 c.managed = Some(m);
                 *c = as_ordered(std::mem::take(c));
             })
             .map_err(wrong)?;
-        if new_days {
-            for f in &c.folders {
-                let ask = json!({"do": "free_after", "folder_id": f.folder_id, "free_after": free_after});
-                if let Err((_, e)) = self.handle(&ask) {
-                    self.shared.log(format_args!("{} frees space as before: {e}", f.name));
-                }
-            }
-        }
         if before.is_none() {
             // Explorer learns what it may offer when a folder is opened.
             let _one = lock(&self.changing);
@@ -152,7 +143,17 @@ impl Engine {
             && code != "offline"
         {
             // What worked before goes on.
-            self.shared.save(|c| c.managed = before).map_err(wrong)?;
+            self.shared
+                .save(|now| {
+                    now.managed = before;
+                    (now.paused_until, now.ignored, now.settings) = (c.paused_until, c.ignored, c.settings);
+                    for f in &mut now.folders {
+                        if let Some(old) = c.folders.iter().find(|o| o.key() == f.key()) {
+                            f.everyone.clone_from(&old.everyone);
+                        }
+                    }
+                })
+                .map_err(wrong)?;
             return Err((code, e));
         }
         Ok(self.status())

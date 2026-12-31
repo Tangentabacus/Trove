@@ -1266,8 +1266,10 @@ async fn managed() {
     let config = dir.0.join("home/config.json");
     let mut v: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
     (v["paused_until"], v["settings"]["storage_sense"]) = (json!(i64::MAX), json!(false));
+    v["folders"][0]["everyone"]["free_after"] = json!(365);
     fs::write(&config, v.to_string()).unwrap();
     c.engine = start("home");
+    assert_eq!(days(&c), [Value::Null, Value::Null]);
     let s = c.status();
     assert_eq!((&s["paused"], &s["settings"]["storage_sense"]), (&json!(false), &json!(true)));
 
