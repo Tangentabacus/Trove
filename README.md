@@ -58,7 +58,7 @@ Trove can be installed without anybody at the computer, for example with Microso
 2. In Intune, add `Trove-Managed` from the [latest release](https://github.com/Tangentabacus/Trove/releases/latest) as a **Line-of-business app**. Paste the line under **Command-line arguments** and set **Ignore app version** to **Yes**.
 3. Assign it as **Required** to a group of devices.
 
-The computers then appear on the server's page. Folders that you add or remove there follow on all of them. [How it works](docs/client.md#13-computers-that-it-sets-up)
+The computers then appear on the server's page. Folders that you add or remove there follow on all of them. Nobody can change Trove's settings on such a computer. [How it works](docs/client.md#13-computers-that-it-sets-up)
 
 ## 3. Away from home
 

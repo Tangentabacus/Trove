@@ -50,7 +50,7 @@ impl Computer {
     }
     async fn try_ask(&self, v: Value) -> Result<Value, (&'static str, String)> {
         let e = self.engine.clone().unwrap();
-        tokio::task::spawn_blocking(move || e.handle(&v)).await.unwrap()
+        tokio::task::spawn_blocking(move || e.handle_owner(&v)).await.unwrap()
     }
     async fn ask(&self, v: Value) -> Value {
         self.try_ask(v.clone()).await.unwrap_or_else(|e| panic!("{v}: {e:?}"))
@@ -1233,12 +1233,43 @@ async fn managed() {
     until("the new folder is here", || root.join("Policies/.trove/root").exists()).await;
     let stop = json!({"do": "remove_folder", "folder_id": more});
     assert_eq!(c.try_ask(stop).await.unwrap_err().0, "managed");
+    // Nor can anything else be changed here, not by an administrator either, and nobody hides a problem.
+    let f = c.status()["folders"][0]["folder_id"].clone();
+    for what in [
+        json!({"do": "pause"}),
+        json!({"do": "free_after", "folder_id": f, "free_after": 0}),
+        json!({"do": "address", "address": "elsewhere:1"}),
+        json!({"do": "pair", "link": l}),
+        json!({"do": "key", "key": "trv_x"}),
+        json!({"do": "set", "name": "storage_sense", "on": false}),
+        json!({"do": "add_folder", "folder_id": more, "path": root.join("Mine")}),
+        json!({"do": "locate", "folder_id": f, "path": root}),
+        json!({"do": "ignore", "folder_id": f}),
+        json!({"do": "answer", "folder_id": f, "hold_id": "x", "allow": true}),
+        json!({"do": "something new"}),
+    ] {
+        assert_eq!(c.try_ask(what.clone()).await.unwrap_err().0, "managed", "{what}");
+        let e = c.engine.as_ref().unwrap();
+        let code = e.handle_anyone(&what).unwrap_err().0;
+        assert!(code == "managed" || code == "forbidden", "{what}: {code}");
+    }
+    c.ask(json!({"do": "sync"})).await;
     // Files leave after as many days as the link says, and a new link changes it for every folder.
     assert_eq!(days(&c), [30, 30]);
     c.ask(after(&l, json!(7))).await;
     assert_eq!(days(&c), [7, 7]);
     c.ask(after(&l, Value::Null)).await;
     assert_eq!(days(&c), [Value::Null, Value::Null]);
+    // What was changed by hand before this was locked does not stay.
+    c.settled().await;
+    c.stop().await;
+    let config = dir.0.join("home/config.json");
+    let mut v: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    (v["paused_until"], v["settings"]["storage_sense"]) = (json!(i64::MAX), json!(false));
+    fs::write(&config, v.to_string()).unwrap();
+    c.engine = start("home");
+    let s = c.status();
+    assert_eq!((&s["paused"], &s["settings"]["storage_sense"]), (&json!(false), &json!(true)));
 
     // Removed and installed again, it goes on with the same directories.
     c.ask(json!({"do": "disconnect"})).await;

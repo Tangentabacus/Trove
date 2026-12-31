@@ -83,6 +83,10 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// Whether IT looks after this computer (docs/client.md §13).
+    pub fn managed(&self) -> bool {
+        lock(&self.config).managed.is_some()
+    }
     pub fn paused(&self) -> bool {
         lock(&self.config).paused_until > now_ms()
     }
@@ -211,7 +215,7 @@ impl Engine {
         let shared = Arc::new(Shared {
             home: home.into(),
             everyone: public.is_some(),
-            config: Mutex::new(Config::load(home)?),
+            config: Mutex::new(managed::as_ordered(Config::load(home)?)),
             pool: Pool::start()?,
             online: AtomicBool::new(false),
             streaming: AtomicBool::new(false),
@@ -541,6 +545,8 @@ impl Engine {
     /// it concerns nobody else. Nothing here says anything about folders that are not theirs.
     pub fn handle_anyone(&self, v: &Value) -> Reply {
         match v["do"].as_str().unwrap_or("") {
+            // These speak for everybody. Where IT looks after the computer, that is not up to whoever sits at it.
+            "answer" | "ignore" | "ignore_nothing" if self.shared.managed() => Err(managed::locked()),
             "status" => {
                 let mut s = self.status();
                 s["available"] = json!([]);
@@ -572,8 +578,12 @@ impl Engine {
             _ => Err(("forbidden", "Only an administrator of this computer can change that".into())),
         }
     }
-    fn is_managed(&self) -> bool {
-        lock(&self.shared.config).managed.is_some()
+    /// What the owner of this engine may ask for: the user, or an administrator of a shared computer.
+    pub fn handle_owner(&self, v: &Value) -> Reply {
+        if self.shared.managed() && !self.may_owner(v) {
+            return Err(managed::locked());
+        }
+        self.handle(v)
     }
     fn may_change(&self, id: &str) -> bool {
         let c = lock(&self.shared.config);
@@ -658,11 +668,6 @@ impl Engine {
                 Ok(json!({}))
             }
             "add_folder" => self.add_folder(v),
-            // It would come back at once.
-            "remove_folder" if self.is_managed() && self.shared.role(&text("folder_id")).is_some() => Err((
-                "managed",
-                "This computer was set up to have every folder of its key. Take the folder away from the key on the server first".into(),
-            )),
             "browse" => self.browse(&text("folder_id"), v["parent"].as_str()),
             "put_back" => self.put_back(&text("folder_id")),
             "remove_folder" => self.remove_folder(&text("folder_id")),
@@ -744,7 +749,8 @@ impl Engine {
             speed: self.shared.speed.load(Ordering::Relaxed),
             moved_at: self.shared.news.latest(),
         };
-        health::look(&facts, &mut lock(&self.since))
+        let how = health::look(&facts, &mut lock(&self.since));
+        if c.managed.is_some() { health::locked(how) } else { how }
     }
 
     fn status(&self) -> Value {
