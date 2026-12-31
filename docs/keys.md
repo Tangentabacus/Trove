@@ -49,7 +49,7 @@ Two independent parts.
 | `config.write` | Change settings |
 | `folders.create` | Create folders, which the key then owns. For people who sync their own Desktop and Documents. Their sync devices can do so too |
 
-Any key can always see itself, its own devices and its own events. An admin can open and change every file, without a role. Downloads are logged, and so is every change, with the remark that it was made as an admin ([D48](decisions.md#d48-an-admin-works-with-all-files)). `get_self` and `list_folders` show only roles that were granted. Computers connected with an admin key sync only the folders that key has a role on.
+Any key can always see itself, its own devices and its own events. An admin can open and change every file, without a role. Downloads are logged, and so is every change, with the remark that it was made as an admin ([D52](decisions.md#d52-an-admin-works-with-all-files)). `get_self` and `list_folders` show only roles that were granted. Computers connected with an admin key sync only the folders that key has a role on.
 
 Permissions are checked on every request against current data, so changes take effect at once.
 

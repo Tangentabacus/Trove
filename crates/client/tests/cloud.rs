@@ -123,7 +123,7 @@ fn files_come_and_go() {
     fs::write(at.dir.join("Old/paper.txt"), "written long ago").unwrap();
 
     assert!(!cloud::registered(&at.dir));
-    let root = cloud::attach(&at.dir, &at.id, "Test", true, shelf.clone()).unwrap();
+    let root = cloud::attach(&at.dir, &at.id, "Test", true, true, shelf.clone()).unwrap();
     assert!(cloud::registered(&at.dir));
     assert_eq!(cloud::windows_frees(&at.dir), Some(true));
     assert!(!cloud::registered(&at.dir.join("Old")));
@@ -285,13 +285,13 @@ fn files_come_and_go() {
     println!("without Trove: {e}");
     assert!(see(&real, "New/again.txt").cloud.online);
     // The user does not want Windows to free files. Everything else goes on as before.
-    let root = cloud::attach(&at.dir, &at.id, "Test", false, shelf.clone()).unwrap();
+    let root = cloud::attach(&at.dir, &at.id, "Test", false, true, shelf.clone()).unwrap();
     assert_eq!(cloud::windows_frees(&at.dir), Some(false));
     assert!(see(&real, "New/again.txt").cloud.online);
     assert_eq!(copy_elsewhere(&at.dir.join("New/again.txt")).unwrap(), small);
     real.free("New/again.txt").unwrap();
     drop(root);
-    let root = cloud::attach(&at.dir, &at.id, "Test", true, shelf).unwrap();
+    let root = cloud::attach(&at.dir, &at.id, "Test", true, true, shelf).unwrap();
     assert_eq!(cloud::windows_frees(&at.dir), Some(true));
     assert_eq!(copy_elsewhere(&at.dir.join("New/again.txt")).unwrap(), small);
     real.free("New/again.txt").unwrap();

@@ -77,7 +77,7 @@ Fixed 4 MiB blocks give parallel, checked, resumable transfer of any file, and t
 ### D10. An admin sees everything
 From the owner, 2026-12-29: the admin should be able to see all users, devices and files. This replaces an earlier rule that kept file contents from admins. That rule protected little, because an admin could always grant itself a role.
 
-The `admin` scope lists, opens and downloads files in every folder, and downloads are logged. Since 2026-12-31 it changes them too ([D48](#d48-an-admin-works-with-all-files)). A computer connected with an admin key does not get this, so it neither syncs everybody's files nor gives them away when it is stolen.
+The `admin` scope lists, opens and downloads files in every folder, and downloads are logged. Since 2026-12-31 it changes them too ([D52](#d52-an-admin-works-with-all-files)). A computer connected with an admin key does not get this, so it neither syncs everybody's files nor gives them away when it is stolen.
 
 An AI agent with an admin key can read and change every file as well. One that should not gets `audit.read`, which shows no file contents. *Simple.*
 
@@ -316,7 +316,18 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 
 **A choice for each folder, off at first.** A media library that people work in all day and a drop place for footage want opposite things. *Simple.*
 
-### D48. An admin works with all files
+### D48. What IT deployed is locked
+**Adds**, asked for by the owner, 2026-12-31: on a computer that IT set up, nobody at it changes how Trove works ([client.md §13](client.md#13-computers-that-it-sets-up)).
+
+**Always, without a switch.** Whoever deploys to many computers wants them all alike, and a switch would be one more thing to get wrong. *Simple.*
+
+**In the service, as a list of what is allowed.** Hidden buttons alone would stop nobody who runs a command. Whatever is added to Trove later is refused until somebody puts it on the list. *Secure.*
+
+**For administrators of the computer too.** In many companies people administer their own laptop. They can still break Trove as they can break Windows, but not by a click in Trove. *Simple.*
+
+**The user's own folders are the user's own.** Somebody who installs the ordinary app and connects with a key of their own decides about those. Whether people may install programs is for Windows' own policies. *Simple.*
+
+### D52. An admin works with all files
 **Adds**, asked for by the owner, 2026-12-31: a fuller file explorer for admins that shows clearly whose files are whose, with a better preview and an editor that other users do not have.
 
 **No role needed.** Before, an admin had to grant itself a role first. That was no protection, only an extra step, and it left admins as members of folders that are not theirs. Now the log and the versions say who it was: what an admin changes in a folder without a role to do so reads "Sam, as an admin, changed …" and has `as_admin` in its data, for everybody who uses the folder.

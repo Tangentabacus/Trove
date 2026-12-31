@@ -107,6 +107,7 @@ impl Demand {
             &folder.key(),
             folder.short(),
             shared.settings().storage_sense,
+            !shared.managed(),
             Arc::new(counter),
         )?;
         let d = Demand {
