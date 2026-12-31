@@ -147,6 +147,8 @@ let failed = 0;
       fs.renameSync(W + '/films', D + '/files/Films');
       await p.click('dialog button:text-is("Add")');
       await p.waitForSelector('dialog', { state: 'detached' });
+      // It says so once the menu has them.
+      await p.waitForSelector('.toast:has-text("4 folders were added")');
       const side = await p.locator('.side a[href^="#/files/"]').allTextContents();
       if (['Cinema', 'Family', 'Garden', 'Music', 'Recipes'].some(n => side.filter(s => s === n).length !== 1) || side.includes('Existing')) throw Error(side.join());
       await p.click('.side a:has(span:text-is("Cinema"))');
