@@ -167,6 +167,16 @@ impl Sql {
             .prepare_cached("SELECT entry_id FROM remote WHERE entry_id>?1 ORDER BY entry_id LIMIT ?2")?;
         Ok(q.query_map(params![id, most as i64], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
+    /// Whether this computer remembers an entry just as the server tells it, or a later state of it.
+    pub fn knows(&self, c: &Change) -> Result<bool> {
+        let mut q = self.c.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM remote WHERE entry_id=?1 AND (rev>?2 OR (rev=?2 AND parent IS ?3 AND name=?4
+             AND kind=?5 AND content IS ?6 AND deleted=?7)))",
+        )?;
+        let content = c.content_hash.as_ref().map(|h| &h.0[..]);
+        let row = params![c.entry_id, c.rev, c.parent_id, c.name, c.kind.as_str(), content, c.deleted];
+        Ok(q.query_row(row, |r| r.get(0))?)
+    }
     /// The server's rev of an entry, as far as this computer has heard.
     pub fn rev(&self, id: &str) -> Result<Option<i64>> {
         let mut q = self.c.prepare_cached("SELECT rev FROM remote WHERE entry_id=?1")?;

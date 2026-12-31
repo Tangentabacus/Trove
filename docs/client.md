@@ -333,7 +333,7 @@ Syncing goes by sizes, times and what the server tells. A check-up trusts none o
 | Finds | Then |
 |---|---|
 | Something that this computer had wrong about the server | It is put right, by the same rules as any news from the server |
-| A file whose content changed while its size and times did not | It is reported, and the user chooses: get it from the server, or keep what is here. The one that goes is kept for 30 days in `.trove/kept`, or is an old version on the server. Until then it is not sent anywhere |
+| A file whose content changed while its size and times did not | It is reported, and the user chooses: get it from the server, or keep what is here. The one that goes is kept for 30 days in `.trove/kept`, or is an old version on the server. Until then it is not sent anywhere, and neither Trove nor Windows frees its space |
 | A file that is changing, on its way or in use | It is counted, and left to ordinary syncing |
 
 - **When.** Once a week by itself, and with **Check now** in the window or **Check everything now** at the icon. By itself it works only while nobody has used the computer for 3 minutes, on mains power, with no transfer running, and at half speed. After a week of waiting for such a moment, it no longer waits for the user to be away. It goes on where it was after a restart.

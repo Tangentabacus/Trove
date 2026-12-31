@@ -357,6 +357,10 @@ Until 'every file was checked' 120 { (Checked).ended -and -not ((Status).folders
 Write-Host (Checked | ConvertTo-Json -Compress)
 if ((Checked).damaged -or (Checked).fixed -or -not (Checked).files -or -not (Checked).online) { throw 'The check-up went wrong' }
 if ($given -ne (Online "$files\online only.bin")) { throw 'The check-up downloaded a file' }
+# What was used in the last 10 minutes stays, so these are made older.
+foreach ($f in 'film.mov', 'kept.bin') { $i = Get-Item "$files\$f"; $i.CreationTime = $i.LastWriteTime = $i.LastAccessTime = (Get-Date).AddDays(-20) }
+Until 'the new times are in step' 60 { (Status).folders | Where-Object folder_id -eq $id | Where-Object state -eq 'ok' }
+Start-Sleep 5
 Start-Process 'trove:show'
 Start-Sleep 4
 Picture '9-checked'
@@ -364,10 +368,6 @@ Until 'the window offers to free space' 30 { Choose 'Free up space…' }
 Start-Sleep 3
 Picture '9-free-up'
 Until 'the question is closed' 30 { Choose 'Cancel' }
-# What was used in the last 10 minutes stays, so these are made older.
-foreach ($f in 'film.mov', 'kept.bin') { $i = Get-Item "$files\$f"; $i.CreationTime = $i.LastWriteTime = $i.LastAccessTime = (Get-Date).AddDays(-20) }
-Until 'the new times are in step' 60 { (Status).folders | Where-Object folder_id -eq $id | Where-Object state -eq 'ok' }
-Start-Sleep 5
 Trove space | Write-Host
 Trove free 30 | Write-Host
 if (Online "$files\film.mov") { throw 'It freed a file that was used in that time' }
