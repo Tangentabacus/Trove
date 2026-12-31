@@ -1139,6 +1139,11 @@ async fn for_everybody() {
         // It was renamed before the role arrived.
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
+    // Except for getting a damaged file from the server, which only this computer notices.
+    let mend = |theirs| json!({"do": "mend", "folder_id": w.folder, "path": "a.txt", "theirs": theirs});
+    assert_eq!(ask(mend(false)).await.unwrap()["error"]["code"], "forbidden");
+    let got = ask(mend(true)).await.unwrap();
+    assert_ne!(got["error"]["code"], "forbidden", "{got}");
     c.stop().await;
 }
 
@@ -1240,10 +1245,14 @@ async fn a_check_finds_damage() {
     assert_eq!((&r["files"], &r["bytes"], &r["damaged"]), (&json!(4), &json!(600_000), &json!(0)));
     assert_eq!((&r["fixed"], &r["waiting"], &r["by_hand"]), (&json!(0), &json!(0), &json!(true)));
 
-    // The disk alters two files. A look at sizes and times finds nothing.
+    fs::write(a.at("newer.bin"), body(200_000, 5)).unwrap();
+    has(&w.files().join("newer.bin"), &body(200_000, 5), || a.status()).await;
+    a.settled().await;
+    // The disk alters three files. A look at sizes and times finds nothing.
     a.stop().await;
     damage(&a, "theirs.bin", &body(200_000, 11));
     damage(&a, "mine.bin", &body(200_000, 12));
+    damage(&a, "newer.bin", &body(200_000, 13));
     a.start();
     a.settled().await;
     a.ask(json!({"do": "sync"})).await;
@@ -1252,29 +1261,38 @@ async fn a_check_finds_damage() {
     assert_eq!(a.status()["health"]["state"], "ok");
     a.ask(json!({"do": "check"})).await;
     let r = checked(&a, r["ended"].as_i64().unwrap()).await;
-    assert_eq!((&r["files"], &r["damaged"]), (&json!(2), &json!(2)));
+    assert_eq!((&r["files"], &r["damaged"]), (&json!(2), &json!(3)));
     let p = a.status()["health"]["problems"].clone();
-    assert_eq!(p[0]["title"], "2 files may be damaged on this computer");
+    assert_eq!(p[0]["title"], "3 files may be damaged on this computer");
     // Nobody else gets the damage, and it is still known after a restart.
     a.stop().await;
     a.start();
     a.settled().await;
-    until("it is still shown", || a.status()["health"]["problems"][0]["count"] == 2).await;
+    until("it is still shown", || a.status()["health"]["problems"][0]["count"] == 3).await;
     assert_eq!(fs::read(w.files().join("theirs.bin")).unwrap(), body(200_000, 1));
+
+    // Something about a file changes, and nothing in it. That sends no damage either.
+    fs::set_permissions(a.at("mine.bin"), std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    // Somebody else changes one of them, which settles it.
+    fs::write(w.files().join("newer.bin"), "newer").unwrap();
+    a.has("newer.bin", b"newer").await;
+    until("only two are left", || a.status()["health"]["problems"][0]["count"] == 2).await;
+    assert_eq!(fs::read(w.files().join("mine.bin")).unwrap(), body(200_000, 2));
 
     let mend = |p: &str, theirs| json!({"do": "mend", "folder_id": w.folder, "path": p, "theirs": theirs});
     a.ask(mend("theirs.bin", true)).await;
     a.has("theirs.bin", &body(200_000, 1)).await;
     // The odd one is kept for a while.
     let kept: Vec<_> = fs::read_dir(a.at(".trove/kept")).unwrap().map(|e| e.unwrap().path()).collect();
-    assert_eq!(kept.len(), 1);
-    assert_eq!(fs::read(&kept[0]).unwrap(), body(200_000, 11));
+    let mut kept: Vec<_> = kept.iter().map(|p| fs::read(p).unwrap()).collect();
+    kept.sort_by_key(|k| *k != body(200_000, 11));
+    assert!(kept == [body(200_000, 11), body(200_000, 13)]);
     a.ask(mend("mine.bin", false)).await;
     has(&w.files().join("mine.bin"), &body(200_000, 12), || a.status()).await;
     a.settled().await;
     until("all is well", || a.status()["health"]["state"] == "ok").await;
     assert!(a.try_ask(mend("mine.bin", true)).await.is_err());
-    assert_eq!(fs::read_dir(w.files()).unwrap().flatten().filter(|e| e.path().is_file()).count(), 4);
+    assert_eq!(fs::read_dir(w.files()).unwrap().flatten().filter(|e| e.path().is_file()).count(), 5);
 }
 
 #[tokio::test(flavor = "multi_thread")]

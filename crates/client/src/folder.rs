@@ -804,6 +804,7 @@ impl Worker {
                 // They may wait for something else now.
                 o.waiting.clear();
                 o.later.retain(|_, l| l.0 > 0);
+                o.still_damaged()?;
                 o.apply = true;
             }
             Ok(end)
@@ -1057,10 +1058,15 @@ impl Worker {
                 o.client.revert(&marks, &opt)?
             } else {
                 let (wire, refused, held) = (o.wire.clone(), &o.refused, &o.held);
+                let damaged = &o.check.damaged;
                 let stuck = |op: &Op, path: &str| {
                     // What a held file is called may change meanwhile, but not what is in it or that it is there.
                     let mass = matches!(op, Op::Modify { .. } | Op::Delete { .. });
-                    (mass && held.contains(op.entry_id())) || refused.get(path).is_some_and(|r| r.1 > now)
+                    // Nobody has said yet whether this is a change or damage.
+                    let odd = matches!(op, Op::Modify { data, .. }
+                        if damaged.iter().any(|d| d.id == *op.entry_id() && d.is == data.content_hash));
+                    odd || (mass && held.contains(op.entry_id()))
+                        || refused.get(path).is_some_and(|r| r.1 > now)
                 };
                 let upload = |_: &Arc<Disk>, c: &_, path: &str| wire.offer(c, path);
                 o.client.prepare(&marks, &opt, o.most, stuck, upload)?
@@ -1317,6 +1323,7 @@ impl Worker {
                 Damaged(d) => {
                     say = Some(format!("the disk may have damaged {}", d.path));
                     o.check.damaged.retain(|x| x.id != d.id);
+                    o.hold_on_to(&d)?;
                     o.check.damaged.push(d);
                     o.still_damaged()?;
                 }
@@ -1354,6 +1361,11 @@ impl Worker {
             while started.elapsed() < Duration::from_secs(1)
                 && let Some((id, new)) = o.tend.pop_front()
             {
+                // The mark would say that the server has this.
+                if o.check.damaged.iter().any(|d| d.id == id) {
+                    o.tend_later.remove(&id);
+                    continue;
+                }
                 match o.client.tend(&id, new)? {
                     Tended::Busy => {
                         let n = o.tend_later.get(&id).map_or(0, |l| l.0);
@@ -1489,11 +1501,8 @@ impl Worker {
             for d in some.iter().filter(|_| theirs) {
                 // From now on it counts as what it is: another version than the server's, which is older. So the
                 // server's takes its place as every update does, and this one is kept for 30 days.
-                if let Some(b) = o.client.saved.base(&d.id)? {
-                    o.client.saved.put_base(Base { content: Some(d.is), ..b })?;
-                    o.client.saved.add_pending(&d.id)?;
-                    o.later.remove(&d.id);
-                }
+                o.count_as_it_is(d)?;
+                o.later.remove(&d.id);
             }
             o.client.saved.set_checkup(&serde_json::to_string(&o.check)?)?;
             Ok(some)
@@ -1611,14 +1620,43 @@ impl Open {
             last: self.check.last.clone(),
         }
     }
+    /// Takes the mark off a damaged file. Otherwise Windows could free its space before anybody has chosen, and
+    /// what is here would be gone.
+    fn hold_on_to(&mut self, d: &Damaged) -> Result<()> {
+        let Some(b) = self.client.saved.base(&d.id)? else { return Ok(()) };
+        let fs = self.client.fs.clone();
+        if !untouched(&fs, &d.path, &b.stat) {
+            return Ok(());
+        }
+        fs.unmark(&d.path);
+        // That may count as a change to the file, and is none.
+        if let Some(stat) = now_at(&fs, d) {
+            self.client.saved.put_base(Base { stat, ..b })?;
+        }
+        Ok(())
+    }
+    /// From now on, a damaged file counts as what it is: another version than the server's.
+    fn count_as_it_is(&mut self, d: &Damaged) -> Result<()> {
+        if let Some(b) = self.client.saved.base(&d.id)? {
+            let stat = now_at(&self.client.fs, d).unwrap_or_else(|| b.stat.clone());
+            self.client.saved.put_base(Base { content: Some(d.is), stat, ..b })?;
+            self.client.saved.add_pending(&d.id)?;
+        }
+        Ok(())
+    }
+
     /// Forgets damaged files that were changed, freed or replaced since, and sees that the others stay.
     fn still_damaged(&mut self) -> Result<()> {
-        let (saved, fs) = (&self.client.saved, &self.client.fs);
+        let fs = self.client.fs.clone();
         let mut left = Vec::new();
         for d in std::mem::take(&mut self.check.damaged) {
+            let saved = &self.client.saved;
             let Some(b) = saved.base(&d.id)?.filter(|b| b.content == Some(d.content)) else { continue };
-            // The server has a newer version, which comes anyway.
             if !saved.remote(&d.id)?.is_some_and(|r| !r.deleted && r.content == b.content) {
+                // The server's newer version comes anyway, and the one that is here is kept for 30 days.
+                if now_at(&fs, &d).is_some() {
+                    self.count_as_it_is(&d)?;
+                }
                 continue;
             }
             let Some(path) = saved.base_path(Some(&d.id))? else { continue };
@@ -1755,6 +1793,12 @@ impl Open {
         all.dedup_by(|a, b| a.path == b.path && a.issue == b.issue);
         all
     }
+}
+
+/// How a damaged file is now, if it still is the one that was read.
+fn now_at(disk: &Disk, d: &Damaged) -> Option<trove_engine::fs::Stat> {
+    let m = disk.stat(&d.path).ok()??;
+    (!m.cloud.online && (m.stat.size, m.stat.mtime_ns) == (d.size, d.mtime_ns)).then_some(m.stat)
 }
 
 /// In an on-demand folder, puts a file into staging that is online only, if that will do. Files that are

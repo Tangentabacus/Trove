@@ -198,6 +198,17 @@ fn files_come_and_go() {
     assert_eq!(Content::read(real.open_unnoticed("film.bin").unwrap()).unwrap().hash, h_big);
     assert_eq!((see(&real, "film.bin").stat, used("film.bin")), (before, was));
 
+    // ---- Nobody frees a file that lost its mark, which is what happens to a damaged one
+    let good = see(&real, "film.bin").stat;
+    real.unmark("film.bin");
+    let m = see(&real, "film.bin");
+    assert!(!m.cloud.in_sync && !m.cloud.online);
+    assert_eq!((m.stat.size, m.stat.mtime_ns, &m.stat.file_id), (good.size, good.mtime_ns, &good.file_id));
+    assert!(real.free("film.bin").is_err());
+    assert!(!real.freeable().iter().any(|f| f.2 == "film.bin"));
+    real.mark("film.bin", &m.stat, Some(&h_big), false).unwrap();
+    assert!(see(&real, "film.bin").cloud.is_settled());
+
     // ---- What a right click asks for
     attrib(&["+P", "-U"], &at.dir.join("film.bin"));
     let m = see(&real, "film.bin");

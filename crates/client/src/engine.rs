@@ -509,8 +509,10 @@ impl Engine {
                 Ok(s)
             }
             "update" => crate::shared::update_self(self).map(|()| json!({})).map_err(wrong),
-            "rename" | "settle" | "answer" | "mend"
-                if !self.may_change(v["folder_id"].as_str().unwrap_or("")) =>
+            // Getting a damaged file from the server changes nothing for anybody else.
+            what @ ("rename" | "settle" | "answer" | "mend")
+                if !(what == "mend" && v["theirs"] == true)
+                    && !self.may_change(v["folder_id"].as_str().unwrap_or("")) =>
             {
                 Err(("forbidden", "You may only look at this folder".into()))
             }
