@@ -24,7 +24,7 @@ use tray_icon::{
     MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
-use trove_client::{Result, config, control::Remote, health, lock, pairing, shared};
+use trove_client::{Result, config, control::Remote, health, lock, menu, pairing, shared};
 use windows_sys::Win32::{
     Foundation::GlobalFree,
     System::{
@@ -34,7 +34,9 @@ use windows_sys::Win32::{
     },
     UI::{
         Shell::ShellExecuteW,
-        WindowsAndMessaging::{GetForegroundWindow, MB_ICONERROR, MessageBoxW, SW_SHOWNORMAL},
+        WindowsAndMessaging::{
+            ASFW_ANY, AllowSetForegroundWindow, GetForegroundWindow, MB_ICONERROR, MessageBoxW, SW_SHOWNORMAL,
+        },
     },
 };
 use wry::{WebContext, WebView, WebViewBuilder};
@@ -47,7 +49,7 @@ const SIGNS: [&str; 4] = ["ok", "syncing", "attention", "paused"];
 const NOTIFIER: &str = "Trove.App";
 
 enum Do {
-    /// Show the window. With a link, offer to connect with it.
+    /// Show the window. With a link, offer to connect with it, and with a file, show its older versions.
     Show(Option<String>),
     /// The page asked for something: a number for the answer, and the question.
     Ask(u64, Value),
@@ -164,6 +166,10 @@ pub struct App {
     /// Whether the window is open.
     pub visible: AtomicBool,
     updater: Updater,
+    /// The folders whose files have older versions, for the right-click menu.
+    roots: Mutex<Vec<String>>,
+    /// Whether that is in Windows 11's first menu, as [`menu::first`] said the last time.
+    first_menu: Mutex<Option<bool>>,
 }
 
 impl App {
@@ -262,6 +268,52 @@ impl App {
             .is_some_and(|all| all.iter().all(|f| f["state"] != "syncing" && f["up"] == 0 && f["down"] == 0))
     }
 
+    /// Keeps the right-click menu to the files that have older versions.
+    fn mind_menu(&self, roots: Vec<String>) {
+        let mut now = lock(&self.roots);
+        if *now != roots && self.show_menu(&roots) {
+            *now = roots;
+        }
+    }
+    fn show_menu(&self, roots: &[String]) -> bool {
+        *lock(&self.first_menu) = menu::first();
+        std::env::current_exe().is_ok_and(|e| menu::show(&e, roots).is_ok())
+    }
+    /// Puts it into the first menu of Windows 11, which an administrator has to allow, or takes it out.
+    fn set_first_menu(&self, on: bool) -> Result<()> {
+        if on {
+            let a = shared::elevated(&json!({"do": "first_menu"}));
+            if let Some(e) = a["error"]["message"].as_str() {
+                return Err(e.into());
+            }
+        } else {
+            menu::put_back()?;
+        }
+        self.show_menu(&lock(&self.roots));
+        if *lock(&self.first_menu) == Some(on) {
+            return Ok(());
+        }
+        Err(if on {
+            "Windows added it for the administrator and not for you. This only works if your own account may allow it"
+        } else {
+            "Windows kept it"
+        }
+        .into())
+    }
+
+    /// Asks the user's own engine about a file, and the one for everybody if it is in none of the user's folders.
+    fn ask_about_file(&self, v: &Value) -> Value {
+        let a = self.engine(v);
+        if a["error"]["code"] != "not_here" {
+            return a;
+        }
+        let Some(mut b) = App::everyone(v) else { return a };
+        if b["ok"].is_object() {
+            b["ok"]["everyone"] = true.into();
+        }
+        b
+    }
+
     /// What the page can ask for beyond what the engine does.
     fn ask(&self, v: &Value) -> Value {
         let done = |r: Result<()>| match r {
@@ -287,6 +339,21 @@ impl App {
                 let path = inside.and_then(|i| Some(place()?.join(i)));
                 done(path.ok_or("The folder is not there".into()).and_then(|p| reveal(&p)))
             }
+            "versions" | "restore_version" => {
+                let a = self.ask_about_file(v);
+                self.hurry();
+                a
+            }
+            "open_version" => {
+                let mut ask = v.clone();
+                ask["do"] = "copy_version".into();
+                let a = self.engine(&ask);
+                match a["ok"]["path"].as_str() {
+                    Some(p) => done(open(p)),
+                    None => a,
+                }
+            }
+            "first_menu" => done(self.set_first_menu(v["on"] == true)),
             "settings" => done(match v["page"].as_str() {
                 Some("network") => open("ms-settings:network-status"),
                 Some("storage") => open("ms-settings:storagesense"),
@@ -322,6 +389,7 @@ impl App {
                 let mut s = self.status();
                 if s["ok"].is_object() {
                     s["ok"]["update"] = self.updater.json();
+                    s["ok"]["first_menu"] = json!(*lock(&self.first_menu));
                 }
                 s
             }
@@ -386,10 +454,12 @@ fn window(app: &Arc<App>, target: &EventLoopWindowTarget<Do>, web: &mut WebConte
 }
 
 /// Tells the instance that is running already what this one was started for.
-fn hand_over(home: &Path, link: Option<&str>) {
-    if let Some(l) = link {
+fn hand_over(home: &Path, what: Option<&str>) {
+    if let Some(l) = what {
         let _ = config::write_whole(&home.join("open"), l.as_bytes());
     }
+    // Windows lets only the program that somebody just started come to the front.
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     unsafe { SetEvent(wake_event()) };
 }
 fn wake_event() -> *mut core::ffi::c_void {
@@ -413,6 +483,8 @@ fn run() -> Result<()> {
     let quiet = args.iter().any(|a| a == "--background");
     // Anything else that starts with trove: only opens the window, as notifications do.
     let link = args.iter().find(|a| a.starts_with("trove://")).cloned();
+    // A file from the right-click menu.
+    let link = args.iter().position(|a| a == "--versions").and_then(|i| args.get(i + 1).cloned()).or(link);
     let home = config::home();
     config::private_dir(&home)?;
     let alone =
@@ -433,6 +505,8 @@ fn run() -> Result<()> {
         hurry: Default::default(),
         visible: AtomicBool::new(false),
         updater: Updater::default(),
+        roots: Mutex::default(),
+        first_menu: Mutex::default(),
     });
     let reopen = app.updater.begin(&app);
     let a = app.clone();
@@ -469,6 +543,11 @@ fn run() -> Result<()> {
                 }
             };
             let mut answer = answer;
+            let roots = |v: &Value| -> Vec<String> {
+                let all = v["ok"]["roots"].as_array().into_iter().flatten();
+                all.filter_map(|p| p.as_str().map(String::from)).collect()
+            };
+            let mut folders = answer["ok"].is_object().then(|| roots(&answer));
             // Most computers have no such service, so it is looked for less often.
             if shared_line.is_none() && shared_at.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
                 shared_at = Some(Instant::now());
@@ -477,11 +556,15 @@ fn run() -> Result<()> {
             if let Some(l) = &mut shared_line {
                 match l.ask(&ask) {
                     Ok(v) if answer["ok"].is_object() => {
+                        folders.iter_mut().for_each(|f| f.extend(roots(&v)));
                         answer["ok"] = health::combine(answer["ok"].take(), &v["ok"]);
                     }
                     Ok(_) => {}
                     Err(_) => shared_line = None,
                 }
+            }
+            if let Some(f) = folders {
+                a.mind_menu(f);
             }
             a.post(Do::Health(Box::new(answer)));
             let (now, news) = &a.hurry;
@@ -633,11 +716,11 @@ fn run() -> Result<()> {
                     windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(s.window.hwnd() as _)
                 };
                 if let Some(l) = link {
+                    let what = if l.starts_with("trove://") { "pairWith" } else { "versionsOf" };
                     let l = Value::from(l);
                     // The page may not be there yet, so this waits for it.
-                    let js = format!(
-                        "(f => f(f))(f => window.pairWith ? pairWith({l}) : setTimeout(() => f(f), 50))"
-                    );
+                    let js =
+                        format!("(f => f(f))(f => window.{what} ? {what}({l}) : setTimeout(() => f(f), 50))");
                     let _ = s.page.evaluate_script(&js);
                 }
             }
