@@ -136,7 +136,9 @@ pub fn get_self(call: &Call, c: &Connection) -> Result<Value> {
         device_row,
     )?;
     let (codes, recovery) = codes::state(c, &w.key_id)?;
+    let (chosen, group) = look(c, &w.key_id)?;
     Ok(json!({
+        "color": color(&w.key_id, chosen), "group": group,
         "role": standing(&w.scopes), "code_since": codes, "recovery_codes_left": recovery,
         // Servers from before 0.7 have no super admin until somebody makes one.
         "super_admin": superadmin::find(c)?.is_some(),

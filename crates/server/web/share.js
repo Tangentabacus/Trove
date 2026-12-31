@@ -35,7 +35,7 @@ function rights({ list, one, own, whole, download, file }) {
     box.replaceChildren(...[
       ...here.map(row), !here.length && h('p.soft', 'Shared with nobody yet.'),
       over.length > 0 && h('p.small.soft', `Also open to ${over.map(i => `${i.label} (through ${i.path})`).join(', ')}.`),
-      left.length ? h('div.person.new', who, role, may, go) : h('p.small.soft', people.length ? 'Everybody on this server is on the list.' : 'Nobody else has a key on this server yet. Whoever runs it can make one under Keys and computers.'),
+      left.length ? h('div.person.new', who, role, may, go) : h('p.small.soft', people.length ? 'Everybody on this server is on the list.' : 'Nobody else has a key on this server yet. Whoever runs it can make one under Users.'),
       left.length > 0 && about,
     ].filter(Boolean));
   };

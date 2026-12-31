@@ -94,7 +94,7 @@ export function brief(b) {
 }
 
 export async function backup(main, me) {
-  const admin = me.scopes.includes('admin'), box = h('div');
+  const admin = me.scopes.includes('admin'), top = me.top, box = h('div');
   document.title = 'Backup – Trove';
   add(main, h('div.head', h('h1.grow', 'Backup')), box);
   const change = b => b.target.kind === 's3' ? s3(b) : disk(b);
@@ -122,17 +122,17 @@ export async function backup(main, me) {
     b.encrypted && b.open_copy && !p && h('div.note.spaced', h('b', 'There is still a copy that is not encrypted'), h('p', 'It is in the directory trove-backup, beside the new one in trove-backup-encrypted. Anybody who can read that place can read it. Delete it when you no longer need it.')),
     b.left_out > 0 && h('details.spaced', h('summary', `${count(b.left_out, 'file')} could not be read, so the backup has no new copy`), b.examples.map(e => h('p.small.mono', e))),
     admin && !b.restoring && h('div.row.spaced', button('Back up now', () => attempt(() => api('POST', 'backup/run', {}), 'The backup starts in a moment.').then(load), 'main', { disabled: !!p }),
-      button('Change', () => change(b).then(ok => ok && load())),
-      button('Turn off', async () => {
+      top && button('Change', () => change(b).then(ok => ok && load())),
+      top && button('Turn off', async () => {
         if (await confirm('Turn off the backup?', 'No more copies are made. What is in the backup stays there.', 'Turn off') && await attempt(() => api('DELETE', 'backup'), 'Turned off.')) load();
-      })));
+      })), admin && !top && !b.restoring && h('p.small.soft', 'Only the super admin can change it or bring files back.'));
   };
   const start = b => h('div.card', h('h2', 'Keep a second copy of everything'),
     h('p', 'Every night, Trove can copy your files and everything it needs itself to a second place. If the server or its disk dies, you can bring it all back from there.'),
     h('p', 'The copies are ordinary files that any computer can open, unless you choose to encrypt them. Files you replace or delete stay in the backup for a while. After each backup, Trove reads files back to check that they are sound.'),
-    admin ? h('div.row', b.choices.length > 0 && button('Use a disk or share', () => disk(b).then(ok => ok && load()), 'main'), button('Use cloud storage', () => s3(b).then(ok => ok && load()), b.choices.length ? '' : 'main'))
-      : h('p.soft', 'Somebody with an admin key can set it up.'),
-    admin && !b.choices.length && h('div.note.spaced', h('b', 'To use another disk, or a share on another server'), h('p', mount(b.host), ' It then appears here.')));
+    top ? h('div.row', b.choices.length > 0 && button('Use a disk or share', () => disk(b).then(ok => ok && load()), 'main'), button('Use cloud storage', () => s3(b).then(ok => ok && load()), b.choices.length ? '' : 'main'))
+      : h('p.soft', 'The super admin can set it up.'),
+    top && !b.choices.length && h('div.note.spaced', h('b', 'To use another disk, or a share on another server'), h('p', mount(b.host), ' It then appears here.')));
   let last;
   const load = async () => {
     const b = await api('GET', 'backup'), text = JSON.stringify(b);
@@ -149,7 +149,7 @@ export async function backup(main, me) {
         b.encrypted && h('pre', 'docker exec trove /trove-server read-backup --to /data/from-backup "part of the name"'),
         h('p', h('b', 'The whole server: '), `install Trove on any machine, give it the backup${b.encrypted ? ' and its password' : ''}, and choose “Bring a server back” on its first page.`),
         h('p', h('b', 'A disk with folders on it: '), 'put in a new disk, and bring everything back here.'),
-        admin && h('p', button('Bring everything back', () => restore(b)))),
+        top && h('p', button('Bring everything back', () => restore(b)))),
       b.target && h('p.small.soft', b.encrypted ? 'The backup opens only with its password. If you forget it while this server still runs, choose a new one under Change.' : 'Whoever can read the backup can read every file in it, so keep it as safe as the server.'),
       h('details.own', { open }, h('summary', 'I use a backup program of my own'), own));
   };

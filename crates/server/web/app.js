@@ -1,7 +1,9 @@
 // Starts the page: setup, signing in, and moving between views.
-import { api, h, icon, sign, button, session, onSignedOut, toast, words, all } from '/lib.js';
+import { api, h, icon, sign, button, session, onSignedOut, onCodeRequired, linkPeople, toast, words, all } from '/lib.js';
 import { filesView, addFolder } from '/files.js';
-import { health, overview, connect, people, activity, settings } from '/admin.js';
+import { health, overview, connect, activity, settings } from '/admin.js';
+import { users, user, computers } from '/users.js';
+import { askCode, second, known as knownBrowser, remember } from '/code.js';
 import { backup } from '/backup.js';
 import { sharedView } from '/share.js';
 import { uploading } from '/upload.js';
@@ -18,11 +20,22 @@ function name() {
   const s = /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) ? 'iPad' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Windows' : /Mac OS/.test(u) ? 'Mac' : /Linux/.test(u) ? 'Linux' : '';
   return s ? `${b} on ${s}` : b;
 }
-// Trades a key or a one-time code for a token that ends with this tab.
+// Trades a key or a one-time code for a token that ends with this tab. Says whether it went through.
 async function register(secret) {
-  const d = await api('POST', 'devices', { kind: 'browser', name: name() }, { token: secret });
+  const send = code => api('POST', 'devices', { kind: 'browser', name: name(), known_browser: knownBrowser(secret), ...(code && { code }) }, { token: secret });
+  let d;
+  try {
+    d = await send();
+  } catch (e) {
+    if (e.code !== 'code_required' && e.code !== 'code_setup_required') throw e;
+    d = await second(root, e.code === 'code_setup_required', secret, send);
+    if (!d) return false;
+  }
+  remember(d.known_browser);
   session.token = d.token;
+  return true;
 }
+onCodeRequired(askCode);
 
 async function start() {
   const code = /^#code=(trh_\w+)$/.exec(location.hash)?.[1];
@@ -38,6 +51,9 @@ async function start() {
       return status === 'setup_required' ? setup(root, enter) : signIn(root, enter);
     }
     me = await api('GET', 'self');
+    // Until a server has a super admin, its admins may do everything.
+    me.top = me.role === 'super' || (me.role === 'admin' && !me.super_admin);
+    linkPeople(sees('audit.read'));
     // Someone who runs the server can look into every folder. Their own come first.
     folders = (await all('folders')).map(f => ({ ...f, admin: me.scopes.includes('admin'), me: me.key_id }));
     folders.sort((a, b) => !a.role - !b.role);
@@ -54,6 +70,7 @@ async function start() {
   frame();
   listen();
 }
+addEventListener('changed', () => start());
 onSignedOut(() => { hints?.abort(); clearTimeout(due); known = null; start(); });
 
 const sees = scope => me.scopes.includes('admin') || me.scopes.includes(scope);
@@ -69,14 +86,16 @@ function frame() {
   const to = (hash, pic, text, n) => h('a', { href: hash, onclick: close }, icon(pic), h('span.cut', text), n > 0 && h('span.tag.warn', { title: 'Asked for a new key' }, n));
   const brand = () => h('a.brand', { href: '#/' }, h('img', { src: '/icon.svg', alt: '' }), h('span.cut', me.server_name));
   const list = some => some.map(f => to(`#/files/${f.folder_id}`, 'folder', f.name)), others = readable().filter(f => !f.role);
+  const wide = sees('audit.read'), own = folders.filter(f => f.role), top = me.role === 'super';
   side.append(...[
-    brand(), h('h3', 'Folders'), ...list(folders.filter(f => f.role)),
-    sees('folders.create') && button([icon('plus'), 'Add folders'], () => addFolder(me, start), 'plain'),
-    others.length > 0 && h('h3', 'Other people’s folders'), ...list(others),
+    brand(), !top && h('h3', wide ? 'My folders' : 'Folders'), ...list(own),
+    sees('folders.create') && !top && button([icon('plus'), 'Add folders'], () => addFolder(me, start), 'plain'),
     shares.length > 0 && to('#/shared', 'people', 'Shared with me'),
-    binned().length > 0 && to('#/trash', 'trash', 'Deleted files'),
-    h('h3', 'Trove'), sees('audit.read') && to('#/server', 'heart', 'Overview'), sees('audit.read') && to('#/backup', 'copies', 'Backup'), to('#/keys', 'laptop', 'Keys and computers', requests),
-    to('#/activity', 'list', 'Activity'), to('#/settings', 'gear', 'Settings'),
+    binned().length > 0 && !top && to('#/trash', 'trash', 'Deleted files'),
+    h('h3', wide ? 'This server' : 'Trove'), wide && to('#/server', 'heart', 'Overview'), wide && to('#/users', 'people', 'Users', requests), to('#/computers', 'laptop', wide ? 'Computers' : 'Keys and computers'),
+    to('#/activity', 'list', 'Activity'), wide && to('#/backup', 'copies', 'Backup'), to('#/settings', 'gear', 'Settings'),
+    others.length > 0 && h('h3', top ? 'Everybody’s folders' : 'Other people’s folders'), ...list(others),
+    top && button([icon('plus'), 'Add folders'], () => addFolder(me, start), 'plain'), top && binned().length > 0 && to('#/trash', 'trash', 'Deleted files'),
   ].filter(Boolean));
   const foot = h('div.health', { role: 'status' }), small = h('span.health');
   side.append(foot);
@@ -97,7 +116,7 @@ function tell() {
   if (uploading()) return chip('syncing', 'Uploading');
   if (!known) return chip('syncing', 'Checking');
   const n = known.notes.length + known.held.length;
-  if (n) return chip('attention', n === 1 ? 'Something needs your attention' : `${n} things need your attention`, h('a.small', { href: known.held.length ? `#/files/${known.held[0].folder_id}` : sees('audit.read') ? '#/server' : '#/keys' }, 'Show'));
+  if (n) return chip('attention', n === 1 ? 'Something needs your attention' : `${n} things need your attention`, h('a.small', { href: known.held.length ? `#/files/${known.held[0].folder_id}` : sees('audit.read') ? '#/server' : '#/computers' }, 'Show'));
   if (known.syncing) return chip('syncing', `${known.syncing === 1 ? 'A computer is' : `${known.syncing} computers are`} syncing`);
   chip('ok', 'Everything is up to date');
 }
@@ -148,9 +167,11 @@ async function show() {
     } else if (view === 'server') await overview(main, me);
     else if (view === 'backup') await backup(main, me);
     else if (view === 'connect') await connect(main, me, folder && decodeURIComponent(folder).slice(0, 60));
-    else if (view === 'keys' || view === 'computers') await people(main, me, folders);
+    else if (view === 'users' && sees('audit.read')) await (folder ? user(main, me, decodeURIComponent(folder), folders) : users(main, me, folders));
+    else if (view === 'keys' || view === 'computers') await computers(main, me);
     else if (view === 'activity') await activity(main, me, folders, params);
     else if (view === 'settings') await settings(main, me);
+    else if (me.role === 'super') location.replace('#/server');
     else if (usable.length) location.replace(`#/files/${usable[0].folder_id}`);
     else if (shares.length) location.replace('#/shared');
     else main.append(h('div.empty', icon('folder'), h('h1', 'No folder yet'), h('p', sees('folders.create') ? 'Add one to begin.' : 'Ask the person who runs this server to give your key access to a folder.'),

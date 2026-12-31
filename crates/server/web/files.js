@@ -453,7 +453,10 @@ async function details(folder, reload) {
 export async function addFolder(me, done) {
   const admin = me.scopes.includes('admin');
   const library = admin ? await attempt(() => api('GET', 'library')) : null, dirs = library?.items ?? [], more = moreShares(library?.host);
-  const made = [];
+  const made = [], top = me.role === 'super';
+  // An admin can give a new folder to somebody else. The super admin has none of its own.
+  const others = admin ? (await all('people')).filter(p => p.key_id !== me.key_id) : [];
+  const owner = others.length > 0 && h('select', { name: 'owner' }, h('option', { value: '' }, top ? 'Nobody yet' : 'Me'), others.map(p => h('option', { value: p.key_id }, p.label)));
   let adding;
   await dialog(close => {
     const rows = [], go = h('button.button.main', { type: 'submit' }, 'Add'), stop = button('Cancel', () => close());
@@ -485,7 +488,7 @@ export async function addFolder(me, done) {
         r.note.className = 'small soft';
         r.note.textContent = 'Adding…';
         try {
-          made.push(await api('POST', 'folders', { name: r.name(), ...(r.directory && { directory: r.directory }) }));
+          made.push(await api('POST', 'folders', { name: r.name(), ...(r.directory && { directory: r.directory }), ...(owner && owner.value && { owner: owner.value }) }));
           r.made = true;
           r.input.disabled = true;
           if (r.tick) r.tick.disabled = true;
@@ -516,6 +519,7 @@ export async function addFolder(me, done) {
       more && h('details.spaced', h('summary', 'The share I want is not listed'), h('p.small', more)),
       h('b', found.length ? 'New, empty folders' : 'Name'), fresh,
       button([icon('plus'), 'Another new folder'], () => another().focus(), 'plain'),
+      owner && field('Whose are they?', owner, 'The owner can change files and share the folder.'),
       error, h('div.actions', stop, go));
     if (!found.length) setTimeout(() => first.focus());
     return f;
