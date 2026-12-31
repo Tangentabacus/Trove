@@ -227,14 +227,18 @@ async function sheets(e) {
     const to = attr(every(links, 'Relationship').find(r => attr(r, 'Id') === s.id), 'Target') ?? '';
     const doc = await zip.xml(to.startsWith('/') ? to.slice(1) : `xl/${to}`);
     const rows = [], all = doc ? every(doc, 'row') : [];
+    let cut = all.length > ROWS;
     for (const r of all.slice(0, ROWS)) {
-      const n = Math.min(ROWS, Number(attr(r, 'r')) || rows.length + 1) - 1, row = rows[n] = [];
+      // Empty rows are left out of the file, so a row further down can come early.
+      const n = Number(attr(r, 'r')) || rows.length + 1;
+      if (!(n >= 1 && n <= ROWS)) { cut = true; continue; }
+      const row = rows[Math.floor(n) - 1] = [];
       for (const c of r.children) {
         const at = [...(/^[A-Z]+/.exec(attr(c, 'r') ?? '')?.[0] ?? '')].reduce((n, l) => n * 26 + l.charCodeAt(0) - 64, 0) - 1;
         if (at < COLUMNS) row[at < 0 ? row.length : at] = value(c);
       }
     }
-    place.replaceChildren(all.length ? table(Array.from(rows, r => r ?? []), all.length > ROWS) : h('p.soft', 'This sheet is empty.'));
+    place.replaceChildren(all.length ? table(Array.from(rows, r => r ?? []), cut) : h('p.soft', 'This sheet is empty.'));
   };
   const tabs = h('div.row.tabs', list.map(s => button(s.name, x => attempt(() => open(s, x.currentTarget)), 'plain')));
   if (list.length) await open(list[0], tabs.firstChild);

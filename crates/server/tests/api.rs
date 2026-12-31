@@ -563,6 +563,9 @@ async fn an_admin_works_with_all_files() {
     )
     .unwrap();
     drop(c);
+    // It does not matter that the admin is one no longer.
+    let boss_id = boss.get("/api/v1/self").await["key_id"].as_str().unwrap().to_string();
+    sam.patch(&format!("/api/v1/keys/{boss_id}"), json!({"scopes": []})).await;
     w.restart().await;
     until("the first one is gone", || fs::read_dir(&kept).unwrap().count() == 2).await;
     let v = w.admin.get(&w.at(&format!("/entries/{id}/versions"))).await;

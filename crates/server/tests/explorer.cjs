@@ -25,7 +25,7 @@ pack('budget.xlsx', **{
   'xl___rels__workbook--xml--rels': '<Relationships xmlns="x"><Relationship Id="rId1" Target="worksheets/a.xml"/><Relationship Id="rId2" Target="worksheets/b.xml"/></Relationships>',
   'xl__sharedStrings--xml': f'<sst {S}><si><t>Camera</t></si><si><r><t>Second </t></r><r><t>sheet</t></r></si></sst>',
   'xl__styles--xml': f'<styleSheet {S}><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>',
-  'xl__worksheets__a--xml': f'<worksheet {S}><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1"><v>0.30000000000000004</v></c><c r="D1" s="1"><v>46387</v></c></row></sheetData></worksheet>',
+  'xl__worksheets__a--xml': f'<worksheet {S}><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1"><v>0.30000000000000004</v></c><c r="D1" s="1"><v>46387</v></c></row><row r="1000"><c r="A1000"><v>71000</v></c></row><row r="1001"><c r="A1001"><v>71001</v></c></row></sheetData></worksheet>',
   'xl__worksheets__b--xml': f'<worksheet {S}><sheetData><row r="1"><c r="A1" t="s"><v>1</v></c></row></sheetData></worksheet>'})
 P = 'xmlns:p="p" xmlns:a="a" xmlns:r="r"'
 pack('talk.pptx', **{'ppt__presentation--xml': f'<p:presentation {P}><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>',
@@ -144,6 +144,10 @@ const EVIL = '<script>parent.hacked = top.hacked = 1; new Image().src = "/hacked
       'evil.html': 'pre.text:has-text("<script>")', 'evil.svg': '.picture img', 'evil.md': '.page h2:has-text("<script>")', 'people.csv': 'td:text-is("Smith; Jo") + td:text-is("Oslo")',
       'settings.json': 'pre.text:has-text("\\"b\\": [")', 'unknown.xyz': 'pre.text:has-text("plain after all")', 'data.bin': 'pre.text:has-text("AB")', 'old.txt': 'pre.text:has-text("café")', 'wide.txt': 'pre.text:has-text("hello")', 'empty.txt': 'p:has-text("empty")',
     })) await step(`see ${name}`, () => open(name, selector));
+    await step('rows that are too far down', async () => {
+      const t = await open('budget.xlsx', 'tr:has(th:text-is("1000")) td:text-is("71000")');
+      must(!t.includes('71001') && t.includes('Only the beginning'), t.slice(-80));
+    });
     await step('nothing in a file runs', async () => {
       must(!asked.some(u => u.includes('hacked')), 'something was loaded');
       must(await p.evaluate(() => window.hacked === undefined), 'something ran');

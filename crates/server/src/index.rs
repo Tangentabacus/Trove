@@ -202,15 +202,18 @@ pub struct Commit<'t, 'c> {
     pub guard: Option<Guard>,
     /// Whether this is an admin changing files that its key has no role to change.
     as_admin: bool,
+    /// Whether the key is an admin's at all. Kept with each change, because the key may not stay one.
+    by_admin: bool,
 }
 
-/// Whether a key may change files in a folder only because it is an admin's.
-fn only_as_admin(c: &Connection, key: &str, folder: &str) -> Result<bool> {
+/// Whether a key is an admin's, and whether it may change files in a folder only because of that.
+fn admin_rights(c: &Connection, key: &str, folder: &str) -> Result<(bool, bool)> {
     let mut q = c.prepare_cached(
-        "SELECT EXISTS (SELECT 1 FROM key WHERE key_id=?1 AND scopes LIKE '%\"admin\"%') AND NOT EXISTS
+        "SELECT EXISTS (SELECT 1 FROM key WHERE key_id=?1 AND scopes LIKE '%\"admin\"%'), EXISTS
          (SELECT 1 FROM access WHERE key_id=?1 AND folder_id=?2 AND role<>'viewer')",
     )?;
-    Ok(q.query_row([key, folder], |r| r.get(0))?)
+    let (admin, role): (bool, bool) = q.query_row([key, folder], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok((admin, admin && !role))
 }
 
 fn done(status: Status, id: impl Into<String>) -> OpResult {
@@ -244,12 +247,13 @@ impl<'t, 'c> Commit<'t, 'c> {
                 .query_row([], |r| r.get::<_, String>(0))
                 .optional()?
                 .and_then(|v| v.parse().ok());
-        let as_admin = match &tx.who.key_id {
-            Some(k) => only_as_admin(tx.c, k, &folder.id)?,
-            None => false,
+        let (by_admin, as_admin) = match &tx.who.key_id {
+            Some(k) => admin_rights(tx.c, k, &folder.id)?,
+            None => (false, false),
         };
         Ok(Commit {
             as_admin,
+            by_admin,
             tx,
             folder,
             retention_ms: days.unwrap_or(30) * 86_400_000,
@@ -743,6 +747,9 @@ impl<'t, 'c> Commit<'t, 'c> {
             self.tx.who.device_id.as_deref().unwrap_or(crate::db::LIBRARY_DEVICE),
         ])?;
         e.rev = c.last_insert_rowid();
+        if self.by_admin {
+            c.prepare_cached("INSERT INTO admin_change (seq) VALUES (?1)")?.execute([e.rev])?;
+        }
         if self.tx.who.is_library()
             && matches!(kind, ChangeKind::Modify | ChangeKind::Delete)
             && e.kind == Kind::File

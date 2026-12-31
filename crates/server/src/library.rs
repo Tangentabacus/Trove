@@ -543,8 +543,8 @@ impl Worker {
         let rows: Vec<Old> = self.app.db.read(|c| {
             let mut q = c.prepare_cached(
                 "SELECT v.version_id, v.entry_id, c.at, v.superseded_at, v.placed,
-                 EXISTS (SELECT 1 FROM change n JOIN key k USING (key_id) WHERE k.key_id<>v.key_id
-                  AND k.scopes LIKE '%\"admin\"%' AND n.seq=(SELECT min(seq) FROM change WHERE entry_id=v.entry_id
+                 EXISTS (SELECT 1 FROM change n JOIN admin_change USING (seq) WHERE n.key_id<>v.key_id
+                  AND n.seq=(SELECT min(seq) FROM change WHERE entry_id=v.entry_id
                   AND seq>v.seq AND kind IN ('create','modify','restore'))) FROM version v
                  JOIN entry e USING (entry_id) JOIN change c ON c.seq=v.seq
                  WHERE e.folder_id=?1 ORDER BY v.entry_id, v.seq DESC, v.superseded_at DESC",
