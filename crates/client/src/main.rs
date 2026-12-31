@@ -61,8 +61,7 @@ fn main() {
             return;
         }
         ["shared", "remove"] => {
-            let a = shared::act(&json!({"do": "uninstall"}));
-            std::process::exit(i32::from(a["error"].is_object()));
+            std::process::exit(i32::from(shared::remove().is_err()));
         }
         ["shared", "uninstall"] => {
             shared::elevated(&json!({"do": "uninstall"}));

@@ -316,6 +316,17 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 
 **A choice for each folder, off at first.** A media library that people work in all day and a drop place for footage want opposite things. *Simple.*
 
+### D48. What IT deployed is locked
+**Adds**, asked for by the owner, 2026-12-31: on a computer that IT set up, nobody at it changes how Trove works ([client.md §13](client.md#13-computers-that-it-sets-up)).
+
+**Always, without a switch.** Whoever deploys to many computers wants them all alike, and a switch would be one more thing to get wrong. *Simple.*
+
+**In the service, as a list of what is allowed.** Hidden buttons alone would stop nobody who runs a command. Whatever is added to Trove later is refused until somebody puts it on the list. *Secure.*
+
+**For administrators of the computer too.** In many companies people administer their own laptop. They can still break Trove as they can break Windows, but not by a click in Trove. *Simple.*
+
+**The user's own folders are the user's own.** Somebody who installs the ordinary app and connects with a key of their own decides about those. Whether people may install programs is for Windows' own policies. *Simple.*
+
 ### D49. Computers are tied to their security chip
 **Adds**, asked for by the owner, 2026-12-31: once a key was given, the computer proves by itself that it is the right one, and if it cannot, Trove asks for the key again ([keys.md §10](keys.md#10-security-chips)).
 
