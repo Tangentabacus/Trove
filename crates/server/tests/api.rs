@@ -620,6 +620,24 @@ async fn a_file_on_the_move_can_be_read() {
     let r = c.raw("GET", &w.at(&format!("/contents/{}", content.hash)), &[], "").await;
     back.join().unwrap();
     assert_eq!((r.status, &r.body[..]), (200, &b"moving"[..]));
+
+    // A file that was just replaced is known to be an old version a moment before it is known to be in place.
+    let r = w.admin.raw("PUT", &w.at("/files?path=/a.txt"), &[], "old").await.json();
+    let (id, old) = (r["entry"]["entry_id"].as_str().unwrap(), r["entry"]["content_hash"].as_str().unwrap());
+    w.admin.raw("PUT", &w.at(&format!("/files?path=/a.txt&base_content={old}")), &[], "new").await;
+    let placed = "SELECT count(*) FROM version WHERE placed=1";
+    until("the old one is kept", || w.db().query_row(placed, [], |r| r.get::<_, i64>(0)).unwrap() == 1).await;
+    let v = w.admin.get(&w.at(&format!("/entries/{id}/versions"))).await["items"][0]["version_id"].clone();
+    w.db().execute("UPDATE version SET placed=0", []).unwrap();
+    let c = w.db();
+    let back = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(600));
+        c.execute("UPDATE version SET placed=1", []).unwrap();
+    });
+    let at = w.at(&format!("/entries/{id}/content?version_id={}", v.as_str().unwrap()));
+    let r = w.admin.raw("GET", &at, &[], "").await;
+    back.join().unwrap();
+    assert_eq!((r.status, &r.body[..]), (200, &b"old"[..]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
