@@ -5,6 +5,7 @@ use crate::{
     away::{self, Away},
     cloud,
     config::{self, Config, Everyone, Folder, Server, Settings, Top},
+    disk::{Disk, Freed},
     folder::{self, Common, Fix, Handle, Keep, Msg, View},
     health::{self, Since},
     lock,
@@ -162,6 +163,11 @@ pub struct Engine {
     /// Locked for as long as this runs, so that there is only one.
     alone: fs::File,
 }
+
+/// Smaller files give hardly any space back.
+const WORTH_IT: u64 = 4 << 10;
+/// What the window offers to choose from. 0 stands for all.
+const UNUSED_DAYS: [i64; 3] = [30, 7, 0];
 
 pub(crate) type Reply = std::result::Result<Value, (&'static str, String)>;
 
@@ -529,7 +535,11 @@ impl Engine {
                 Ok(s)
             }
             "update" => crate::shared::update_self(self).map(|()| json!({})).map_err(wrong),
-            "rename" | "settle" | "answer" if !self.may_change(v["folder_id"].as_str().unwrap_or("")) => {
+            // Getting a damaged file from the server changes nothing for anybody else.
+            what @ ("rename" | "settle" | "answer" | "mend")
+                if !(what == "mend" && v["theirs"] == true)
+                    && !self.may_change(v["folder_id"].as_str().unwrap_or("")) =>
+            {
                 Err(("forbidden", "You may only look at this folder".into()))
             }
             // What an older version holds is no secret from those who can open the file.
@@ -544,9 +554,8 @@ impl Engine {
                 Err(("forbidden", "You may only look at this folder".into()))
             }
             "restore_version" => self.handle(v),
-            "health" | "sync" | "rename" | "settle" | "answer" | "ignore" | "ignore_nothing" => {
-                self.handle(v)
-            }
+            "health" | "sync" | "rename" | "settle" | "answer" | "mend" | "ignore" | "ignore_nothing"
+            | "check" | "space" | "free_up" => self.handle(v),
             _ => Err(("forbidden", "Only an administrator of this computer can change that".into())),
         }
     }
@@ -611,6 +620,13 @@ impl Engine {
                 Ok(json!({}))
             }
             "ignore" => self.ignore(v),
+            "mend" => {
+                let (path, theirs) = (v["path"].as_str().map(String::from), v["theirs"] == true);
+                self.fix(&text("folder_id"), Fix::Mend { path, theirs })
+            }
+            "check" => self.check(),
+            "space" => self.space(),
+            "free_up" => self.free_up(v["unused_days"].as_i64()),
             "subfolders" => self.subfolders(&text("folder_id"), v["parent"].as_str()),
             "choose_subfolders" => self.choose_subfolders(v),
             "ignore_nothing" => {
@@ -747,7 +763,11 @@ impl Engine {
                 "role": self.shared.role(&f.folder_id), "state": v.state, "reason": v.reason, "cause": v.cause,
                 "issues": issues, "issue_count": v.issues.len(), "reading": v.reading, "synced_at": v.synced_at,
                 "left_out": f.skip.iter().filter(|i| !elsewhere(i)).count(), "files": v.files, "bytes": v.bytes, "up": v.progress.up, "up_bytes": v.progress.up_bytes,
-                "down": v.progress.down, "down_bytes": v.progress.down_bytes,
+                "down": v.progress.down, "down_bytes": v.progress.down_bytes, "on_demand": v.on_demand,
+                "check": {
+                    "running": v.check.running.map(|(done, all)| json!({"done": done, "all": all, "by_hand": v.check.by_hand})),
+                    "last": v.check.last,
+                },
             }));
         }
         let mine =
@@ -1289,6 +1309,82 @@ impl Engine {
             let _ = t.send(Msg::Skip(new));
         }
         Ok(json!({}))
+    }
+
+    /// Compares everything and tries again what failed, and then reads every file that is here.
+    fn check(&self) -> Reply {
+        self.hurry();
+        self.shared.tell(None, || Msg::Now);
+        if lock(&self.folders).is_empty() {
+            return Ok(json!({}));
+        }
+        if self.shared.paused() {
+            return Err(("paused", "Trove is paused. Resume first, and then check".into()));
+        }
+        if !self.shared.online.load(Ordering::Relaxed) {
+            return Err((
+                "offline",
+                "Your server cannot be reached, so there is nothing to compare with".into(),
+            ));
+        }
+        self.shared.tell(None, || Msg::Check);
+        Ok(json!({}))
+    }
+
+    /// The disks of all on-demand folders, with the IDs of the folders.
+    fn lent(&self) -> Vec<(String, Arc<Disk>)> {
+        let all: Vec<(String, Sender<Msg>)> =
+            lock(&self.shared.tells).iter().map(|(id, t)| (id.clone(), t.clone())).collect();
+        let ask = |(id, to): (String, Sender<Msg>)| {
+            let (tell, hear) = mpsc::channel();
+            to.send(Msg::Lend(tell)).ok()?;
+            Some((id, hear))
+        };
+        let asked: Vec<_> = all.into_iter().filter_map(ask).collect();
+        let until = Instant::now() + Duration::from_secs(30);
+        let wait = |(id, hear): (String, mpsc::Receiver<Arc<Disk>>)| {
+            Some((id, hear.recv_timeout(until.saturating_duration_since(Instant::now())).ok()?))
+        };
+        asked.into_iter().filter_map(wait).collect()
+    }
+
+    /// How much space files take that could be online only, by how long they were not used.
+    fn space(&self) -> Reply {
+        let (mut disks, mut sums) = (HashMap::new(), [(0u64, 0u64); 3]);
+        let now = now_ms();
+        for (_, d) in self.lent() {
+            if let (Ok(place), Ok((free, total))) = (d.real.place(), d.real.free_bytes()) {
+                disks.insert(place.0, json!({"free": free, "total": total}));
+            }
+            for (used, size, _) in d.unused(0, WORTH_IT) {
+                for (days, sum) in UNUSED_DAYS.iter().zip(&mut sums) {
+                    if now - used >= days * 86_400_000 {
+                        *sum = (sum.0 + 1, sum.1 + size);
+                    }
+                }
+            }
+        }
+        let unused = UNUSED_DAYS.iter().zip(sums);
+        Ok(json!({
+            "disks": disks.into_values().collect::<Vec<Value>>(),
+            "unused": unused.map(|(d, (n, b))| json!({"days": d, "files": n, "bytes": b})).collect::<Vec<Value>>(),
+        }))
+    }
+
+    /// Makes files online only that were not used for some days. Says `more` if it did not get to the end in
+    /// the time that whoever asked is willing to wait.
+    fn free_up(&self, days: Option<i64>) -> Reply {
+        let days = days.filter(|d| (0..100_000).contains(d));
+        let days = days.ok_or(("invalid", "Say for how many days they were not used".to_string()))?;
+        let until = Instant::now() + Duration::from_secs(60);
+        let mut sum = Freed::default();
+        for (id, d) in self.lent() {
+            let saved = Sql::open_to_read(&self.shared.state_file(&id)).map_err(wrong)?;
+            d.free_unused(days * 86_400_000, WORTH_IT, &saved, until, &mut sum);
+        }
+        let Freed { files, bytes, busy, more } = sum;
+        self.shared.log(format_args!("freed {bytes} bytes of {files} files, because somebody asked for it"));
+        Ok(json!({"files": files, "bytes": bytes, "busy": busy, "more": more && files > 0}))
     }
 
     /// Says nothing more about a problem that the user knows of.

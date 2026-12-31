@@ -4,6 +4,7 @@
 //! [`control`].
 
 pub mod away;
+pub mod checkup;
 pub mod cloud;
 pub mod config;
 pub mod control;

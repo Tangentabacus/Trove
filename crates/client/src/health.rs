@@ -722,7 +722,7 @@ fn group(d: &Folder, issue: &str, detail: &str, all: &[&Issue]) -> Problem {
         "disk_full" => (
             "This computer’s disk is nearly full".to_string(),
             format!("There is no room for {who}. Free some space, and Trove goes on by itself."),
-            vec![ask("Free up space", json!({"do": "settings", "page": "storage"})), again()],
+            vec![view("Free up space…", "space"), again()],
             true,
         ),
         "file_busy" => (
@@ -773,6 +773,24 @@ fn group(d: &Folder, issue: &str, detail: &str, all: &[&Issue]) -> Problem {
             vec![ignore, show],
             false,
         ),
+        "damaged" => {
+            let mend = |label, theirs: bool| {
+                let path = if n == 1 { Some(&all[0].path) } else { None };
+                ask(label, json!({"do": "mend", "folder_id": d.id, "path": path, "theirs": theirs}))
+            };
+            (
+                format!("{who} may be damaged on this computer"),
+                format!(
+                    "What is in {} changed although no program saved {}, which happens when a disk begins to fail. Your server has {} as {} should be. If a program of yours changes files without a trace, as some encrypted containers do, keep what is here.",
+                    is("it", "them"),
+                    is("it", "them"),
+                    is("it", "them"),
+                    is("it", "they")
+                ),
+                vec![mend("Get it from the server", true), mend("Keep what is here", false), show],
+                true,
+            )
+        }
         "too_large" => {
             (format!("{who} {} too large to sync", is("is", "are")), ending(detail), vec![ignore, show], true)
         }
@@ -986,6 +1004,7 @@ mod tests {
             "server_refused",
             "too_large",
             "read_only",
+            "damaged",
         ]
         .map(|i| file(i, "x:y.txt", "Why"))
         .into();
@@ -1008,10 +1027,10 @@ mod tests {
         let none = BTreeSet::new();
         let h = look(&facts(0, &v, &none), &mut since);
         let all = h["problems"].as_array().unwrap();
-        assert_eq!((all.len(), &h["title"]), (15, &json!("15 things need your attention")));
+        assert_eq!((all.len(), &h["title"]), (16, &json!("16 things need your attention")));
         assert_eq!(all[2]["title"], "Did you mean to delete 1,200 files from Files?");
         let ids: BTreeSet<&str> = all.iter().map(|p| p["id"].as_str().unwrap()).collect();
-        assert_eq!(ids.len(), 15);
+        assert_eq!(ids.len(), 16);
         for p in all {
             assert!(!p["actions"].as_array().unwrap().is_empty(), "{p:#}");
             assert!(

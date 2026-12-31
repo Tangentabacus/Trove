@@ -257,6 +257,18 @@ async fn deleted_on_the_server() {
     let part = a.map("Desktop", "Home/Desktop").await;
     has(&a.at("Desktop/x.txt"), "x", || a.status()).await;
     a.settled().await;
+    // A check-up only counts what belongs here, and finds nothing wrong with the rest.
+    write(w.files().join("Home/other.txt"), "not here");
+    let last = |c: &Computer| c.status()["folders"][0]["check"]["last"].clone();
+    let checked = async |c: &Computer, after: i64| {
+        c.ask(json!({"do": "check"})).await;
+        until("it was checked", || last(c)["ended"].as_i64().is_some_and(|t| t > after)).await;
+        let r = last(c);
+        assert_eq!((&r["fixed"], &r["damaged"], &r["waiting"]), (&json!(0), &json!(0), &json!(0)), "{r}");
+        (r["ended"].as_i64().unwrap(), r["files"].clone())
+    };
+    let (first, files) = checked(&a, 0).await;
+    assert_eq!(files, 1);
     let home = Config::load(&a.dir.0.join("home")).unwrap();
     let id = home.folders[0].top.as_ref().unwrap().id.clone();
     w.admin.delete(&format!("/api/v1/folders/{}/entries/{id}?recursive=true", w.folder)).await;
@@ -268,8 +280,11 @@ async fn deleted_on_the_server() {
     write(a.at("Desktop/new.txt"), "new");
     a.restart().await;
     until("it still says so", || gone(&a)).await;
+    a.ask(json!({"do": "check"})).await;
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     assert_eq!(fs::read(a.at("Desktop/x.txt")).unwrap(), b"x");
+    let check = a.status()["folders"][0]["check"].clone();
+    assert_eq!((&check["running"], &check["last"]["ended"]), (&Value::Null, &json!(first)));
     assert!(!w.files().join("Home/Desktop").exists());
     let button = a.status()["health"]["problems"][0]["actions"][0]["ask"].clone();
     assert_eq!(button, json!({"do": "put_back", "folder_id": part}));
@@ -277,4 +292,5 @@ async fn deleted_on_the_server() {
     has(&w.files().join("Home/Desktop/new.txt"), "new", || a.status()).await;
     has(&w.files().join("Home/Desktop/x.txt"), "x", || a.status()).await;
     a.settled().await;
+    assert_eq!(checked(&a, first).await.1, 2);
 }

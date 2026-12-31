@@ -3,6 +3,7 @@
 use std::{
     io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 /// The name that people know this computer by.
@@ -69,7 +70,7 @@ pub fn other_sync(path: &Path) -> Option<&'static str> {
 }
 
 #[cfg(windows)]
-pub use os::{autostart, console, keep_awake, on_mains, personal};
+pub use os::{autostart, console, idle_for, keep_awake, on_mains, personal};
 
 #[cfg(windows)]
 mod os {
@@ -95,10 +96,14 @@ mod os {
                 ES_CONTINUOUS, ES_SYSTEM_REQUIRED, GetSystemPowerStatus, SYSTEM_POWER_STATUS,
                 SetThreadExecutionState,
             },
+            SystemInformation::GetTickCount,
         },
-        UI::Shell::{
-            FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
-            FOLDERID_Videos, SHGetKnownFolderPath,
+        UI::{
+            Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+            Shell::{
+                FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
+                FOLDERID_Videos, SHGetKnownFolderPath,
+            },
         },
     };
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -174,6 +179,15 @@ mod os {
         unsafe {
             let mut s: SYSTEM_POWER_STATUS = zeroed();
             GetSystemPowerStatus(&mut s) == 0 || s.ACLineStatus != 0
+        }
+    }
+
+    /// For how long nobody has touched the keyboard or the mouse, if that can be known.
+    pub fn idle_for() -> Option<Duration> {
+        unsafe {
+            let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+            let ok = GetLastInputInfo(&mut i) != 0;
+            ok.then(|| Duration::from_millis(GetTickCount().wrapping_sub(i.dwTime).into()))
         }
     }
 
@@ -257,10 +271,13 @@ mod os {
     pub fn on_mains() -> bool {
         true
     }
+    pub fn idle_for() -> Option<Duration> {
+        None
+    }
     pub fn console() {}
     pub fn autostart(_: bool) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, "This is only there on Windows so far"))
     }
 }
 #[cfg(not(windows))]
-pub use os::{autostart, console, keep_awake, on_mains, personal};
+pub use os::{autostart, console, idle_for, keep_awake, on_mains, personal};

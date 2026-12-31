@@ -215,7 +215,17 @@ impl App {
         let what = v["do"].as_str().unwrap_or("").to_string();
         if matches!(
             what.as_str(),
-            "sync" | "rename" | "settle" | "answer" | "ignore" | "ignore_nothing" | "update"
+            "sync"
+                | "check"
+                | "space"
+                | "free_up"
+                | "mend"
+                | "rename"
+                | "settle"
+                | "answer"
+                | "ignore"
+                | "ignore_nothing"
+                | "update"
         ) {
             let silent = json!({"error": {"code": "engine", "message": "Trove's service for everyone on this computer does not answer"}});
             return App::everyone(&v).unwrap_or(silent);
@@ -357,6 +367,8 @@ impl App {
             "settings" => done(match v["page"].as_str() {
                 Some("network") => open("ms-settings:network-status"),
                 Some("storage") => open("ms-settings:storagesense"),
+                // This one has the button that runs it.
+                Some("storage_sense") => open("ms-settings:storagepolicies"),
                 _ => Err("There is no such page".into()),
             }),
             "open_web" => {
@@ -400,7 +412,7 @@ impl App {
                 self.hurry();
                 a
             }
-            "sync" if v["everyone"].is_null() => {
+            "sync" | "check" if v["everyone"].is_null() => {
                 App::everyone(v);
                 let a = self.engine(v);
                 self.hurry();
@@ -622,7 +634,7 @@ fn run() -> Result<()> {
                 "open" | "line" => show = Some(None),
                 id => {
                     let ask = match id {
-                        "sync" => json!({"do": "sync"}),
+                        "sync" => json!({"do": "check"}),
                         _ if is_paused => json!({"do": "resume"}),
                         _ => json!({"do": "pause", "minutes": 60}),
                     };

@@ -1,14 +1,15 @@
 //! The folder on disk, with a memory of what was read. Large files are read in the background, so that
 //! they never hold up the small ones.
 
-use crate::lock;
+use crate::{lock, store::Sql};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicI64, AtomicU64, Ordering},
     },
+    time::Instant,
 };
 use trove_core::hash::{Content, Hash};
 use trove_engine::{
@@ -27,8 +28,21 @@ pub struct Disk {
     news: Condvar,
     /// Nothing could be freed the last time, so it waits until then, in ms.
     full_until: AtomicI64,
+    /// Files that must stay as they are, because they differ from what the server has.
+    spared: Mutex<HashSet<String>>,
     /// How many files were read, to tell progress from standstill.
     pub reads: AtomicU64,
+}
+
+/// What [`Disk::free_unused`] did.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Freed {
+    pub files: u64,
+    pub bytes: u64,
+    /// Files that a program had open.
+    pub busy: u64,
+    /// There was no time for all.
+    pub more: bool,
 }
 
 #[derive(Default)]
@@ -47,6 +61,7 @@ impl Disk {
             queue: Mutex::default(),
             news: Condvar::new(),
             full_until: AtomicI64::new(0),
+            spared: Mutex::default(),
             reads: AtomicU64::new(0),
         }
     }
@@ -81,10 +96,8 @@ impl Disk {
             return;
         }
         let _one = lock(&ONE);
-        let mut all = self.real.freeable();
-        // What is in use would only have to come back. Tiny files give no space.
-        all.retain(|(used, size, _)| *used < now - 600_000 && *size >= 64 << 10);
-        all.sort_unstable();
+        // Tiny files give no space.
+        let all = self.unused(0, 64 << 10);
         let mut gained = 0;
         for (_, size, path) in all {
             if free() >= want {
@@ -97,6 +110,38 @@ impl Disk {
         if gained == 0 {
             self.full_until.store(now + 1_800_000, Ordering::Relaxed);
         }
+    }
+
+    /// The files that may be freed and were not used for some time, in ms: when that was, their size, and where
+    /// they are. The ones that were not used for the longest time come first.
+    pub fn unused(&self, unused_for: i64, smallest: u64) -> Vec<(i64, u64, String)> {
+        let mut all = self.real.freeable();
+        // What is in use would only have to come back.
+        let before = trove_core::time::now_ms() - unused_for.max(600_000);
+        let spared = lock(&self.spared);
+        all.retain(|(used, size, path)| *used < before && *size >= smallest && !spared.contains(path));
+        all.sort_unstable();
+        all
+    }
+    /// Makes those files online only, until it is too late. Only what the server has, by all that is known here.
+    pub fn free_unused(&self, unused_for: i64, smallest: u64, saved: &Sql, until: Instant, sum: &mut Freed) {
+        for (_, size, path) in self.unused(unused_for, smallest) {
+            if Instant::now() > until {
+                sum.more = true;
+                return;
+            }
+            // The system's mark says this already. But this is about the only copy that is here.
+            if !saved.is_safe(&path).unwrap_or(false) {
+                continue;
+            }
+            match self.real.free(&path) {
+                Ok(_) => (sum.files, sum.bytes) = (sum.files + 1, sum.bytes + size),
+                Err(_) => sum.busy += 1,
+            }
+        }
+    }
+    pub fn spare(&self, paths: HashSet<String>) {
+        *lock(&self.spared) = paths;
     }
 
     /// Whether a file waits to be read in the background, or is being read.
@@ -142,7 +187,7 @@ impl Disk {
 
     fn read_now(&self, path: &str) -> io::Result<(Stat, Content)> {
         let before = self.real.stat(path)?.ok_or(io::ErrorKind::NotFound)?.stat;
-        let f = self.real.open_file(path)?;
+        let f = self.real.open_unnoticed(path)?;
         let c = Content::read(Stoppable { f, disk: self })?;
         match self.real.stat(path)? {
             Some(m) if m.stat.same_times(&before) && c.size == before.size => {}

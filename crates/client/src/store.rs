@@ -106,6 +106,9 @@ impl Sql {
         }
         c.execute_batch(SCHEMA)?;
         c.pragma_update(None, "user_version", FORMAT)?;
+        Sql::with_skipped(c)
+    }
+    fn with_skipped(c: Connection) -> Result<Sql> {
         let skipped = c
             .prepare("SELECT entry_id FROM skip")?
             .query_map([], |r| r.get(0))?
@@ -159,7 +162,59 @@ impl Sql {
     pub fn open_to_read(path: &Path) -> Result<Sql> {
         let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         c.busy_timeout(std::time::Duration::from_secs(10))?;
-        Ok(Sql { c, skipped: HashSet::new(), top: None })
+        Sql::with_skipped(c)
+    }
+
+    /// What the folder remembers about its check-ups.
+    pub fn checkup(&self) -> Result<Option<String>> {
+        let q = "SELECT value FROM note WHERE name='checkup'";
+        Ok(self.c.query_row(q, [], |r| r.get(0)).optional()?)
+    }
+    pub fn set_checkup(&self, text: &str) -> Result<()> {
+        self.c.execute("INSERT OR REPLACE INTO note VALUES ('checkup', ?1)", [text])?;
+        Ok(())
+    }
+    /// The files here whose ID comes after another one.
+    pub fn files_after(&self, id: &str, most: usize) -> Result<Vec<Base>> {
+        let mut q = self.c.prepare_cached(&format!(
+            "SELECT {BASE} FROM base WHERE entry_id>?1 AND kind='file' ORDER BY entry_id LIMIT ?2"
+        ))?;
+        Ok(q.query_map(params![id, most as i64], base_row)?.collect::<rusqlite::Result<_>>()?)
+    }
+    /// The same for everything that the server has or had.
+    pub fn remote_after(&self, id: &str, most: usize) -> Result<Vec<EntryId>> {
+        let mut q = self
+            .c
+            .prepare_cached("SELECT entry_id FROM remote WHERE entry_id>?1 ORDER BY entry_id LIMIT ?2")?;
+        Ok(q.query_map(params![id, most as i64], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+    /// Whether this computer remembers an entry just as the server tells it, or a later state of it.
+    pub fn knows(&self, c: &Change) -> Result<bool> {
+        let mut q = self.c.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM remote WHERE entry_id=?1 AND (rev>?2 OR (rev=?2 AND parent IS ?3 AND name=?4
+             AND kind=?5 AND content IS ?6 AND deleted=?7)))",
+        )?;
+        let content = c.content_hash.as_ref().map(|h| &h.0[..]);
+        let row = params![c.entry_id, c.rev, c.parent_id, c.name, c.kind.as_str(), content, c.deleted];
+        Ok(q.query_row(row, |r| r.get(0))?)
+    }
+    /// The server's rev of an entry, as far as this computer has heard.
+    pub fn rev(&self, id: &str) -> Result<Option<i64>> {
+        let mut q = self.c.prepare_cached("SELECT rev FROM remote WHERE entry_id=?1")?;
+        Ok(q.query_row([id], |r| r.get(0)).optional()?)
+    }
+    /// Whether the server has the file at a path as this computer has it, so that it can do without its copy.
+    pub fn is_safe(&self, path: &str) -> Result<bool> {
+        let (dir, file) = trove_engine::fs::split(path);
+        let (parent, whole) = trove_engine::touched::nearest(self, dir)?;
+        let b = self.base_child(parent.as_deref(), &name::key(file))?.filter(|b| whole && b.name == file);
+        let Some(b) = b else { return Ok(false) };
+        let same = self.remote(&b.id)?.is_some_and(|r| !r.deleted && r.content == b.content);
+        Ok(same && !self.precious(&b.id)?)
+    }
+    pub fn is_pending(&self, id: &str) -> Result<bool> {
+        let mut q = self.c.prepare_cached("SELECT EXISTS (SELECT 1 FROM pending WHERE entry_id=?1)")?;
+        Ok(q.query_row([id], |r| r.get(0))?)
     }
 
     /// Whether the folder was an on-demand folder the last time.
@@ -414,9 +469,11 @@ impl Store for Sql {
         Ok(q.query_row([h.as_bytes()], |r| r.get(0))?)
     }
     fn precious(&self, id: &str) -> Result<bool> {
-        // A change made directly on the server's disk destroyed what was there, after this was synced.
+        // A change made directly on the server's disk destroyed what was there, after this was synced. Or what
+        // is here is nothing that the server ever named, because the disk altered it.
         let mut q = self.c.prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM base JOIN remote USING (entry_id) WHERE entry_id=?1 AND base.rev<lost_at)",
+            "SELECT EXISTS (SELECT 1 FROM base JOIN remote USING (entry_id) WHERE entry_id=?1 AND (base.rev<lost_at
+             OR (base.content IS NOT NULL AND NOT EXISTS (SELECT 1 FROM content WHERE hash=base.content))))",
         )?;
         Ok(q.query_row([id], |r| r.get(0))?)
     }

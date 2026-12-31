@@ -16,7 +16,10 @@ const HELP: &str = "trove-engine keeps folders of this computer in sync with a T
   create NAME PATH           make a new folder on the server and sync it with a directory here
   remove FOLDER_ID           stop syncing a folder; its files stay
   pause [MINUTES], resume
-  sync                       check everything now
+  sync                       compare everything now, and try again what failed
+  check                      the same, and read every file here to see whether it is as on the server
+  space                      how much space could be freed, by how many days files were not used
+  free DAYS                  make files online only that were not used for so many days
   autostart on|off           start by itself
   disconnect                 forget the server; all files stay, except those that are online only
   everyone status            how it goes with the folders for everybody on this computer
@@ -79,7 +82,9 @@ fn main() {
                 std::process::exit(1);
             }
         },
-        ["status" | "health" | "resume" | "sync" | "disconnect" | "quit" | "places"] => json!({"do": a[0]}),
+        ["status" | "health" | "resume" | "sync" | "check" | "space" | "disconnect" | "quit" | "places"] => {
+            json!({"do": a[0]})
+        }
         ["pair", link] => json!({"do": "pair", "link": link}),
         ["add", id, path] => json!({"do": "add_folder", "folder_id": id, "path": full(path)}),
         ["add", id, path, into] => {
@@ -87,6 +92,7 @@ fn main() {
         }
         ["create", name, path] => json!({"do": "add_folder", "create": name, "path": full(path)}),
         ["remove", id] => json!({"do": "remove_folder", "folder_id": id}),
+        ["free", days] => json!({"do": "free_up", "unused_days": days.parse::<i64>().ok()}),
         ["pause"] => json!({"do": "pause"}),
         ["pause", m] => json!({"do": "pause", "minutes": m.parse::<i64>().unwrap_or(60)}),
         ["autostart", on @ ("on" | "off")] => {

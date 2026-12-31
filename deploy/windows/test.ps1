@@ -27,7 +27,7 @@ function Picture($name) {
 function Until($what, $seconds, [scriptblock] $true_) {
     $end = (Get-Date).AddSeconds($seconds)
     while (-not (& $true_)) {
-        if ((Get-Date) -gt $end) { Picture 'failed'; Status | ConvertTo-Json -Depth 9 | Write-Host; Get-Content "$env:LOCALAPPDATA\Trove\update.log", "$env:LOCALAPPDATA\Trove\update.json" -ErrorAction SilentlyContinue | Write-Host; Get-Process Trove* | Format-Table Name, Id, StartTime | Out-String | Write-Host; if ('Win' -as [type]) { [Win]::Seen() | Write-Host }; throw "Waited $seconds seconds until $what" }
+        if ((Get-Date) -gt $end) { Picture 'failed'; Status | ConvertTo-Json -Depth 9 | Write-Host; Get-Content "$env:LOCALAPPDATA\Trove\update.log", "$env:LOCALAPPDATA\Trove\update.json" -ErrorAction SilentlyContinue | Write-Host; Get-Process Trove* | Format-Table Name, Id, StartTime | Out-String | Write-Host; if ('Win' -as [type]) { [Win]::Seen() | Write-Host }; if ('Windows.Automation.AutomationElement' -as [type]) { try { Words | Write-Host } catch { Write-Host "$_" } }; throw "Waited $seconds seconds until $what" }
         Start-Sleep -Milliseconds 300
     }
     Say $what
@@ -296,6 +296,13 @@ Press ((Health).problems[0].versions | Where-Object path -like '*conflict copy*'
 Until 'the conflict is settled' 60 { (Health).state -eq 'ok' }
 Until 'on the server too' 60 { (wsl -u root -- sh -c 'ls /root/trove/files/Files | grep -c plan').Trim() -eq '1' }
 # The page's buttons are not windows of their own, so this presses one as a screen reader does.
+# What Trove's window says, to find out why something is not there.
+function Words {
+    $ui = [Windows.Automation.AutomationElement]
+    foreach ($w in $ui::RootElement.FindAll('Children', [Windows.Automation.PropertyCondition]::new($ui::NameProperty, 'Trove'))) {
+        $w.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ } | Select-Object -Unique | ForEach-Object { "  says: $_" }
+    }
+}
 function Choose($name) {
     $ui = [Windows.Automation.AutomationElement]
     foreach ($w in $ui::RootElement.FindAll('Children', [Windows.Automation.PropertyCondition]::new($ui::NameProperty, 'Trove'))) {
@@ -345,6 +352,40 @@ Explorer $files 'on-demand'
 # Windows Server never adds the Status column when a folder is shown for the first time.
 if ((Get-Content "$files\.trove\columns" -ErrorAction SilentlyContinue) -notcontains "$files|$(Split-Path $files -Leaf)") { throw 'Trove did not add the Status column' }
 if ((wsl -u root -- sh -c 'sha256sum /root/trove/files/Files/film.mov').Split(' ')[0] -ne $hash) { throw 'The server has something else now' }
+
+Say 'A check-up, and freeing space on request'
+function Checked { (Status).folders | Where-Object folder_id -eq $id | ForEach-Object { $_.check.last } }
+Set-Content "$files\kept.bin" ('k' * 100000) -NoNewline
+Until 'a file to keep is on the server' 60 { (Health).state -eq 'ok' -and (There 'Files/kept.bin').Length -ge 100000 }
+attrib +P -U "$files\kept.bin"
+$given = Online "$files\online only.bin"
+Trove check | Out-Null
+Until 'every file was checked' 120 { (Checked).ended -and -not ((Status).folders | Where-Object { $_.check.running }) }
+Write-Host (Checked | ConvertTo-Json -Compress)
+if ((Checked).damaged -or (Checked).fixed -or -not (Checked).files -or -not (Checked).online) { throw 'The check-up went wrong' }
+if ($given -ne (Online "$files\online only.bin")) { throw 'The check-up downloaded a file' }
+# What was used in the last 10 minutes stays, so these are made older. Only one of them may be freed.
+attrib -P -U "$files\film.mov"
+foreach ($f in 'film.mov', 'kept.bin') { $i = Get-Item "$files\$f"; $i.CreationTime = $i.LastWriteTime = $i.LastAccessTime = (Get-Date).AddDays(-20) }
+function Unused($days) { ((Trove ask '{"do":"space"}' | ConvertFrom-Json).unused | Where-Object days -eq $days).files }
+# Trove reads them again because of the new times, which counts as use.
+Until 'a file that was not used for a week can be freed' 90 { (Get-Item "$files\film.mov").LastAccessTime = (Get-Date).AddDays(-20); (Unused 7) -eq 1 }
+if (Unused 30) { throw 'It offers a file that was used in that time' }
+Start-Process 'trove:show'
+Start-Sleep 4
+Picture '9-checked'
+Until 'the window offers to free space' 30 { Choose 'Free up space…' }
+Start-Sleep 3
+Picture '9-free-up'
+# A press is lost if the page draws itself anew just then. Behind an open question the button can't be found.
+Until 'the question is closed' 30 { if (Choose 'Cancel') { $true } else { Choose 'Free up space…' | Out-Null; $false } }
+Trove space | Write-Host
+Trove free 30 | Write-Host
+if (Online "$files\film.mov") { throw 'It freed a file that was used in that time' }
+Until 'a file that was not used for a week is freed' 60 { Trove free 7 | Write-Host; Online "$files\film.mov" }
+if (Online "$files\kept.bin") { throw 'It freed a file that is always kept' }
+if ((Get-FileHash "$files\film.mov").Hash -ne $hash) { throw 'It came back differently' }
+Until 'all is well after that' 60 { (Health).state -eq 'ok' }
 
 Say 'The right-click menu'
 # What the menu offers for a file, as Windows puts it together, without the marks for the keyboard.
@@ -528,6 +569,8 @@ $sums = @{}
 1..6 | ForEach-Object {
     (New-Object Random $_).NextBytes($part)
     [IO.File]::WriteAllBytes("S:\Videos\$_.mov", $part)
+    # When a file was changed counts as use too.
+    if ($_ -lt 6) { (Get-Item "S:\Videos\$_.mov").LastWriteTime = (Get-Date).AddDays(-$_ - 10) }
     $sums["$_"] = (Get-FileHash "S:\Videos\$_.mov").Hash
 }
 Until 'the videos are on the server' 180 { (wsl -u root -- sh -c 'ls /root/trove/files/Videos | wc -l').Trim() -eq '6' }

@@ -2,7 +2,9 @@
 //! a thread and a database of its own, so that trouble in one is no trouble for the others.
 
 use crate::{
-    Result, cloud,
+    Result,
+    checkup::{self, Damaged},
+    cloud,
     config::{self, Folder},
     demand::Demand,
     disk::Disk,
@@ -70,6 +72,13 @@ pub enum Msg {
     Skip(BTreeSet<EntryId>),
     /// Somebody chose how to settle a problem, and waits to hear whether it worked.
     Fix(Fix, Sender<std::result::Result<(), String>>),
+    /// Somebody wants every file checked now.
+    Check,
+    /// What the check-up of that number has to say.
+    Checked(u64, checkup::News),
+    /// Somebody wants to free space, and needs the folder's disk for that. Nothing comes back if every file
+    /// has to be here.
+    Lend(Sender<Arc<Disk>>),
 }
 
 pub enum Fix {
@@ -77,6 +86,9 @@ pub enum Fix {
     Rename { path: String, name: String },
     /// Ends a conflict, by the ID of its copy. Without one, all of them.
     Settle { copy: Option<EntryId>, keep: Keep },
+    /// Ends the doubt about a file that the disk seems to have altered, or about all of them: takes the
+    /// server's version, or sends the one that is here.
+    Mend { path: Option<String>, theirs: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -132,6 +144,9 @@ pub struct View {
     pub synced_at: Option<i64>,
     pub files: u64,
     pub bytes: u64,
+    pub check: checkup::View,
+    /// Whether files can be online only.
+    pub on_demand: bool,
     /// Where the directory is on the server now that this stands for, if it is not the whole folder.
     pub top: Option<String>,
 }
@@ -325,6 +340,12 @@ struct Open {
     room_at: Instant,
     /// Whether everything the server had to say was heard since the start.
     informed: bool,
+    check: checkup::Notes,
+    check_run: Option<checkup::Run>,
+    /// Somebody asked for one, and it begins as soon as the folder was compared.
+    check_wanted: bool,
+    /// None begins before then.
+    check_at: Instant,
     /// Where the directory is on the server that this stands for, if it is not the whole folder. While it
     /// is not there, nothing happens here, so that the files stay.
     top: Top,
@@ -455,6 +476,9 @@ impl Worker {
                 t = now;
             }
             t = o.tend_later.values().map(|l| l.1).fold(t, Instant::min);
+            if o.check_due() {
+                t = now;
+            }
             if o.demand.is_some() {
                 t = t.min(o.room_at);
             }
@@ -517,6 +541,25 @@ impl Worker {
                 self.open.as_mut().expect("it was open just now").sent.push(p);
             }
             Msg::Nudge | Msg::Skip(_) => {}
+            Msg::Check => {
+                // One that runs by itself may be from yesterday.
+                if o.is_there() && o.check_run.as_ref().is_none_or(|r| !r.by_hand) {
+                    (o.check_run, o.check.now) = (None, None);
+                    (o.check_wanted, o.check_at) = (true, Instant::now());
+                }
+            }
+            Msg::Checked(number, news) => {
+                if o.check_run.as_ref().is_some_and(|r| r.number == number)
+                    && let Err(e) = self.checked(news)
+                {
+                    self.log(format_args!("what a check-up found could not be noted: {e}"));
+                }
+            }
+            Msg::Lend(reply) => {
+                if o.demand.is_some() && o.is_there() {
+                    let _ = reply.send(o.wire.disk.clone());
+                }
+            }
             Msg::Fix(f, reply) => {
                 let done = self.fix(f);
                 if let Err(e) = &done {
@@ -629,6 +672,7 @@ impl Worker {
         })?;
         let now = Instant::now();
         let count = client.saved.count()?;
+        let check = checkup::Notes::read(client.saved.checkup()?);
         // A batch from before the start may have reached the server, or not.
         let sent_before = client.saved.outbox()?.is_some();
         {
@@ -675,6 +719,10 @@ impl Worker {
             tend_later: HashMap::new(),
             room_at: now + Duration::from_secs(20),
             informed: false,
+            check,
+            check_run: None,
+            check_wanted: false,
+            check_at: now + 5 * MINUTE,
             top,
             sent_before,
         })
@@ -772,7 +820,7 @@ impl Worker {
         o.wire.retry(false);
         if let Some(d) = &o.demand {
             d.retry(false);
-            if now >= o.room_at {
+            if now >= o.room_at && o.is_there() {
                 o.room_at = now + MINUTE;
                 d.keep_room();
             }
@@ -791,6 +839,9 @@ impl Worker {
         let all = now >= o.compare_at;
         if now >= o.push_at && (all || !o.marks.is_empty()) {
             return self.compare(all, &role);
+        }
+        if o.check_due() {
+            return self.check();
         }
         // Until everything was compared once, a download could be of something that is here already.
         let due = o.later.values().any(|l| l.1 <= now_ms());
@@ -861,6 +912,10 @@ impl Worker {
         }
         let o = self.open.as_mut().expect("it is open");
         o.top = new;
+        if !o.is_there() {
+            // It goes on when the directory is there again. Until then there is nothing to compare with.
+            (o.check_run, o.check_wanted) = (None, false);
+        }
         Ok(())
     }
 
@@ -872,6 +927,7 @@ impl Worker {
                 // They may wait for something else now.
                 o.waiting.clear();
                 o.later.retain(|_, l| l.0 > 0);
+                o.still_damaged()?;
                 o.apply = true;
             }
             Ok(end)
@@ -1152,10 +1208,15 @@ impl Worker {
                 o.client.revert(&marks, &opt)?
             } else {
                 let (wire, refused, held) = (o.wire.clone(), &o.refused, &o.held);
+                let damaged = &o.check.damaged;
                 let stuck = |op: &Op, path: &str| {
                     // What a held file is called may change meanwhile, but not what is in it or that it is there.
                     let mass = matches!(op, Op::Modify { .. } | Op::Delete { .. });
-                    (mass && held.contains(op.entry_id())) || refused.get(path).is_some_and(|r| r.1 > now)
+                    // Nobody has said yet whether this is a change or damage.
+                    let odd = matches!(op, Op::Modify { data, .. }
+                        if damaged.iter().any(|d| d.id == *op.entry_id() && d.is == data.content_hash));
+                    odd || (mass && held.contains(op.entry_id()))
+                        || refused.get(path).is_some_and(|r| r.1 > now)
                 };
                 let upload = |_: &Arc<Disk>, c: &_, path: &str| wire.offer(c, path);
                 o.client.prepare(&marks, &opt, o.most, stuck, upload)?
@@ -1204,6 +1265,7 @@ impl Worker {
             }
         }
 
+        o.still_damaged()?;
         let t = now_ms();
         if whole {
             // What was asked for the folder as a whole was asked for everything in it.
@@ -1346,6 +1408,100 @@ impl Worker {
         Ok(())
     }
 
+    /// Begins a check-up, or goes on with one that was interrupted.
+    fn check(&mut self) -> Result<()> {
+        let o = self.open.as_mut().expect("it is open");
+        let new = checkup::Report { by_hand: std::mem::take(&mut o.check_wanted), ..Default::default() };
+        let job = checkup::Job {
+            shared: self.shared.clone(),
+            net: self.net.clone(),
+            disk: o.wire.disk.clone(),
+            folder: self.folder.folder_id.clone(),
+            state: self.shared.state_file(&self.folder.key()),
+            top: self.folder.top.as_ref().map(|t| t.id.clone()),
+            tell: self.tell.clone(),
+            total: o.client.saved.count()?.1,
+            due: o.check.next,
+            report: o.check.now.clone().unwrap_or(new),
+        };
+        o.check_run = Some(job.start()?);
+        Ok(())
+    }
+
+    /// Does what follows from the news of a check-up.
+    fn checked(&mut self, news: checkup::News) -> Result<()> {
+        use checkup::News::*;
+        let mut say = None;
+        self.within(|o, _| {
+            let position = o.client.saved.position()?;
+            let mut fixed = 0;
+            match news {
+                At(r) => {
+                    let fixed = o.check.now.take().map_or(0, |n| n.fixed);
+                    o.check.now = Some(checkup::Report { fixed, ..r });
+                }
+                Stopped(r) => {
+                    let fixed = o.check.now.take().map_or(0, |n| n.fixed);
+                    o.check.now = Some(checkup::Report { fixed, ..r });
+                    o.check_run = None;
+                    o.check_at = Instant::now() + 10 * MINUTE;
+                }
+                Outdated(mut all) => {
+                    // The news of the server may have brought some of it meanwhile.
+                    let mut odd = Vec::new();
+                    for c in all.drain(..) {
+                        let same = o.client.saved.rev(&c.entry_id)?.is_some_and(|rev| rev > c.rev);
+                        if !same {
+                            odd.push(c);
+                        }
+                    }
+                    fixed = odd.len();
+                    // It is as if the server had told it just now.
+                    let page = ChangePage { changes: odd, cursor: position.cursor, has_more: false };
+                    o.client.pull(&mut Told(Some(page)), 1)?;
+                }
+                Astray(ids) => {
+                    // While a batch is out, or its result was not heard yet, all kinds of things look wrong.
+                    if o.client.saved.outbox()?.is_none() && seq(&position.cursor) >= position.need {
+                        for id in ids {
+                            if checkup::is_astray(&o.client.saved, &id)? {
+                                o.client.saved.add_pending(&id)?;
+                                fixed += 1;
+                            }
+                        }
+                    }
+                }
+                Damaged(d) => {
+                    say = Some(format!("the disk may have damaged {}", d.path));
+                    o.check.damaged.retain(|x| x.id != d.id);
+                    o.hold_on_to(&d)?;
+                    o.check.damaged.push(d);
+                    o.still_damaged()?;
+                }
+                Done(r) => {
+                    let fixed = o.check.now.take().map_or(0, |n| n.fixed);
+                    o.still_damaged()?;
+                    say = Some(format!(
+                        "checked: {} files are right, {} are online only, {} were changing, {} seem damaged, {fixed} things put right",
+                        r.files, r.online, r.waiting, o.check.damaged.len()
+                    ));
+                    o.check.end(checkup::Report { fixed, ..r });
+                    o.check_run = None;
+                }
+            }
+            if fixed > 0 {
+                o.check.now.get_or_insert_default().fixed += fixed as u64;
+                say = Some(format!("a check-up put {fixed} things right that this computer had wrong"));
+                o.apply = true;
+            }
+            o.client.saved.set_checkup(&serde_json::to_string(&o.check)?)
+        })?;
+        if let Some(s) = say {
+            self.log(s);
+        }
+        Ok(())
+    }
+
     /// Tells the system about items that are as the server has them, for a moment at a time.
     fn tend(&mut self) -> Result<()> {
         let started = Instant::now();
@@ -1356,6 +1512,11 @@ impl Worker {
             while started.elapsed() < Duration::from_secs(1)
                 && let Some((id, new)) = o.tend.pop_front()
             {
+                // The mark would say that the server has this.
+                if o.check.damaged.iter().any(|d| d.id == id) {
+                    o.tend_later.remove(&id);
+                    continue;
+                }
                 match o.client.tend(&id, new)? {
                     Tended::Busy => {
                         let n = o.tend_later.get(&id).map_or(0, |l| l.0);
@@ -1418,6 +1579,8 @@ impl Worker {
                 v.top = Some(p.clone());
             }
             v.synced_at = o.synced_at;
+            v.check = o.check_view();
+            v.on_demand = o.demand.is_some();
         }
         (v.state, v.reason) = if self.shared.paused() {
             ("paused", String::new())
@@ -1457,6 +1620,7 @@ impl Worker {
                 }
                 o.conflicts = Arc::new(o.pairs().map_err(|e| e.to_string())?);
             }
+            Fix::Mend { path, theirs } => self.mend(path.as_deref(), theirs)?,
             Fix::Rename { path, name } => {
                 let name = name.trim().to_string();
                 if !trove_core::name::valid(&name) || !trove_core::name::windows_ok(&name) {
@@ -1479,6 +1643,49 @@ impl Worker {
             }
         }
         Ok(())
+    }
+
+    fn mend(&mut self, path: Option<&str>, theirs: bool) -> std::result::Result<(), String> {
+        if !theirs && self.role().is_some_and(|r| r == "viewer") {
+            return Err("You may only look at this folder, so the file cannot be sent".into());
+        }
+        let mend = |o: &mut Open| -> Result<Vec<Damaged>> {
+            o.still_damaged()?;
+            let (some, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut o.check.damaged)
+                .into_iter()
+                .partition(|d| path.is_none_or(|p| p == d.path));
+            o.check.damaged = rest;
+            for d in some.iter().filter(|_| theirs) {
+                // From now on it counts as what it is: another version than the server's, which is older. So the
+                // server's takes its place as every update does, and this one is kept for 30 days.
+                o.count_as_it_is(d)?;
+                o.later.remove(&d.id);
+            }
+            o.client.saved.set_checkup(&serde_json::to_string(&o.check)?)?;
+            Ok(some)
+        };
+        let some = self.within(|o, _| mend(o)).map_err(|e| e.to_string())?.0;
+        let o = self.open.as_mut().expect("the folder is open");
+        if some.is_empty() {
+            return Err("This was settled already".into());
+        }
+        o.apply = true;
+        let mut failed = None;
+        for d in some.into_iter().filter(|_| !theirs) {
+            // With a new time it is a change like any other. The mark goes first, because it says that the
+            // server has this.
+            let (fs, dir) = (&o.wire.disk, split(&d.path).0);
+            fs.unmark(&d.path);
+            match fs.prepare(&d.path, now_ms(), dir, Some(&d.path)) {
+                Ok(()) => drop(o.touched.add(d.path)),
+                Err(e) => {
+                    failed = Some(words(&e, split(&d.path).1));
+                    o.check.damaged.push(d);
+                }
+            }
+        }
+        o.still_damaged().map_err(|e| e.to_string())?;
+        failed.map_or(Ok(()), Err)
     }
 
     /// Tells the server how it goes, so that it can be seen there too.
@@ -1550,7 +1757,106 @@ fn words(e: &std::io::Error, name: &str) -> String {
     }
 }
 
+/// News that did not come from the server just now.
+struct Told(Option<ChangePage>);
+impl Api for Told {
+    fn list_changes(&mut self, _: &str) -> Option<ChangePage> {
+        self.0.take()
+    }
+    fn submit(&mut self, _: &Batch) -> Option<BatchResponse> {
+        None
+    }
+}
+
 impl Open {
+    /// Whether the server has what this stands for, as far as is known.
+    fn is_there(&self) -> bool {
+        matches!(self.top, Top::All | Top::At(_))
+    }
+    fn check_due(&self) -> bool {
+        self.is_there()
+            && self.compared
+            && self.informed
+            && !self.pull
+            && self.marks.is_empty()
+            && self.check_run.is_none()
+            && Instant::now() >= self.check_at
+            && self.compare_at > Instant::now()
+            && (self.check_wanted || self.check.now.is_some() || now_ms() >= self.check.next)
+    }
+    fn check_view(&self) -> checkup::View {
+        let done = self.check.now.as_ref().map_or(0, |n| n.done);
+        let run = self.check_run.as_ref();
+        checkup::View {
+            running: if self.check_wanted { Some((0, 0)) } else { run.map(|r| (done.min(r.total), r.total)) },
+            by_hand: self.check_wanted || run.is_some_and(|r| r.by_hand),
+            last: self.check.last.clone(),
+        }
+    }
+    /// Takes the mark off a damaged file. Otherwise Windows could free its space before anybody has chosen, and
+    /// what is here would be gone.
+    fn hold_on_to(&mut self, d: &Damaged) -> Result<()> {
+        let Some(b) = self.client.saved.base(&d.id)? else { return Ok(()) };
+        let fs = self.client.fs.clone();
+        if !untouched(&fs, &d.path, &b.stat) {
+            return Ok(());
+        }
+        fs.unmark(&d.path);
+        // That may count as a change to the file, and is none.
+        if let Some(stat) = now_at(&fs, d) {
+            self.client.saved.put_base(Base { stat, ..b })?;
+        }
+        Ok(())
+    }
+    /// From now on, a damaged file counts as what it is: another version than the server's.
+    fn count_as_it_is(&mut self, d: &Damaged) -> Result<()> {
+        if let Some(b) = self.client.saved.base(&d.id)? {
+            let stat = now_at(&self.client.fs, d).unwrap_or_else(|| b.stat.clone());
+            self.client.saved.put_base(Base { content: Some(d.is), stat, ..b })?;
+            self.client.saved.add_pending(&d.id)?;
+        }
+        Ok(())
+    }
+
+    /// Forgets damaged files that were changed, freed or replaced since, and sees that the others stay.
+    fn still_damaged(&mut self) -> Result<()> {
+        // While the directory that this stands for is deleted on the server, all in it seems to be too.
+        if let Some(t) = self.client.saved.top()
+            && self.client.saved.server_path(t)?.is_none()
+        {
+            return Ok(());
+        }
+        let fs = self.client.fs.clone();
+        let mut left = Vec::new();
+        for d in std::mem::take(&mut self.check.damaged) {
+            let saved = &self.client.saved;
+            let Some(b) = saved.base(&d.id)?.filter(|b| b.content == Some(d.content)) else { continue };
+            if !saved.remote(&d.id)?.is_some_and(|r| !r.deleted && r.content == b.content) {
+                // The server's newer version comes anyway, and the one that is here is kept for 30 days.
+                if now_at(&fs, &d).is_some() {
+                    self.count_as_it_is(&d)?;
+                }
+                continue;
+            }
+            let Some(path) = saved.base_path(Some(&d.id))? else { continue };
+            let there = match fs.stat(&path) {
+                Ok(m) => m,
+                Err(_) => {
+                    left.push(d);
+                    continue;
+                }
+            };
+            if there
+                .is_some_and(|m| !m.cloud.online && (m.stat.size, m.stat.mtime_ns) == (d.size, d.mtime_ns))
+            {
+                left.push(Damaged { path, ..d });
+            }
+        }
+        fs.spare(left.iter().map(|d| d.path.clone()).collect());
+        self.check.damaged = left;
+        Ok(())
+    }
+
     /// The conflicts that are not settled yet: a copy, and beside it the file it is a copy of.
     fn pairs(&self) -> Result<Vec<Pair>> {
         let saved = &self.client.saved;
@@ -1660,10 +1966,18 @@ impl Open {
         all.extend(self.refused.values().map(|r| r.2.clone()));
         all.extend(self.wire.issues());
         all.extend(self.demand.iter().flat_map(Demand::issues));
+        let why = "What is in it changed although no program saved it";
+        all.extend(self.check.damaged.iter().map(|d| Issue::new("damaged", &d.path, why)));
         all.sort_by(|a, b| a.path.cmp(&b.path));
         all.dedup_by(|a, b| a.path == b.path && a.issue == b.issue);
         all
     }
+}
+
+/// How a damaged file is now, if it still is the one that was read.
+fn now_at(disk: &Disk, d: &Damaged) -> Option<trove_engine::fs::Stat> {
+    let m = disk.stat(&d.path).ok()??;
+    (!m.cloud.online && (m.stat.size, m.stat.mtime_ns) == (d.size, d.mtime_ns)).then_some(m.stat)
 }
 
 /// In an on-demand folder, puts a file into staging that is online only, if that will do. Files that are

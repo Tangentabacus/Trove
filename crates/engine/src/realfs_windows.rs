@@ -336,6 +336,7 @@ impl RealFs {
     /// Files whose space may be freed: when each was last used (in ms), its size, and where it is.
     pub fn freeable(&self) -> Vec<(i64, u64, String)> {
         let (mut out, mut todo) = (Vec::new(), vec![String::new()]);
+        let now = trove_core::time::now_ms().saturating_mul(10_000).saturating_add(116_444_736_000_000_000);
         while let Some(dir) = todo.pop() {
             // What cannot be listed has nothing to free.
             let _ = self.walk(&dir, |e, name| {
@@ -351,7 +352,9 @@ impl RealFs {
                     if here == 0 {
                         return;
                     }
-                    let used = e.LastAccessTime.max(e.CreationTime);
+                    // Windows does not always note when a file was opened, but it does when it was changed.
+                    let written = if e.LastWriteTime <= now { e.LastWriteTime } else { 0 };
+                    let used = e.LastAccessTime.max(e.CreationTime).max(written);
                     out.push((unix_ns(used) / 1_000_000, here, join(&dir, &name)));
                 }
             });
@@ -436,6 +439,28 @@ impl RealFs {
     }
     pub fn open_file(&self, path: &str) -> io::Result<File> {
         self.at(path, win::FILE_GENERIC_READ, nt::FILE_OPEN, nt::FILE_NON_DIRECTORY_FILE)
+    }
+    /// The same, for reading that nobody asked for. When a file was last used decides whether its space may be
+    /// freed, by Trove and by Storage Sense, so this must not count.
+    pub fn open_unnoticed(&self, path: &str) -> io::Result<File> {
+        let access = win::FILE_GENERIC_READ | win::FILE_WRITE_ATTRIBUTES;
+        let Ok(f) = self.at(path, access, nt::FILE_OPEN, nt::FILE_NON_DIRECTORY_FILE) else {
+            return self.open_file(path);
+        };
+        // -1 means that nothing done through this handle changes that time.
+        let b = win::FILE_BASIC_INFO {
+            CreationTime: 0,
+            LastAccessTime: -1,
+            LastWriteTime: -1,
+            ChangeTime: -1,
+            FileAttributes: 0,
+        };
+        let size = size_of::<win::FILE_BASIC_INFO>() as u32;
+        // Without it, reading still works.
+        unsafe {
+            win::SetFileInformationByHandle(handle(&f), win::FileBasicInfo, (&raw const b).cast(), size)
+        };
+        Ok(f)
     }
     /// Opens for writing at any place, creating the file if needed.
     pub fn open_write(&self, path: &str) -> io::Result<File> {
