@@ -21,14 +21,20 @@ export function ulid(prefix = '') {
 }
 
 export const wait = ms => new Promise(r => setTimeout(r, ms));
-let ended = () => {};
+let ended = () => {}, askCode = async () => false;
 export const onSignedOut = f => { ended = f; };
+// Asks for a code from the phone, and says whether the server took one.
+export const onCodeRequired = f => { askCode = f; };
+// Whether somebody is at the page. What it asks for by itself must not keep the super admin signed in.
+let touched = Date.now();
+for (const e of ['pointerdown', 'pointermove', 'keydown', 'wheel']) addEventListener(e, () => { touched = Date.now(); }, { capture: true, passive: true });
 
 // Calls the API. A change that gets no answer is sent again under the same number, which the server knows.
 export async function api(method, path, body, { token = session.token, raw = false, signal, tries = 3, headers: more } = {}) {
   const headers = { ...more };
   if (token) headers.authorization = `Bearer ${token}`;
   if (method !== 'GET' && token) headers['idempotency-key'] = ulid();
+  if (Date.now() - touched < 60000) headers['x-trove-used'] = '1';
   if (body !== undefined && !(body instanceof Blob)) {
     headers['content-type'] = 'application/json';
     body = JSON.stringify(body);
@@ -45,6 +51,13 @@ export async function api(method, path, body, { token = session.token, raw = fal
     }
     if (r.ok) return raw ? r : r.json();
     const f = new Failure(r.status, (await r.json().catch(() => null))?.error);
+    // It has not been done yet, so with a code it is asked for again, as something new.
+    if (f.code === 'code_required' && token && token === session.token && path !== 'self/code/confirm') {
+      if (!await askCode()) throw new Failure(403, { code: 'no_code', message: 'Nothing was changed, because there was no code.' });
+      headers['idempotency-key'] = ulid();
+      n = 0;
+      continue;
+    }
     if (r.status === 401 && token && token === session.token) { session.token = null; ended(); }
     if (r.status >= 502 && r.status !== 507 && n < tries && !f.code) { await wait(n * 700); continue; }
     throw f;
@@ -235,7 +248,8 @@ let wasm;
 export const rust = () => wasm ??= WebAssembly.instantiateStreaming(fetch('/trove.wasm')).then(m => m.instance.exports);
 // A key that was just made: the only time it can be seen.
 export function newKey(made, about) {
-  const text = `Trove key for ${made.label}\n\nKey: ${made.secret}\nServer: ${location.origin}\n\nTo connect a computer, open Trove there and enter the address of the server.\nOr choose “I have a link” and paste this: ${made.pairing_link}\n\nAnyone who has this key can use it. Keep it like a password.\n`;
+  const use = !made.pairing_link ? 'Sign in with it in a browser at that address, together with a code from the phone.' : `To connect a computer, open Trove there and enter the address of the server.\nOr choose “I have a link” and paste this: ${made.pairing_link}`;
+  const text = `Trove key for ${made.label}\n\nKey: ${made.secret}\nServer: ${location.origin}\n\n${use}\n\nAnyone who has this key can use it. Keep it like a password.\n`;
   return [
     about && h('p', about),
     h('code.secret.mono', made.secret),

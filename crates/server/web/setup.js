@@ -21,7 +21,7 @@ export function setup(root, finished) {
         }
         go.disabled = false;
       },
-    }, h('img.logo', { src: '/icon.svg', alt: '' }), h('div.steps', { role: 'img', 'aria-label': `Step ${n} of 6` }, Array.from({ length: 6 }, (_, i) => h(`i${i < n ? '.on' : ''}`))),
+    }, h('img.logo', { src: '/icon.svg', alt: '' }), h('div.steps', { role: 'img', 'aria-label': `Step ${n} of 7` }, Array.from({ length: 7 }, (_, i) => h(`i${i < n ? '.on' : ''}`))),
     h('h1', title), body, error, h('div.actions', back ? button('Back', back) : h('span'), go));
     root.replaceChildren(h('div.center', f));
     f.querySelector('input:not([type=radio])')?.focus();
@@ -102,6 +102,14 @@ export function setup(root, finished) {
     newKey(made, 'This key is you. You sign in with it, now and on other computers. It is shown only this once, so save it somewhere safe, such as a password manager.'),
     h('p.small.soft.spaced', 'Computers that sync do not keep your key. Each gets a pass of its own when you connect it, which is the next step.'),
     h('label.row', h('input', { type: 'checkbox', required: true }), 'I have saved the key'),
+  ], { text: 'Continue', run: top });
+
+  // A second key, for running the server. Most people need it only now and then.
+  const top = () => page(7, 'The key of the super admin', [
+    h('p', 'Every Trove server has a super admin. It has no files. It decides who is an admin, and changes the backup and what protects the server. You are an admin yourself, so day to day you do not need it.'),
+    newKey({ label: 'the super admin', secret: made.super_admin_key }, 'Save this key apart from your own, or print it and lock it away. It is shown only this once.'),
+    h('p.small.soft.spaced', 'The first time you sign in with it, you add your phone. From then on it takes the key and a code from the phone.'),
+    h('label.row', h('input', { type: 'checkbox', required: true }), 'I have saved the key of the super admin'),
   ], { text: 'Continue', run: () => {
     if (!location.hash.startsWith('#/connect')) history.replaceState(null, '', '#/connect');
     return finished(made.secret);
@@ -132,9 +140,9 @@ function lost(root, finished) {
         },
       }, field('Your name', h('input', { name: 'name', required: true, maxlength: '100', autocomplete: 'name' })), error,
       h('div.actions', button('Back', back), h('button.button.main', { type: 'submit' }, 'Ask for a new key'))),
-      h('details.spaced', h('summary', 'I run this server, and nobody has an admin key'),
-        h('p.small', 'On the machine that runs it, enter this. It prints a new admin key, and nothing else changes:'), h('pre', 'docker exec trove /trove-server new-admin-key'),
-        h('p.small.soft', 'Without Docker: trove-server new-admin-key. Then sign in with it and choose “Replace the key” for the one that was lost.')));
+      h('details.spaced', h('summary', 'I run this server, and nobody can help me'),
+        h('p.small', 'On the machine that runs it, enter this. It prints a new key for the super admin and asks for a new phone. No file and no other user changes:'), h('pre', 'docker exec trove /trove-server recover-super-admin'),
+        h('p.small.soft', 'Without Docker: trove-server recover-super-admin. Then sign in with it, open Users, and choose “Replace the key” for the one that was lost.')));
     root.querySelector('input').focus();
   };
   const wait = async () => {

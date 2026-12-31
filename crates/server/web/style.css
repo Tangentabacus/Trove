@@ -231,7 +231,6 @@ a.who:hover { text-decoration: underline; }
 .item.plot .count { text-align: right; color: var(--soft); font-size: .87rem; }
 .item[class*="who-"] .icon.folder { color: var(--who); }
 .dots { display: flex; gap: .25rem; }
-.dots .dot { width: .65rem; height: .65rem; border-radius: 50%; background: var(--who); }
 .found .item { grid-template-columns: 1.6rem minmax(0, 1fr) 10rem 8.5rem 5rem 2.6rem; border-left: 4px solid var(--who, transparent); }
 .found .name { padding: .2rem 0 0; }
 .place { display: block; text-decoration: none; }
@@ -282,3 +281,17 @@ textarea.editor:focus-visible { outline-offset: -2px; }
   .desk .item, .found .item { grid-template-columns: 1.6rem minmax(0, 1fr) auto 2.6rem; } .desk .by, .found .by { display: none; }
 }
 .note.owner .who, .whose .who, .by .who, .can .who { vertical-align: bottom; }
+.dot { display: inline-block; width: .7rem; height: .7rem; border-radius: 50%; flex: none; background: var(--who, var(--soft)); }
+h1 .who > i { width: 1.1rem; height: 1.1rem; }
+.user { display: grid; grid-template-columns: minmax(0, 1fr) 7rem 9rem 2.6rem; align-items: center; gap: .8rem; padding: .55rem .9rem; border-top: 1px solid var(--line); }
+.user:first-child { border-top: 0; }
+.user .who { font-weight: 600; }
+.group { margin-bottom: 1.2rem; }
+.group > .row { margin-bottom: .4rem; min-height: 2.4rem; }
+.swatches { display: flex; flex-wrap: wrap; gap: .5rem; }
+.swatches input { appearance: none; width: 2rem; height: 2rem; border-radius: 50%; background: var(--who); cursor: pointer; margin: 0; }
+.swatches input:checked { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--who); }
+.qr { display: block; width: 13rem; height: 13rem; margin: 0 auto 1rem; background: #fff; border-radius: 10px; }
+.digits { font-size: 1.3rem; letter-spacing: .1em; }
+form.row select { width: auto; flex: 0 1 14rem; }
+@media (max-width: 760px) { .user { grid-template-columns: minmax(0, 1fr) 2.6rem; } .user > span.small { display: none; } }
