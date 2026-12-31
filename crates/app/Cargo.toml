@@ -4,6 +4,7 @@ description = "The Trove window and the icon next to the clock"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license-file.workspace = true
 build = "build.rs"
 
 [[bin]]
