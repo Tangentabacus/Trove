@@ -64,7 +64,21 @@ impl Updater {
         Ok(())
     }
     pub fn always(&self, app: &App, on: bool) -> Result<()> {
+        app.settle("auto_update", on)?;
         self.change(app, |s| s.always = on)
+    }
+    /// Does as the user said on another computer. The background program keeps that in step.
+    fn agree(&self, app: &App) {
+        let (mine, all) = (lock(&self.settings).always, app.setting("auto_update"));
+        let done = match all {
+            Some(on) if on != mine => self.change(app, |s| s.always = on),
+            // From before it was shared.
+            None if mine => app.settle("auto_update", true),
+            _ => Ok(()),
+        };
+        if let Err(e) = done {
+            log(app, &format!("cannot keep the choice about updates: {e}"));
+        }
     }
 
     /// Starts the installer, which stops this program and starts the new one. So this only returns if
@@ -162,6 +176,7 @@ impl Updater {
         loop {
             // Whoever updated the app wants the same version for everybody on this computer.
             service.look();
+            self.agree(app);
             let now = now_ms();
             // The second part is for a clock that was set back.
             if now >= next || next > now + DAY {
@@ -212,6 +227,9 @@ impl Updater {
 
     fn offer(&self, app: &App, u: &Update) {
         let Some((yes, always)) = question(&u.version) else { return };
+        if always && let Err(e) = app.settle("auto_update", true) {
+            log(app, &format!("cannot tell the other computers: {e}"));
+        }
         let saved = self.change(app, |s| {
             s.always |= always;
             if !yes {

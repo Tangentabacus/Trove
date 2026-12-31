@@ -227,9 +227,13 @@ impl Engine {
         // Apart from the minder, because this may have to wait for the disk or for somebody's own choice.
         if !e.shared.everyone {
             let w = Arc::downgrade(&e);
-            std::thread::Builder::new().name("new folders".into()).spawn(move || {
+            std::thread::Builder::new().name("follower".into()).spawn(move || {
+                let mut later: Option<Instant> = None;
                 while let Some(e) = w.upgrade() {
                     e.welcome();
+                    if later.is_none_or(|t| t <= Instant::now()) {
+                        later = (!e.agree()).then(|| Instant::now() + Duration::from_secs(30));
+                    }
                     drop(e);
                     std::thread::sleep(Duration::from_millis(500));
                 }
@@ -700,7 +704,7 @@ impl Engine {
             "paused": paused, "paused_until": (paused && c.paused_until < i64::MAX).then_some(c.paused_until),
             "folders": folders, "available": available, "news": self.shared.news.json(50),
             "computer": system::computer_name(), "health": health, "moving": moving,
-            "settings": c.settings, "away": self.away(&c),
+            "settings": c.settings, "same_settings": me["settings"].is_object().then_some(!c.own_settings), "away": self.away(&c),
             "speed": self.shared.speed.load(Ordering::Relaxed),
         })
     }
@@ -759,6 +763,7 @@ impl Engine {
                 c.server = Some(server);
                 if !same {
                     c.known = None;
+                    c.unsent.clear();
                 }
             })
             .map_err(wrong)?;
@@ -1154,25 +1159,41 @@ impl Engine {
         Ok(self.status())
     }
 
-    /// Turns one of the settings on or off.
+    /// Turns one of the settings on or off, here and on the user's other computers.
     fn set(&self, name: &str, on: Option<bool>) -> Reply {
         let _one = lock(&self.changing);
         let on = on.ok_or(("invalid", "Say whether it should be on or off".to_string()))?;
-        let mut s = self.shared.settings();
-        let old = s.clone();
-        match name {
-            "storage_sense" => s.storage_sense = on,
-            "notifications" => s.notifications = on,
-            "keep_awake" => s.keep_awake = on,
-            "new_folders" => s.new_folders = on,
-            _ => return Err(("invalid", format!("There is no setting \"{name}\""))),
-        }
-        if s == old {
+        if name == "same_settings" {
+            // Whoever joins the others takes what they have.
+            self.shared.save(|c| (c.own_settings, c.unsent) = (!on, BTreeSet::new())).map_err(wrong)?;
             return Ok(json!({}));
         }
+        let mut s = self.shared.settings();
+        if !s.put(name, on) {
+            return Err(("invalid", format!("There is no setting \"{name}\"")));
+        }
+        self.apply(s, Some(name))?;
+        Ok(json!({}))
+    }
+
+    /// Goes by other settings from now on. `mine` is the one that somebody changed on this computer.
+    fn apply(&self, s: Settings, mine: Option<&str>) -> std::result::Result<(), (&'static str, String)> {
+        let old = self.shared.settings();
+        if s == old {
+            return Ok(());
+        }
+        for n in Settings::NAMES.iter().filter(|n| s.get(n) != old.get(n)) {
+            self.shared.log(format_args!("{n} is {}", if s.get(n) == Some(true) { "on" } else { "off" }));
+        }
         let frees = s.storage_sense != old.storage_sense;
-        self.shared.save(|c| c.settings = s).map_err(wrong)?;
-        self.shared.log(format_args!("{name} is {}", if on { "on" } else { "off" }));
+        self.shared
+            .save(|c| {
+                c.settings = s;
+                if !c.own_settings && !self.shared.everyone {
+                    c.unsent.extend(mine.map(String::from));
+                }
+            })
+            .map_err(wrong)?;
         if frees {
             // Windows learns about it when a folder is opened.
             let all = lock(&self.shared.config).folders.clone();
@@ -1180,7 +1201,60 @@ impl Engine {
                 self.reopen(&f.folder_id, |_| Ok(()))?;
             }
         }
-        Ok(json!({}))
+        Ok(())
+    }
+
+    /// Keeps the settings the same on all of the user's computers (docs/client.md §12). The latest change of
+    /// each one counts. Returns whether the server took everything.
+    fn agree(&self) -> bool {
+        if !self.shared.online.load(Ordering::Relaxed) {
+            return true;
+        }
+        let theirs = lock(&self.shared.me)["settings"].clone();
+        let c = lock(&self.shared.config).clone();
+        // An older server does not know them.
+        if c.own_settings || !theirs.is_object() {
+            return true;
+        }
+        let given = |n: &str| theirs["values"][n].as_bool();
+        let usual = Settings::default();
+        // What somebody changed before the server knew any settings counts too.
+        let ours =
+            |n: &&&str| c.unsent.contains(**n) || (given(n).is_none() && c.settings.get(n) != usual.get(n));
+        if let Some(n) = Settings::NAMES.iter().find(ours) {
+            let (Ok(net), Some(on)) = (self.net(), c.settings.get(n)) else { return true };
+            let answer = net.call("PUT", &format!("/api/v1/self/settings/{n}"), &json!({ "on": on }));
+            let Ok(now) = answer else { return false };
+            let _one = lock(&self.changing);
+            let mut me = lock(&self.shared.me);
+            // Unless this is about another server by now.
+            if self.net().is_ok_and(|n| Arc::ptr_eq(&n, &net)) && me.is_object() {
+                me["settings"] = now;
+                drop(me);
+                let sent = |c: &mut Config| {
+                    if c.settings.get(n) == Some(on) {
+                        c.unsent.remove(*n);
+                    }
+                };
+                return self.shared.save(sent).is_ok();
+            }
+            return true;
+        }
+        let differs = |n: &&str| given(n).is_some_and(|on| c.settings.get(n) != Some(on));
+        if !Settings::NAMES.iter().any(differs) {
+            return true;
+        }
+        let _one = lock(&self.changing);
+        // Both may have changed while this waited.
+        let theirs = lock(&self.shared.me)["settings"].clone();
+        let c = lock(&self.shared.config).clone();
+        let mut s = c.settings.clone();
+        for n in Settings::NAMES.iter().filter(|n| !c.own_settings && !c.unsent.contains(**n)) {
+            if let Some(on) = theirs["values"][n].as_bool() {
+                s.put(n, on);
+            }
+        }
+        self.apply(s, None).is_ok()
     }
 
     /// The user moved a folder, and says where it is now.
@@ -1313,7 +1387,10 @@ impl Engine {
         *lock(&self.key) = None;
         // The settings are about this computer, whatever server comes next.
         self.shared
-            .save(|c| *c = Config { settings: c.settings.clone(), ..Config::default() })
+            .save(|c| {
+                *c =
+                    Config { settings: c.settings.clone(), own_settings: c.own_settings, ..Config::default() }
+            })
             .map_err(wrong)?;
         self.shared.away.log_out();
         self.connect().map_err(wrong)?;
@@ -1397,7 +1474,7 @@ fn answers(net: &Net) -> bool {
 
 /// Asks the server who we are and what we may use.
 fn look_up(shared: &Shared, net: &Net) -> std::result::Result<(), Fail> {
-    let me = net.call("GET", "/api/v1/self", &Value::Null)?;
+    let mut me = net.call("GET", "/api/v1/self", &Value::Null)?;
     let text = |v: &Value| v.as_str().map(String::from);
     let names: HashMap<String, String> = me["access"]
         .as_array()
@@ -1427,7 +1504,14 @@ fn look_up(shared: &Shared, net: &Net) -> std::result::Result<(), Fail> {
             }
         });
     }
-    *lock(&shared.me) = me;
+    let mut old = lock(&shared.me);
+    let version = |v: &Value| v["settings"]["version"].as_i64();
+    // Two answers may overtake each other, and the older one must not undo what somebody just changed.
+    if version(&old) > version(&me) && old["key_id"] == me["key_id"] && me["settings"].is_object() {
+        me["settings"] = old["settings"].take();
+    }
+    *old = me;
+    drop(old);
     shared.tell(None, || Msg::Nudge);
     Ok(())
 }

@@ -297,8 +297,11 @@ Windows only so far. `Trove.exe` looks for a new release half a minute after it 
 
 **Settings** in the window has a switch for each of these, and nothing else. All but the last are on until somebody turns them off.
 
+**They are the same on all of a person's computers.** A change on one is on the others within seconds, or as soon as they are on again. The server keeps them with the key. If two computers change the same setting, the later change to reach the server counts. A setting that was changed before the server knew any goes to the others too, unless one of them was first.
+
 | Switch | Off means |
 |---|---|
+| Same settings on all my computers | This computer keeps settings of its own, and its changes stay here. Turned on again, it takes the ones of the others |
 | Work with Storage Sense | No file becomes online only unless somebody asks for it (§7) |
 | Notify me when something needs my attention | No notifications. The icon and the window still show problems |
 | Keep this computer awake while files are syncing | It sleeps when Windows says so, and transfers go on afterwards |
@@ -307,4 +310,6 @@ Windows only so far. `Trove.exe` looks for a new release half a minute after it 
 
 **Away from home** is there too, once the server offers it. It is a sign-in and no switch ([away.md](away.md)).
 
-The first four are in `config.json` under `settings`, and survive disconnecting from a server. A switch earns its place only if people would reasonably want both positions. That is why there is none for starting at sign-in: a computer that quietly stopped syncing is the failure this client exists to prevent (§1).
+Some things always belong to one computer: which folders and subfolders it syncs and where they are, pausing, signing in for away from home, and problems that somebody chose to ignore. The service for everyone who uses a computer (§3) takes no part.
+
+The settings are in `config.json` under `settings`, and survive disconnecting from a server. Whether to update automatically is also in `update.json`, which the window's program goes by. Server 0.4.0 and older cannot keep settings, so each computer then has its own, and the first switch is not shown. A switch earns its place only if people would reasonably want both positions. That is why there is none for starting at sign-in: a computer that quietly stopped syncing is the failure this client exists to prevent (§1).

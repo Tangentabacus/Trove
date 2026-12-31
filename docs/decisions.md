@@ -266,6 +266,17 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 
 **A new place, not a conversion.** Encrypting what is there would leave a mix whenever it breaks off, and for a while no backup that is whole.
 
+### D44. New folders and settings follow the person
+**Adds**, asked for by the owner, 2026-12-31: a folder that is added on the server comes to the person's computers by itself, and the app's settings are the same on all of them ([client.md §7](client.md#7-choosing-what-is-on-this-computer), [§12](client.md#12-settings)).
+
+**Only new folders, once.** The computer remembers which folders it has heard of. Without that, one that somebody stopped would come back, and an update would bring everything that was left out on purpose. *Simple.*
+
+**Never into something that is there.** The first window may join a directory with a server folder because the user sees it. What happens by itself takes an empty place. *Durable.*
+
+**Settings by name, without their meaning.** The server keeps a name with on or off for each key. A new switch in the app then needs no new server. Each change has a version, so that an answer that was overtaken cannot undo it. *Simple.*
+
+**One switch to opt out.** A small laptop and a large desktop may want different settings for freeing space. One switch for the whole computer is easier to understand than one beside each setting. *Simple.*
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.

@@ -101,8 +101,45 @@ pub fn get_self(call: &Call, c: &Connection) -> Result<Value> {
     Ok(json!({
         "key_id": w.key_id, "label": w.key_label, "scopes": w.scopes, "access": access_of(c, &w.key_id)?,
         "device": device, "server_name": call.app.config().server_name, "version": env!("CARGO_PKG_VERSION"),
-        "away": crate::away::address(c)?,
+        "away": crate::away::address(c)?, "settings": settings_of(c, &w.key_id)?,
     }))
+}
+
+fn settings_of(c: &Connection, key: &str) -> Result<Value> {
+    let mut q =
+        c.prepare_cached("SELECT name, \"on\", version FROM key_setting WHERE key_id=?1 ORDER BY name")?;
+    let all = q.query_map([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let (mut values, mut version) = (Map::new(), 0);
+    for s in all {
+        let (name, on, v): (String, bool, i64) = s?;
+        values.insert(name, on.into());
+        version = version.max(v);
+    }
+    Ok(json!({"version": version, "values": values}))
+}
+
+/// Remembers one setting of the app for all computers of the calling key.
+pub fn put_setting(call: &Call, tx: &mut Tx) -> Result<Value> {
+    let (key, name, on) = (&call.who().key_id, call.need("name"), call.flag("on"));
+    if name.is_empty() || name.len() > 40 || !name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+        return Err(ApiError::invalid("A setting's name has up to 40 letters from a to z and underscores"));
+    }
+    let before = settings_of(tx.c, key)?;
+    let values = before["values"].as_object().expect("it was made just now");
+    if values.get(name).is_some_and(|v| *v == on) {
+        return Ok(before);
+    }
+    if values.len() >= 100 && !values.contains_key(name) {
+        return Err(ApiError::invalid("There are too many settings already"));
+    }
+    // The clock keeps it growing also after the server went back to a backup.
+    let version = tx.now.max(before["version"].as_i64().unwrap_or(0) + 1);
+    tx.c.execute(
+        "INSERT INTO key_setting VALUES (?1,?2,?3,?4) ON CONFLICT DO UPDATE SET \"on\"=?3, version=?4",
+        params![key, name, on, version],
+    )?;
+    tx.fx.settings.insert(key.clone());
+    settings_of(tx.c, key)
 }
 
 pub fn list_keys(_: &Call, c: &Connection) -> Result<Value> {

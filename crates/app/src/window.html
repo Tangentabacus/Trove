@@ -535,6 +535,11 @@ const settings = s => {
   };
   const engine = name => on => ask('set', { name, on });
   show('settings', h('h1', 'Settings'),
+    s.same_settings !== null && s.same_settings !== undefined && choice('Same settings on all my computers', 'What you change here changes on your other computers too. If this is off, this computer keeps settings of its own.', s.same_settings, async on => {
+      await ask('set', { name: 'same_settings', on });
+      // The others' settings are here in a moment.
+      if (on) { await wait(1500); await tick(true); if (view === 'settings') settings(status); }
+    }),
     choice('Work with Storage Sense', 'Windows may make files online only that you have not opened for a while, and Trove does so when the disk is nearly full. They stay on your server, still show in File Explorer, and come back when you open them. If this is off, files only leave this computer when you choose “Free up space” yourself.',
       s.settings.storage_sense, engine('storage_sense'), button('Open Storage Sense in Windows', () => ask('settings', { page: 'storage' }), 'plain')),
     choice('Notify me when something needs my attention', 'The icon next to the clock shows it either way.', s.settings.notifications, engine('notifications')),

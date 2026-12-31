@@ -23,6 +23,10 @@ pub struct Config {
     /// Folders of the server that this computer has heard of. Only others are new, and come here by
     /// themselves (docs/client.md §7). `None` until the first look, which finds what was there already.
     pub known: Option<BTreeSet<String>>,
+    /// Settings that were changed here, and that the server has not heard of yet.
+    pub unsent: BTreeSet<String>,
+    /// The settings of this computer are its own, and not the ones of all the user's computers.
+    pub own_settings: bool,
     /// Whether this computer has joined the server's private network, to reach it from anywhere.
     pub away: bool,
     /// The user has seen that this is possible, and does not want to hear it again.
@@ -43,10 +47,47 @@ pub struct Settings {
     pub keep_awake: bool,
     /// Folders that are new on the server come here without being asked for.
     pub new_folders: bool,
+    /// Whether the window's program installs every update without asking. `None` if nobody ever said, or only
+    /// that program knows.
+    pub auto_update: Option<bool>,
+}
+impl Settings {
+    /// All of them, by the names that the window and the server use.
+    pub const NAMES: [&str; 5] =
+        ["storage_sense", "notifications", "keep_awake", "new_folders", "auto_update"];
+
+    pub fn get(&self, name: &str) -> Option<bool> {
+        match name {
+            "storage_sense" => Some(self.storage_sense),
+            "notifications" => Some(self.notifications),
+            "keep_awake" => Some(self.keep_awake),
+            "new_folders" => Some(self.new_folders),
+            "auto_update" => self.auto_update,
+            _ => None,
+        }
+    }
+    /// Returns whether there is such a setting.
+    pub fn put(&mut self, name: &str, on: bool) -> bool {
+        match name {
+            "storage_sense" => self.storage_sense = on,
+            "notifications" => self.notifications = on,
+            "keep_awake" => self.keep_awake = on,
+            "new_folders" => self.new_folders = on,
+            "auto_update" => self.auto_update = Some(on),
+            _ => return false,
+        }
+        true
+    }
 }
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { storage_sense: true, notifications: true, keep_awake: true, new_folders: cfg!(windows) }
+        Settings {
+            storage_sense: true,
+            notifications: true,
+            keep_awake: true,
+            new_folders: cfg!(windows),
+            auto_update: None,
+        }
     }
 }
 

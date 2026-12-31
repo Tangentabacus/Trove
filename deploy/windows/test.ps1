@@ -191,6 +191,19 @@ Rename-Item "$files\Letters" 'Post'
 Until 'a renamed folder is renamed there' 60 { (There 'Files/Post/Grüße.txt') -match 'from the server' }
 Until 'so is a file that only changed case' 60 { (There 'Files/Report.txt') -match 'draft' }
 
+Say 'A folder that is added on the server comes by itself'
+$photos = (Api POST folders @{ name = 'Photos' }).folder_id
+wsl -u root -- sh -c "head -c 20000000 /dev/urandom > /root/trove/files/Photos/a.raw"
+$new = "$env:USERPROFILE\Trove\Photos"
+Until 'it is here, with its files' 60 { Test-Path "$new\a.raw" }
+if (-not (Online "$new\a.raw")) { throw 'Its files were downloaded although nobody opened them' }
+if ((Get-FileHash "$new\a.raw").Hash -ne (wsl -u root -- sha256sum /root/trove/files/Photos/a.raw).Split(' ')[0]) { throw 'Its file cannot be opened' }
+Trove remove $photos | Out-Null
+Start-Sleep 3
+if ((Status).folders | Where-Object folder_id -eq $photos) { throw 'It came back although it was stopped' }
+Start-Sleep 2
+Picture '6-not-here'
+
 Say 'A file that is in use, a large one and many small ones'
 Set-Content "$files\locked.txt" 'locked' -NoNewline
 $lock = [IO.File]::Open("$files\locked.txt", 'Open', 'ReadWrite', 'None')
