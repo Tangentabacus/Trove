@@ -19,7 +19,10 @@ FIXED = {
     'musl (in the programs for Linux)': 'musl.txt',
     'Microsoft WebView2 loader (in the Windows app)': 'webview2-loader.txt',
 }
-MIT = (ROOT / 'deploy/licences/rust-std.txt').read_text().split('\n\n', 1)[1].split('\n-- ')[0]
+# Published without a licence file or a copyright notice, which nobody here should make up.
+BARE = {'webview2-com', 'webview2-com-sys'}
+MIT = (ROOT / 'deploy/licences/rust-std.txt').read_text().split('\n-- ')[0]
+MIT = MIT[MIT.index('Permission'):].strip()
 
 
 def run(*args, cwd=ROOT, **env):
@@ -48,9 +51,9 @@ def crates():
             continue
         found = texts(Path(p['manifest_path']).parent, p['license'])
         if not found:
-            if 'MIT' not in (p['license'] or ''):
-                sys.exit(f'{key[0]} has no licence text. Add one by hand.')
-            found = [f"Copyright (c) {', '.join(p['authors']) or 'the authors of ' + key[0]}\n\n{MIT[MIT.index('Permission'):].strip()}"]
+            if key[0] not in BARE or p['license'] != 'MIT':
+                sys.exit(f'{key[0]} has no licence text. Look for it at {p["repository"]}, and add it by hand.')
+            found = [f'The package names the MIT licence, and has no copyright notice of its own. It comes from\n{p["repository"]}\n\n{MIT}']
         yield f'{key[0]} {key[1]}', p['license'], found
 
 
