@@ -1286,11 +1286,13 @@ async fn a_check_puts_mistaken_beliefs_right() {
         a.has(n, n.as_bytes()).await;
     }
     a.settled().await;
-    // By some mistake, this computer never heard of one file, and takes another one for settled.
+    // By some mistake, this computer never heard of one file, takes another one for settled, and has the wrong
+    // name for the third.
     a.stop().await;
     let db = state(&a);
     db.execute_batch(
-        "DELETE FROM remote WHERE name='one.txt'; DELETE FROM base WHERE name IN ('one.txt', 'two.txt');",
+        "DELETE FROM remote WHERE name='one.txt'; DELETE FROM base WHERE name IN ('one.txt', 'two.txt');
+         UPDATE remote SET name='wrong.txt' WHERE name='three.txt';",
     )
     .unwrap();
     drop(db);
@@ -1301,7 +1303,7 @@ async fn a_check_puts_mistaken_beliefs_right() {
     assert!(!a.at("one.txt").exists() && !a.at("two.txt").exists());
     a.ask(json!({"do": "check"})).await;
     let r = checked(&a, 0).await;
-    assert_eq!(r["fixed"], 2, "{r}");
+    assert_eq!(r["fixed"], 3, "{r}");
     a.has("one.txt", b"one.txt").await;
     a.has("two.txt", b"two.txt").await;
     a.settled().await;
@@ -1309,6 +1311,7 @@ async fn a_check_puts_mistaken_beliefs_right() {
     a.ask(json!({"do": "check"})).await;
     let r = checked(&a, after).await;
     assert_eq!((&r["fixed"], &r["files"]), (&json!(0), &json!(3)), "{r}");
+    assert!(a.at("three.txt").exists() && !a.at("wrong.txt").exists());
     assert!(w.files().join("one.txt").exists() && w.files().join("two.txt").exists());
 
     // Nothing can be freed where every file has to be here, and nothing can be checked without a server.

@@ -250,14 +250,8 @@ impl Work {
             };
             let mut odd = Vec::new();
             for c in page.changes.into_iter().filter(|c| c.rev <= heard) {
-                let same = match (saved.rev(&c.entry_id)?, saved.remote(&c.entry_id)?) {
-                    // What this computer has may be newer than the page.
-                    (Some(rev), Some(r)) => {
-                        rev > c.rev || rev == c.rev && r.deleted == c.deleted && r.content == c.content_hash
-                    }
-                    _ => false,
-                };
-                if !same {
+                // What this computer has may be newer than the page.
+                if !saved.knows(&c)? {
                     odd.push(c);
                 }
             }
