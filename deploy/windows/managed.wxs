@@ -21,6 +21,8 @@
     <Property Id="LINK" Secure="yes" Hidden="yes" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPNOREPAIR" Value="1" />
+    <!-- Intune and msiexec /x still remove it. Windows' list of apps has no button for that. -->
+    <Property Id="ARPNOREMOVE" Value="1" />
     <Property Id="ARPPRODUCTICON" Value="trove.ico" />
     <Icon Id="trove.ico" SourceFile="$(var.Icon)" />
     <Binary Id="Engine" SourceFile="$(var.Programs)\trove-engine.exe" />

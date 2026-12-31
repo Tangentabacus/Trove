@@ -61,7 +61,7 @@ fn talk(engine: &Engine, mut s: TcpStream, secret: &str, anyone: bool) -> Result
         }
         let answer = match serde_json::from_str::<Value>(&line) {
             Ok(v) if anyone => engine.handle_anyone(&v),
-            Ok(v) => engine.handle(&v),
+            Ok(v) => engine.handle_owner(&v),
             Err(e) => Err(("invalid", format!("That is not JSON: {e}"))),
         };
         let answer = match answer {

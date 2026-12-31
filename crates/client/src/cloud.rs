@@ -48,7 +48,7 @@ mod other {
     pub fn windows_frees(_: &Path) -> Option<bool> {
         None
     }
-    pub fn attach(_: &Path, _: &str, _: &str, _: bool, _: Arc<dyn Source>) -> io::Result<Root> {
+    pub fn attach(_: &Path, _: &str, _: &str, _: bool, _: bool, _: Arc<dyn Source>) -> io::Result<Root> {
         Err(io::ErrorKind::Unsupported.into())
     }
     pub fn detach(_: &Path, _: &str) -> io::Result<()> {
@@ -182,7 +182,7 @@ mod windows_side {
         if name.eq_ignore_ascii_case(PROVIDER) { name.into() } else { format!("{PROVIDER} - {name}").into() }
     }
 
-    fn register(dir: &Path, folder: &str, name: &str, frees: bool) -> windows::core::Result<()> {
+    fn register(dir: &Path, folder: &str, name: &str, frees: bool, pins: bool) -> windows::core::Result<()> {
         let id = root_id(folder)
             .map_err(|e| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e.to_string()))?;
         let (title, icon, version) = (title(name), icon(), HSTRING::from(VERSION));
@@ -192,6 +192,7 @@ mod windows_side {
             && i.DisplayNameResource().is_ok_and(|n| n == title)
             && i.IconResource().is_ok_and(|n| n == icon)
             && i.Version().is_ok_and(|n| n == version)
+            && i.AllowPinning().is_ok_and(|p| p == pins)
         {
             return Ok(());
         }
@@ -212,7 +213,7 @@ mod windows_side {
         i.SetPopulationPolicy(wp::StorageProviderPopulationPolicy::AlwaysFull)?;
         i.SetInSyncPolicy(wp::StorageProviderInSyncPolicy::PreserveInsyncForSyncEngine)?;
         i.SetHardlinkPolicy(wp::StorageProviderHardlinkPolicy::None)?;
-        i.SetAllowPinning(true)?;
+        i.SetAllowPinning(pins)?;
         i.SetShowSiblingsAsGroup(false)?;
         wp::StorageProviderSyncRootManager::Register(&i)
     }
@@ -265,15 +266,16 @@ mod windows_side {
     }
 
     /// Makes a directory an on-demand folder, if it is not one yet, and answers for it from now on. `frees`
-    /// is whether Windows may free files by itself.
+    /// is whether Windows may free files by itself. `pins` is whether Explorer offers to keep files here.
     pub fn attach(
         dir: &Path,
         folder: &str,
         name: &str,
         frees: bool,
+        pins: bool,
         source: Arc<dyn Source>,
     ) -> io::Result<Root> {
-        if let Err(e) = register(dir, folder, name, frees) {
+        if let Err(e) = register(dir, folder, name, frees, pins) {
             source.log(&format!("File Explorer does not take the folder: {e}"));
             if !registered(dir) {
                 register_plainly(dir, folder, frees)?;
