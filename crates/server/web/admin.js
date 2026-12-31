@@ -1,6 +1,6 @@
 // Everything about the server itself: health, computers, people, activity and settings.
 import { brief } from '/backup.js';
-import { api, all, enc, Failure, h, add, icon, sign, button, toast, attempt, dialog, confirm, form, field, menu, query, size, count, moment, ago, newKey, copy, session, save } from '/lib.js';
+import { api, all, enc, Failure, h, add, icon, sign, button, toast, attempt, dialog, confirm, form, field, menu, query, size, count, moment, ago, newKey, copy, session, save, loading } from '/lib.js';
 import { holds, question } from '/rewind.js';
 
 const title = (main, text, ...more) => { document.title = `${text} – Trove`; add(main, h('div.head', h('h1.grow', text), ...more)); };
@@ -39,8 +39,8 @@ const two = f => (f.issues ?? []).filter(i => i.issue === 'conflict').map(i => [
 const problems = s => s.problems.map(p => [p.serious ? 'bad' : 'warn', [p.text, p.detail && h('div.small.soft', p.detail)]]);
 
 export async function overview(main, me) {
+  title(main, me.server_name);
   const { status: s, notes, held } = await health(me);
-  title(main, s.server_name);
   for (const f of s.indexing_folders) notes.push(['', `Trove is still reading ${f}.`]);
   if (s.backup.restoring && !s.backup.restoring.error) notes.push(['', [brief(s.backup), ' ', h('a', { href: '#/backup' }, 'Show')]]);
   if (me.scopes.includes('admin')) {
@@ -293,8 +293,12 @@ export async function activity(main, me, folders, params) {
   let turn = 0;
   const load = async before => {
     const mine = ++turn;
-    if (!before) list.replaceChildren(h('p.empty.small', 'Looking…'));
-    const v = await attempt(() => api('GET', `events${path({ limit: 100, before })}`));
+    const v = await attempt(() => loading(api('GET', `events${path({ limit: 100, before })}`), () => {
+      if (mine !== turn) return;
+      if (before) return more;
+      list.replaceChildren();
+      return list;
+    }));
     if (!v || mine !== turn) return;
     if (!before) list.replaceChildren();
     list.append(...v.items.map(e => h('div.event', h('time.small.soft', { title: e.at }, moment(e.at)), h('details', h('summary', h('span', { class: e.result === 'failed' || e.result === 'denied' ? 'bad' : '' }, e.message)), h('pre', JSON.stringify(e, null, 1))),
@@ -307,12 +311,9 @@ export async function activity(main, me, folders, params) {
 
 export async function settings(main, me) {
   title(main, 'Settings');
-  if (me.scopes.includes('admin') || me.scopes.includes('audit.read') || me.scopes.includes('config.write')) {
-    const c = await api('GET', 'config').catch(() => null);
-    if (c) add(main, serverSettings(c, me.scopes.includes('admin') || me.scopes.includes('config.write')));
-  }
-  if (me.scopes.includes('admin')) add(main, await alerts());
-  if (me.scopes.includes('admin')) add(main, away());
+  const admin = me.scopes.includes('admin'), may = admin || me.scopes.includes('config.write');
+  const [c, told] = await Promise.all([(may || me.scopes.includes('audit.read')) && api('GET', 'config').catch(() => null), admin && alerts()]);
+  add(main, c && serverSettings(c, may), told, admin && away());
   add(main, h('div.card', h('h2', 'You'), h('p', `You are signed in as ${me.label}.`),
     h('p.soft.small', 'Closing this tab signs you out here. Your computers stay connected.'), button([icon('out'), 'Sign out'], async () => {
       // Without keep_added, the computers connected from this page would be cut off too.
@@ -357,7 +358,7 @@ function away() {
   (async () => {
     // Follows along while somebody signs in on another page.
     for (let first = true; first || card.isConnected; first = false) {
-      const v = await api('GET', 'away').catch(() => null);
+      const ask = api('GET', 'away').catch(() => null), v = await (first ? loading(ask, box) : ask);
       if (v && card.isConnected) draw(v);
       await new Promise(r => setTimeout(r, !v || (v.on && (v.state !== 'on' || renewing)) ? 1500 : 10000));
     }

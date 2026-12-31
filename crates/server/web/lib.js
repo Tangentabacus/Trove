@@ -120,6 +120,24 @@ export async function attempt(f, done) {
   }
 }
 
+// Says that something is on its way, if it takes more than a moment. `where` is the element that it goes in, or a
+// function that gives it when the time comes, or gives nothing if there is no need any more.
+export async function loading(work, where) {
+  const e = h(`div.loading${where ? '' : '.over'}`, { role: 'status' }, h('span.spin'), 'Loading…');
+  const slow = setTimeout(() => {
+    const at = where instanceof Function ? where() : where ?? document.body;
+    if (!at) return;
+    at.querySelector(':scope > .loading')?.remove();
+    at.append(e);
+  }, 400);
+  try {
+    return await work;
+  } finally {
+    clearTimeout(slow);
+    e.remove();
+  }
+}
+
 // A dialog. `make(close)` gives its contents; the promise gives what it was closed with.
 export function dialog(make, cls = 'box') {
   return new Promise(done => {
