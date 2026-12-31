@@ -36,6 +36,7 @@ pub fn stream_heads(call: Call, _: Body) -> Later<Response> {
         let who = call.who().clone();
         let app = call.app.clone();
         // `None` once the device may not connect any more.
+        let mine = (who.kind == "sync").then(|| who.key_id.clone());
         let look = move || {
             let (app, who) = (app.clone(), who.clone());
             blocking(move || {
@@ -74,6 +75,8 @@ pub fn stream_heads(call: Call, _: Body) -> Later<Response> {
                         Err(RecvError::Lagged(_)) => {
                             view.0.keys().chain(view.1.keys()).map(|f| event("head", &json!({"folder_id": f}))).collect()
                         }
+                        Ok(Hint::Settings(k)) if mine.as_ref() == Some(&k) => vec![event("access", &json!({}))],
+                        Ok(Hint::Settings(_)) => vec![],
                         Ok(Hint::Away) => vec![event("access", &json!({}))],
                         Ok(Hint::Access) => match look().await {
                             Ok(Some(new)) if new != view => {

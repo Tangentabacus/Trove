@@ -679,7 +679,7 @@ async fn settings_stay() {
     let secret = w.key("Sam's laptop", "editor").await.token;
     let mut c = Computer::new(&w, &secret).await;
     c.settled().await;
-    let all = |a, b, c| json!({"storage_sense": a, "notifications": b, "keep_awake": c});
+    let all = |a, b, c| json!({"storage_sense": a, "notifications": b, "keep_awake": c, "new_folders": cfg!(windows), "auto_update": null});
     assert_eq!(c.status()["settings"], all(true, true, true));
     for name in ["storage_sense", "notifications"] {
         c.ask(json!({"do": "set", "name": name, "on": false})).await;
@@ -697,6 +697,62 @@ async fn settings_stay() {
     // Another server does not change what the user wants here.
     c.ask(json!({"do": "disconnect"})).await;
     assert_eq!(c.status()["settings"], all(false, false, true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_follow_the_user() {
+    let w = World::new().await;
+    let secret = w.key("Sam", "editor").await.token;
+    let set = |name: &str, on: bool| json!({"do": "set", "name": name, "on": on});
+    let is = |c: &Computer, name: &str| c.status()["settings"][name].clone();
+    // One that somebody changed before there was a server counts for all.
+    let mut a = Computer::bare(&w);
+    a.ask(set("keep_awake", false)).await;
+    let link = |v: Value| {
+        let l = v["link"].as_str().unwrap().replace("nas.test", "127.0.0.1");
+        json!({"do": "pair", "link": l.replace(":9443", &format!(":{}", w.addr.port()))})
+    };
+    let sam = w.admin.with(&secret);
+    a.ask(link(sam.post("/api/v1/handoff", json!({"kind": "sync"})).await)).await;
+    let there = async |name: &str| sam.get("/api/v1/self").await["settings"]["values"][name].clone();
+    for _ in 0..100 {
+        if there("keep_awake").await == false {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(there("keep_awake").await, false);
+    let b = Computer::new(&w, &secret).await;
+    until("the second computer has it", || is(&b, "keep_awake") == false).await;
+    // In both directions, and a folder goes on when it was opened again for that.
+    b.ask(set("storage_sense", false)).await;
+    b.ask(set("auto_update", true)).await;
+    until("the first one has them", || is(&a, "storage_sense") == false && is(&a, "auto_update") == true)
+        .await;
+    a.ask(set("storage_sense", true)).await;
+    until("and back", || is(&b, "storage_sense") == true).await;
+    b.settled().await;
+
+    // Somebody else's computer has nothing to do with it.
+    let other = Computer::new(&w, &w.key("Vera", "editor").await.token).await;
+    assert_eq!(is(&other, "keep_awake"), true);
+
+    // A computer that was off gets what changed meanwhile, unless it has settings of its own.
+    a.stop().await;
+    b.ask(set("notifications", false)).await;
+    until("the second one says so", || is(&b, "notifications") == false).await;
+    a.start();
+    until("it caught up", || is(&a, "notifications") == false).await;
+    assert_eq!(a.status()["same_settings"], true);
+    a.ask(set("same_settings", false)).await;
+    a.ask(set("notifications", true)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert_eq!((is(&a, "notifications"), is(&b, "notifications")), (true.into(), false.into()));
+    a.ask(set("same_settings", true)).await;
+    until("it joins the others again", || is(&a, "notifications") == false).await;
+
+    let bad = sam.call("PUT", "/api/v1/self/settings/No%20Name", json!({"on": true})).await;
+    assert_eq!(bad.status, 400);
 }
 
 /// All of them wait for one upload, and none may be forgotten when it is done.

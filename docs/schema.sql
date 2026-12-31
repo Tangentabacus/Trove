@@ -35,6 +35,14 @@ CREATE TABLE IF NOT EXISTS key_request (          -- somebody lost their key; ke
   approved_by TEXT REFERENCES key
 ) WITHOUT ROWID;
 
+CREATE TABLE IF NOT EXISTS key_setting (          -- what a person wants on all their computers; client.md §12
+  key_id  TEXT NOT NULL REFERENCES key,
+  name    TEXT NOT NULL,                          -- only the app knows what it means
+  "on"    INTEGER NOT NULL,
+  version INTEGER NOT NULL,                       -- grows with every change to any setting of the key
+  PRIMARY KEY (key_id, name)
+) WITHOUT ROWID;
+
 CREATE TABLE device (
   device_id    TEXT PRIMARY KEY,
   key_id       TEXT NOT NULL REFERENCES key,

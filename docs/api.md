@@ -94,6 +94,7 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | Operation | Request | Who | Danger | Tool | Event |
 |---|---|---|---|---|---|
 | `get_self` | `GET /api/v1/self` | any | read | yes | `api.called` |
+| `put_setting` | `PUT /api/v1/self/settings/{name}` | any | low | no | `api.called` |
 | `list_keys` | `GET /api/v1/keys` | audit.read | read | yes | `api.called` |
 | `get_key` | `GET /api/v1/keys/{key_id}` | audit.read | read | yes | `api.called` |
 | `create_key` | `POST /api/v1/keys` | admin | high | yes | `key.created` |
@@ -112,7 +113,8 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `revoke_device` | `DELETE /api/v1/devices/{device_id}` | any | high | yes | `device.revoked` |
 | `create_handoff` | `POST /api/v1/handoff` | any | low | no | `api.called` |
 
-- `get_self` returns the key's ID, label and scopes, its folders with roles, the calling device, and `away`: the `address` for other networks, or null.
+- `get_self` returns the key's ID, label and scopes, its folders with roles, the calling device, `away`: the `address` for other networks, or null, and `settings`: the key's app settings as `values`, with a `version` that grows with every change.
+- `put_setting` takes `on`. The server only keeps the settings and does not know what they mean ([client.md §12](client.md#12-settings)).
 - `create_key` takes `label`, `scopes` (default none) and `access`, a list of `{folder_id, role}`. It returns the key, its `secret` and a `pairing_link`. This, `roll_key` and `claim_key` are the only times a secret is shown.
 - `request_key`, `claim_key` and the other three are the way back for somebody who lost their key ([keys.md §3](keys.md#3-lifecycle-of-a-key)). `request_key` takes `name` and returns a `token` and a `code`. `claim_key` takes the `token` and returns `state`: `waiting`, or `approved` with the new `secret`. `approve_key_request` takes `key_id` and the `code`, which `list_key_requests` never shows.
 - `update_key` takes `label` and `scopes`.

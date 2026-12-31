@@ -5,7 +5,7 @@
 //! the syncing, under an account of its own with few rights. In between, [`elevated`] starts this program once
 //! more, as an administrator, for one request that Windows asks the user about.
 
-use crate::{Result, engine::Engine, lock, update};
+use crate::{Result, control::Remote, engine::Engine, lock, update};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -47,6 +47,13 @@ mod other {
 }
 #[cfg(not(windows))]
 pub use other::{act, default_place, dir, elevated, is_private, run_service, serve_request};
+
+/// Whether a folder is on this computer for everybody.
+pub fn has(folder: &str) -> bool {
+    let ask = |d: PathBuf| Remote::open(&d).ok()?.ask(&json!({"do": "status"})).ok();
+    let Some(s) = dir().and_then(ask) else { return false };
+    s["ok"]["folders"].as_array().into_iter().flatten().any(|f| f["folder_id"] == folder)
+}
 
 /// Puts a newer version of this program in its own place, and ends it so that Windows starts the new one.
 /// Anybody may ask for that, because only what the makers of Trove have signed is taken.
