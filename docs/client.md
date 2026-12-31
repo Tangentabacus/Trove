@@ -345,3 +345,13 @@ The server's page makes the line, under **Connect a computer** and **Set up many
 - **Only the service comes with it**: no window and no icon next to the clock. Explorer shows the folders in the sidebar, under **Trove**, and the state of each file. Problems show on the server's page. Somebody who installs the ordinary app as well sees these folders in it.
 - **Removing the package** removes the service and leaves the files that are on the computer. A list in `.trove` inside `root` remembers which directory belonged to which folder, so installing it again goes on with the same ones.
 - **Disk images.** Install the package on each computer and not in an image that is copied. Copies would share one token, and the server would take them for one computer.
+
+### Later: each person's own folders
+
+Not built, and put off by the owner on 2026-12-31. Today the folders on such a computer are the same for everybody. The wish is that somebody signs in to any computer of the team and finds their own Trove folders there too, with nothing to type.
+
+- **Who it is** comes from their Microsoft work account (Entra), as the owner chose. Windows has them signed in already, and Trove asks it for a token without a question. The name of the Windows user is not enough, because a computer could claim any name.
+- **The server checks the token** against the keys that Microsoft publishes, and accepts only the organization and the app that an administrator entered. It then connects a device for this person on this computer, with a token of its own. Microsoft is needed only for that first time.
+- **An administrator links people to keys** by their work address or a group, once. Somebody who is not linked gets nothing, and the shared folders work as before.
+- **The app has to be there for everybody.** The package brings only the service so far. It would also need the window and icon for each user, installed once for the computer, and a way to update them without an administrator.
+- **To find out first:** whether the silent sign-in works at the first sign-in to a new computer, what consent the organization has to give, and what happens to somebody's files on a computer that they used once. This needs a real Entra organization to test with.
