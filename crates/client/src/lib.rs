@@ -15,6 +15,8 @@ pub mod engine;
 mod explorer;
 pub mod folder;
 pub mod health;
+#[cfg(windows)]
+pub mod menu;
 pub mod net;
 pub mod pairing;
 pub mod shared;
@@ -23,6 +25,7 @@ pub mod system;
 pub mod transfer;
 pub mod trust;
 pub mod update;
+pub mod versions;
 pub mod watch;
 
 pub use trove_engine::{Error, Result};

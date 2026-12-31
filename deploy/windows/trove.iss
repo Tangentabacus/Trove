@@ -52,6 +52,8 @@ Name: desktop; Description: "Put an icon on the desktop"; Flags: unchecked
 Source: "{#Programs}\Trove.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Programs}\trove-engine.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Programs}\trove-away.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Programs}\trove-menu.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Programs}\trove-menu.msix"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\icon.png"; DestDir: "{app}"; DestName: "trove.png"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
@@ -84,7 +86,7 @@ const
 
 var
   Download: TDownloadWizardPage;
-  Stopped, Installed, AppAside, EngineAside, AwayAside: Boolean;
+  Stopped, Installed, AppAside, EngineAside, AwayAside, MenuAside: Boolean;
   { Where Trove is, known from the first step that needs it. }
   Dir: String;
 
@@ -166,6 +168,7 @@ begin
   AppAside := Aside('Trove.exe');
   EngineAside := Aside('trove-engine.exe');
   AwayAside := Aside('trove-away.exe');
+  MenuAside := Aside('trove-menu.dll');
 end;
 
 procedure CurStepChanged(Step: TSetupStep);
@@ -176,6 +179,7 @@ begin
     DeleteFile(InApp('Trove.exe.old'));
     DeleteFile(InApp('trove-engine.exe.old'));
     DeleteFile(InApp('trove-away.exe.old'));
+    DeleteFile(InApp('trove-menu.dll.old'));
   end;
 end;
 
@@ -198,6 +202,8 @@ begin
       PutBack('trove-engine.exe');
     if AwayAside then
       PutBack('trove-away.exe');
+    if MenuAside then
+      PutBack('trove-menu.dll');
   end;
   if Stopped and not Installed and FileExists(Dir + '\trove-engine.exe') then begin
     Hidden(Dir + '\trove-engine.exe', 'autostart on');

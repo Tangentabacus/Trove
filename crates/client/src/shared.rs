@@ -692,6 +692,10 @@ mod windows_side {
             uninstall()?;
             return Ok(json!({"ok": {}}));
         }
+        if what == "first_menu" {
+            crate::menu::put_first()?;
+            return Ok(json!({"ok": {}}));
+        }
         let mut fresh = false;
         if what == "share" && service()?.is_none() {
             fresh = true;
