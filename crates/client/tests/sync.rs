@@ -1085,6 +1085,18 @@ async fn for_everybody() {
     c.has("a.txt", b"there").await;
     fs::write(c.at("b.txt"), "here").unwrap();
     has(&w.files().join("b.txt"), b"here", || c.status()).await;
+
+    // How long files stay that nobody uses.
+    let keep = |days: Value| json!({"do": "free_after", "folder_id": w.folder, "free_after": days});
+    assert_eq!(c.status()["folders"][0]["free_after"], Value::Null);
+    for wrong in [json!(-1), json!(3651), json!("7"), json!(1.5)] {
+        assert_eq!(c.try_ask(keep(wrong)).await.unwrap_err().0, "invalid");
+    }
+    c.ask(keep(json!(0))).await;
+    assert_eq!(c.status()["folders"][0]["free_after"], 0);
+    c.ask(keep(Value::Null)).await;
+    assert_eq!(c.status()["folders"][0]["free_after"], Value::Null);
+    c.ask(keep(json!(7))).await;
     let devices = w.admin.get("/api/v1/devices").await;
     let all = devices["items"].as_array().unwrap();
     assert!(all.iter().any(|d| d["name"] == "Reception" && d["shared"] == true), "{devices:#}");
@@ -1100,9 +1112,18 @@ async fn for_everybody() {
         (&c.status()["folders"][0]["name"], &Value::Null)
     );
     assert!(ask(json!({"do": "sync"})).await.unwrap()["ok"].is_object());
-    for what in
-        ["invite", "pause", "remove_folder", "disconnect", "quit", "add_folder", "places", "pair", "locate"]
-    {
+    for what in [
+        "invite",
+        "pause",
+        "remove_folder",
+        "disconnect",
+        "quit",
+        "add_folder",
+        "places",
+        "pair",
+        "locate",
+        "free_after",
+    ] {
         let a = ask(json!({"do": what, "folder_id": w.folder})).await.unwrap();
         assert_eq!(a["error"]["code"], "forbidden", "{what}: {a}");
     }
@@ -1125,6 +1146,7 @@ async fn for_everybody() {
     fs::rename(&away, c.at("")).unwrap();
     c.ask(json!({"do": "sync"})).await;
     c.settled().await;
+    assert_eq!(c.status()["folders"][0]["free_after"], 7);
 
     // Whoever may only look cannot settle anything either.
     let me = key.get("/api/v1/self").await;

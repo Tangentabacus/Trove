@@ -90,6 +90,11 @@ impl Shared {
         let all = me["access"].as_array()?;
         Some(all.iter().find(|a| a["folder_id"] == folder)?["role"].as_str()?.into())
     }
+    /// After how many days without use the files of a folder for everybody leave this computer.
+    pub fn free_after(&self, folder: &str) -> Option<u32> {
+        let c = lock(&self.config);
+        c.folders.iter().find(|f| f.folder_id == folder)?.everyone.as_ref()?.free_after
+    }
     pub fn state_file(&self, folder: &str) -> PathBuf {
         self.home.join("folders").join(format!("{folder}.db"))
     }
@@ -583,6 +588,7 @@ impl Engine {
                 self.shared.save(|c| c.ignored.clear()).map_err(wrong)?;
                 Ok(json!({}))
             }
+            "free_after" => self.set_free_after(&text("folder_id"), &v["free_after"]),
             "locate" => self.locate(&text("folder_id"), Path::new(&text("path")), &v["place"]),
             "download_again" => self.download_again(&text("folder_id"), &v["place"]),
             "address" => self.move_server(&text("address")),
@@ -700,7 +706,7 @@ impl Engine {
                 "folder_id": f.folder_id, "name": f.name, "path": f.path,
                 "role": self.shared.role(&f.folder_id), "state": v.state, "reason": v.reason, "cause": v.cause,
                 "issues": issues, "issue_count": v.issues.len(), "reading": v.reading, "synced_at": v.synced_at,
-                "left_out": f.skip.len(), "files": v.files, "bytes": v.bytes, "up": v.progress.up, "up_bytes": v.progress.up_bytes,
+                "free_after": self.shared.free_after(&f.folder_id), "left_out": f.skip.len(), "files": v.files, "bytes": v.bytes, "up": v.progress.up, "up_bytes": v.progress.up_bytes,
                 "down": v.progress.down, "down_bytes": v.progress.down_bytes, "on_demand": v.on_demand,
                 "check": {
                     "running": v.check.running.map(|(done, all)| json!({"done": done, "all": all, "by_hand": v.check.by_hand})),
@@ -996,6 +1002,7 @@ impl Engine {
     fn add(&self, v: &Value) -> Reply {
         let net = self.net()?;
         let path = PathBuf::from(v["path"].as_str().unwrap_or(""));
+        let free_after = days(&v["free_after"])?;
         self.check_place(&path, v["folder_id"].as_str(), v["force"] == true)?;
         fs::create_dir_all(&path).map_err(|e| ("place", format!("The folder cannot be made there: {e}")))?;
         let everyone = self.open_for_all(&path, &id_or_empty(v), &v["place"])?;
@@ -1049,8 +1056,11 @@ impl Engine {
         folder::claim(&path, &id, &device)
             .map_err(|e| ("place", format!("Trove cannot write there: {e}")))?;
         // The role was not known before.
-        let everyone =
-            everyone.map(|e| Everyone { change: self.shared.role(&id).as_deref() != Some("viewer"), ..e });
+        let everyone = everyone.map(|e| Everyone {
+            change: self.shared.role(&id).as_deref() != Some("viewer"),
+            free_after,
+            ..e
+        });
         let f = Folder { folder_id: id, name, path, on_demand: true, everyone, skip: BTreeSet::new() };
         self.shared.save(|c| c.folders.push(f.clone())).map_err(wrong)?;
         self.shared.log(format_args!("added {} at {}", f.name, f.path.display()));
@@ -1077,7 +1087,7 @@ impl Engine {
         }
         let change = self.shared.role(id).as_deref() != Some("viewer");
         real.share(change).map_err(gone)?;
-        Ok(Some(Everyone { place: here, change, done: false }))
+        Ok(Some(Everyone { place: here, change, done: false, free_after: self.shared.free_after(id) }))
     }
 
     fn open_folder(&self, f: Folder, net: Arc<Net>) -> Result<()> {
@@ -1213,6 +1223,26 @@ impl Engine {
         let Freed { files, bytes, busy, more } = sum;
         self.shared.log(format_args!("freed {bytes} bytes of {files} files, because somebody asked for it"));
         Ok(json!({"files": files, "bytes": bytes, "busy": busy, "more": more && files > 0}))
+    }
+
+    /// Chooses how long files that nobody uses stay in a folder for everybody. The folder looks at it once a
+    /// minute.
+    fn set_free_after(&self, id: &str, v: &Value) -> Reply {
+        let _one = lock(&self.changing);
+        let (after, mut found) = (days(v)?, false);
+        self.shared
+            .save(|c| {
+                for e in
+                    c.folders.iter_mut().filter(|f| f.folder_id == id).filter_map(|f| f.everyone.as_mut())
+                {
+                    (e.free_after, found) = (after, true);
+                }
+            })
+            .map_err(wrong)?;
+        if !found {
+            return Err(("not_found", "This folder is not here for everyone".into()));
+        }
+        Ok(self.status())
     }
 
     /// Says nothing more about a problem that the user knows of.
@@ -1504,6 +1534,14 @@ impl Engine {
     }
 }
 
+/// A number of days, or `null` for never.
+fn days(v: &Value) -> std::result::Result<Option<u32>, (&'static str, String)> {
+    match v.as_u64() {
+        Some(d @ 0..=3650) => Ok(Some(d as u32)),
+        None if v.is_null() => Ok(None),
+        _ => Err(("invalid", "Say after how many days, up to 3650".into())),
+    }
+}
 fn id_or_empty(v: &Value) -> String {
     v["folder_id"].as_str().unwrap_or("").into()
 }

@@ -59,6 +59,13 @@ Another disk can be chosen, which suits large media libraries. A place that belo
 
 **All users see status.** Whoever has the Trove app sees the shared folders in it, with their problems, and can settle conflicts, odd names and mass changes. They can do that to the files anyway. What changes the computer for everyone needs an administrator: adding, moving or stopping a folder. When the last one is stopped, the service removes itself. "Trove for everyone on this computer" in Windows' list of apps does the same.
 
+**Clearing by itself.** For a computer that many people copy large files to, such as footage from body cameras, an administrator chooses for each folder how long unused files stay: until the disk is nearly full (the default), some days after they were last used, or only until the server has them. This is Trove's own, because Storage Sense runs for one signed-in user at a time and is off until that user turns it on, while the service runs with nobody signed in.
+
+- A file is freed only under the rules of [§7](#7-choosing-what-is-on-this-computer): the server has it as it is here, nobody has it open, and it is not set to stay.
+- Coming here, arriving on the server and being opened all count as use. "Only until the server has them" therefore means about 10 to 15 minutes later.
+- Files are copied in at the speed of the local disk, and the upload follows at its own pace, also with nobody signed in. The disk has to hold what the network has not carried away yet.
+- Files under 64 KB stay, because they give no space.
+
 **Attribution.** The log shows the shared computer and its key, not which person changed a file, because the service cannot reliably tell. The service gets the same access as the key of whoever sets it up. To limit it to the team's folders, connect with a key that has only those, such as one labelled with the computer's name. Naming the person needs profiles (v2).
 
 **On the server's network only.** The service has no way through Tailscale ([away.md](away.md)). Away from home, the folders for everyone wait while the user's own go on. The window says so, and syncing goes on by itself once the computer is back.

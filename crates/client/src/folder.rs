@@ -286,6 +286,8 @@ struct Open {
     /// The same, for those that another program had open: how often, and when to try again.
     tend_later: HashMap<EntryId, (u32, Instant)>,
     room_at: Instant,
+    /// When old files were last freed, and after how many days.
+    cleared: Option<(u32, Instant)>,
     /// Whether everything the server had to say was heard since the start.
     informed: bool,
     check: checkup::Notes,
@@ -640,6 +642,7 @@ impl Worker {
             tend: VecDeque::new(),
             tend_later: HashMap::new(),
             room_at: now + Duration::from_secs(20),
+            cleared: None,
             informed: false,
             check,
             check_run: None,
@@ -662,12 +665,13 @@ impl Worker {
             real.open_up_all(&self.stop)?;
             e.done = true;
         }
-        let new = Some(e.clone());
+        let (change, done) = (e.change, e.done);
         self.shared.save(|c| {
             c.folders
                 .iter_mut()
                 .filter(|f| f.folder_id == self.folder.folder_id)
-                .for_each(|f| f.everyone.clone_from(&new));
+                .filter_map(|f| f.everyone.as_mut())
+                .for_each(|e| (e.change, e.done) = (change, done));
         })
     }
 
@@ -743,6 +747,18 @@ impl Worker {
             if now >= o.room_at {
                 o.room_at = now + MINUTE;
                 d.keep_room();
+                let days = self.shared.free_after(&self.folder.folder_id);
+                // Looking at every file takes a while in a large folder.
+                let pause = if days == Some(0) { 5 * MINUTE } else { 60 * MINUTE };
+                if let Some(days) = days
+                    && o.compared
+                    && o.cleared.is_none_or(|(d, at)| d != days || now >= at + pause)
+                {
+                    o.cleared = Some((days, now));
+                    let (shared, name) = (self.shared.clone(), self.folder.name.clone());
+                    let state = self.shared.state_file(&self.folder.folder_id);
+                    d.free_old(days, state, move |what| shared.log(format_args!("{name}: {what}")));
+                }
             }
         }
         if o.pull || now >= o.pull_at {

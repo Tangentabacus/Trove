@@ -555,6 +555,28 @@ Expect 'Nor takes the folder away' (As ben "Rename-Item $team Other; Test-Path $
 As ben "attrib +U -P $team\free.txt; attrib +P -U $team\minutes.txt" | Out-Null
 Until 'Ben frees a file for everyone' 60 { Online "$team\free.txt" }
 Expect 'and Explorer has its status icon for Ben' (As ben "`$d = (New-Object -ComObject Shell.Application).Namespace('$team'); `$d.ParseName('free.txt').ExtendedProperty('System.FilePlaceholderStatus'); 'end'") '(?s)8.*end'
+# Footage that people copy here leaves again once the server has it. Files that were just used stay for 10
+# minutes, so the clock goes forward for a moment.
+As anna "`$b = [byte[]]::new(3000000); [Random]::new(5).NextBytes(`$b); [IO.File]::WriteAllBytes('$team\camera.mp4', `$b)" | Out-Null
+As ben "`$b = [byte[]]::new(2000000); [Random]::new(6).NextBytes(`$b); [IO.File]::WriteAllBytes('$team\keep.mp4', `$b); attrib +P $team\keep.mp4" | Out-Null
+$hash = (Get-FileHash "$team\camera.mp4").Hash
+Until 'the footage is on the server' 60 { ((wsl -u root -- sh -c 'sha256sum /root/trove/files/Team/camera.mp4 /root/trove/files/Team/keep.mp4 2>/dev/null') -join ' ') -match $hash -and (Shared).folders[0].state -eq 'ok' }
+$held = [IO.File]::Open("$team\recording.mp4", 'Create', 'Write', 'Read')
+$held.Write([byte[]]::new(1000000), 0, 1000000); $held.Flush()
+Everyone @{ do = 'free_after'; folder_id = $teamId; free_after = 1 }
+Start-Sleep 70
+if (Online "$team\camera.mp4") { throw 'It was freed a day too early' }
+try {
+    Set-Date -Date ((Get-Date).AddMinutes(12)) | Out-Null
+    Everyone @{ do = 'free_after'; folder_id = $teamId; free_after = 0 }
+    Until 'the footage leaves this computer by itself' 150 { Online "$team\camera.mp4" }
+    if (Online "$team\keep.mp4") { throw 'A file that always stays was freed' }
+    if ((Get-Item "$team\recording.mp4").Length -ne 1000000 -or (Online "$team\recording.mp4")) { throw 'A file that is still being written was freed' }
+}
+finally { Set-Date -Date ((Get-Date).AddMinutes(-12)) | Out-Null; $held.Close() }
+Expect 'and comes back when Ben opens it' (As ben "(Get-FileHash $team\camera.mp4).Hash") $hash
+Until 'what was still being written arrives when it is done' 180 { (wsl -u root -- stat -c %s /root/trove/files/Team/recording.mp4) -eq 1000000 }
+Everyone @{ do = 'free_after'; folder_id = $teamId; free_after = $null }
 # A choice that Trove refuses leaves everything as it was, above all a folder that is in use already.
 $before = (Get-Acl $team).Sddl
 $other = (Api POST folders @{ name = 'Other' }).folder_id

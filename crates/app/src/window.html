@@ -37,6 +37,7 @@ button, input { font: inherit; color: inherit; }
 .button.plain:hover { background: var(--hover); }
 .button.danger { color: var(--bad); }
 .button:disabled { opacity: .55; cursor: default; }
+select { font: inherit; color: inherit; padding: .3rem .5rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
 label.field { display: block; margin: 0 0 1rem; }
 label.field > span { display: block; font-weight: 600; margin-bottom: .25rem; }
 label.field > small { display: block; color: var(--soft); margin-top: .25rem; font-size: .88rem; }
@@ -233,8 +234,9 @@ const choose = async (first, wanted) => {
   const p = await ask('places'), rows = [], can = { yes: p.can_create };
   const row = (about, on) => {
     const tick = h('input', { type: 'checkbox', checked: on, disabled: !!about.problem && about.problem_code !== 'in_use' }), where = h('span.path', about.path), note = h('div');
-    const all = h('input', { type: 'checkbox', onchange: () => { r.path = all.checked ? about.everyone : about.path; where.textContent = r.path; tick.checked = true; } });
-    const r = { about, tick, note, all, path: about.path };
+    const all = h('input', { type: 'checkbox', onchange: () => { r.path = all.checked ? about.everyone : about.path; where.textContent = r.path; tick.checked = true; stay.hidden = !all.checked; } });
+    const r = { about, tick, note, all, path: about.path, free_after: null };
+    const stay = h('label.small', { hidden: true, style: 'margin:0 0 .35rem 1.85rem' }, 'Files stay on this computer ', stays(null, d => { r.free_after = d; }));
     rows.push(r);
     const change = button('Change…', async () => {
       const to = await ask('choose_folder', { from: r.path, name: about.name });
@@ -244,6 +246,7 @@ const choose = async (first, wanted) => {
       about.role === 'viewer' && h('span.soft.small', ' · read only'),
       h('div.soft.small', where, !about.kind && change),
       about.everyone && h('label.choice.small', { style: 'margin:.35rem 0' }, all, h('span', 'For everyone who uses this computer', h('span.soft', ' · one copy that all of them open and change. Windows asks for an administrator.'))),
+      about.everyone && stay,
       about.kind && !about.problem && h('div.soft.small', about.folder_id ? `Joins “${about.name}” on the server` : `Becomes “${about.name}” on the server`),
       about.problem && h('div.warn.small', about.problem), note)));
   };
@@ -288,7 +291,7 @@ const choose = async (first, wanted) => {
       r.note.replaceChildren(h('div.soft.small', r.all.checked ? 'Waiting for an administrator to allow it…' : 'Adding…'));
       try {
         if (r.all.checked) {
-          const share = { everyone: true, folder_id: a.folder_id, path: r.path };
+          const share = { everyone: true, folder_id: a.folder_id, path: r.path, free_after: r.free_after };
           try { await ask('share', share); } catch (e) {
             if (e.code !== 'in_use' || !await sure(`Use ${r.path}?`, [e.message + '.', 'Its files are compared with the server’s, and nothing is lost: where both have a different version, both are kept.'], 'Use it')) throw e;
             await ask('share', { ...share, force: true });
@@ -394,6 +397,22 @@ const subfolders = async f => {
     }, 'main'))]);
 };
 // What a button of a problem does when it is more than one request.
+// How long files stay on a computer that several people share, if nobody uses them.
+const KEEP = [[null, 'Until the disk is nearly full'], [30, '30 days after they were last used'], [7, '7 days after they were last used'], [1, '1 day after they were last used'], [0, 'Only until they are on the server']];
+const stays = (now, change) => {
+  const all = KEEP.some(k => k[0] === now) ? KEEP : [...KEEP, [now, `${now} days after they were last used`]];
+  return h('select', { onchange: e => change(all[e.target.selectedIndex][0]) }, all.map(([d, text]) => h('option', { selected: d === now }, text)));
+};
+const keepFor = async f => {
+  let days = f.free_after;
+  const save = await box(close => [h('h2', `How long do files in ${f.name} stay here?`),
+    h('p', 'This suits a computer that many people copy large files to, such as camera footage. A file leaves this computer only when your server has it. It still shows in File Explorer, and comes back when somebody opens it.'),
+    h('label.field', h('span', 'Files stay on this computer'), stays(days, d => { days = d; })),
+    h('p.soft.small', 'Files that are always kept on this device stay. On a nearly full disk, Trove frees the oldest files earlier. Windows asks for an administrator, because this is for everyone who uses this computer.'),
+    h('div.actions', button('Cancel', () => close()), button('Save', () => close(true), 'main'))]);
+  if (save && days !== f.free_after) await ask('free_after', { folder_id: f.folder_id, free_after: days, everyone: true });
+};
+
 const VIEWS = {
   away: () => away(),
   connect: () => connect(status),
@@ -440,9 +459,12 @@ const folder = f => {
   const busy = f.up || f.down || f.reading;
   const [state, text] = f.state === 'paused' ? ['paused', 'Paused'] : mine ? ['attention', f.state === 'stopped' ? 'Not syncing. See above' : 'Needs attention. See above'] : f.state === 'offline' ? ['paused', 'Waiting for the server']
     : busy ? ['syncing', work(f)] : f.state === 'starting' || (f.state !== 'ok' && status.health.state === 'syncing') ? ['syncing', 'Comparing files'] : ['ok', `${count(f.files, 'file')}, ${size(f.bytes)}${f.left_out ? ` · ${count(f.left_out, 'subfolder')} left out` : ''}`];
-  return h('div.card', h('div.row', sign(state), h('div.grow', h('b', f.name), f.everyone && h('span.soft.small', ' · for everyone on this computer'), f.role === 'viewer' && h('span.soft.small', ' · read only'), h('div.soft.small.path', f.path), h('div.small.soft', text)),
+  return h('div.card', h('div.row', sign(state), h('div.grow', h('b', f.name), f.everyone && h('span.soft.small', ' · for everyone on this computer'), f.role === 'viewer' && h('span.soft.small', ' · read only'), h('div.soft.small.path', f.path), h('div.small.soft', text),
+      f.free_after != null && h('div.small.soft', f.free_after ? `Files leave this computer ${count(f.free_after, 'day')} after they were last used` : 'Files leave this computer once they are on the server')),
     button('Open', () => ask('open_folder', { folder_id: f.folder_id, ...(f.everyone && { everyone: true }) }), 'plain'),
     f.state !== 'stopped' && !f.everyone && button('Subfolders', async () => { await subfolders(f); await tick(); }, 'plain'),
+    // An older service does not know this.
+    f.everyone && f.on_demand && f.free_after !== undefined && button('Clear space', async () => { await keepFor(f); await tick(); }, 'plain'),
     button('Stop syncing', async () => { await stop(f); await tick(); }, 'plain')));
 };
 
