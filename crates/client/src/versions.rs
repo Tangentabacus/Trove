@@ -178,11 +178,8 @@ impl Engine {
 
 /// `Plan.docx` becomes `Plan (version 3).docx`.
 fn name_of(name: &str, number: Option<i64>) -> String {
-    let what = number.map_or("older version".into(), |n| format!("version {n}"));
-    match name.rsplit_once('.') {
-        Some((stem, end)) if !stem.is_empty() => format!("{stem} ({what}).{end}"),
-        _ => format!("{name} ({what})"),
-    }
+    let what = number.map_or(" (older version)".into(), |n| format!(" (version {n})"));
+    name::suffixed(name, &what, false)
 }
 
 /// Downloads a content and checks it.
@@ -264,5 +261,7 @@ mod tests {
         assert_eq!(name_of("a.tar.gz", Some(1)), "a.tar (version 1).gz");
         assert_eq!(name_of(".env", Some(2)), ".env (version 2)");
         assert_eq!(name_of("README", None), "README (older version)");
+        let long = name_of(&format!("{}.txt", "x".repeat(251)), Some(12));
+        assert!(long.len() == 255 && long.ends_with("x (version 12).txt"));
     }
 }
