@@ -9,7 +9,8 @@ const HELP: &str = "\
 Trove keeps folders of ordinary files in step between computers.
 
   trove-server                        run the server
-  trove-server new-admin-key [LABEL]  make a new admin key, when all are lost
+  trove-server recover-super-admin    make a new key for the super admin, when the
+                                      key or the phone with its codes is lost
   trove-server add-library PATH       allow folders to live in PATH as well
   trove-server restore [--library PATH]...
                                       go back to the last database snapshot
@@ -43,8 +44,8 @@ fn run(args: &[String]) -> Result<()> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words[..] {
         [] | ["run"] => server::run(&s),
-        ["new-admin-key"] => new_key(&s, "Admin"),
-        ["new-admin-key", label] => new_key(&s, label),
+        // The second is what it was called before 0.7.
+        ["recover-super-admin"] | ["new-admin-key", ..] => recover(&s),
         ["add-library", path] => {
             println!("Folders can now live in {}.", server::add_library(&s, path.as_ref())?.display());
             Ok(())
@@ -91,10 +92,13 @@ fn run(args: &[String]) -> Result<()> {
     }
 }
 
-fn new_key(s: &Settings, label: &str) -> Result<()> {
+fn recover(s: &Settings) -> Result<()> {
     println!(
-        "{}\n\nThis is a new admin key. It is shown only now, so save it.",
-        server::new_admin_key(s, label)?
+        "{}\n
+This is the new key of the super admin. It is shown only now, so save it, and sign in with it on the web page.
+The old key and the codes from the old phone have ended. You set up new codes when you sign in.
+Files, other users and their computers are as they were.",
+        server::recover_super_admin(s)?
     );
     Ok(())
 }

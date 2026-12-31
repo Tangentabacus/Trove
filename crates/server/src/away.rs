@@ -161,7 +161,12 @@ fn describe(app: &App, c: &Connection) -> Result<Value> {
 }
 
 pub fn get_away(call: &Call, c: &Connection) -> Result<Value> {
-    describe(&call.app, c)
+    let mut v = describe(&call.app, c)?;
+    // Whoever opens it takes the server into their own network.
+    if !crate::superadmin::may(c, call.who())? {
+        v["sign_in_url"] = Value::Null;
+    }
+    Ok(v)
 }
 
 pub fn update_away(call: Call, mut body: Body) -> Later<Response> {

@@ -94,6 +94,8 @@ pub struct App {
     pub handoffs: Mutex<HashMap<Hash, Handoff>>,
     pub links: Mutex<HashMap<Hash, Link>>,
     pub chips: crate::chip::Desk,
+    pub codes: crate::codes::Desk,
+    pub super_key: crate::superadmin::Shown,
     pub setup_code: Mutex<String>,
     pub setup_failures: AtomicU64,
     /// No key exists yet.
@@ -163,6 +165,8 @@ impl App {
             handoffs: Mutex::default(),
             links: Mutex::default(),
             chips: Default::default(),
+            codes: Default::default(),
+            super_key: Default::default(),
             setup_code: Mutex::new(setup_code),
             setup_failures: AtomicU64::new(0),
             setup: AtomicBool::new(setup),

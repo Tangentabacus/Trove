@@ -9,6 +9,7 @@ use crate::{
     keys::{at, clean_label},
     library, machine, mounts,
     ops::Call,
+    superadmin,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -61,6 +62,20 @@ fn find(call: &Call, c: &Connection) -> Result<Folder> {
     index::folder(c, call.need("folder_id"))?.ok_or_else(|| ApiError::not_found("folder"))
 }
 
+/// Who can use a folder, the owners first.
+fn people(c: &Connection, id: &str) -> Result<Vec<Value>> {
+    let mut q = c.prepare_cached(
+        "SELECT key_id, label, color, role FROM access JOIN key USING (key_id) LEFT JOIN key_look USING (key_id)
+         WHERE folder_id=?1 AND revoked_at IS NULL ORDER BY role='owner' DESC, label COLLATE NOCASE",
+    )?;
+    let rows = q.query_map([id], |r| {
+        let key: String = r.get(0)?;
+        let color = crate::keys::color(&key, r.get(2)?);
+        Ok(json!({"key_id": key, "label": r.get::<_, String>(1)?, "color": color, "role": r.get::<_, String>(3)?}))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 fn folder_json(app: &App, c: &Connection, id: &str, role: Option<&str>) -> Result<Value> {
     let (name, directory, created): (String, String, i64) =
         c.query_row("SELECT name, directory, created_at FROM folder WHERE folder_id=?1", [id], |r| {
@@ -84,7 +99,11 @@ pub fn list_folders(call: &Call, c: &Connection) -> Result<Value> {
     for f in live(c)? {
         let role = w.role(c, &f.id)?;
         if role.is_some() || w.has("audit.read") {
-            items.push(folder_json(&call.app, c, &f.id, role.as_deref())?);
+            let mut v = folder_json(&call.app, c, &f.id, role.as_deref())?;
+            if w.has("audit.read") {
+                v["people"] = people(c, &f.id)?.into();
+            }
+            items.push(v);
         }
     }
     Ok(json!({"items": items, "next": null}))
@@ -128,6 +147,9 @@ pub fn get_folder(call: &Call, c: &Connection) -> Result<Value> {
         .take(100)
         .map(|i| json!({"issue": i.issue, "path": i.path, "detail": i.detail}))
         .collect();
+    if call.who().has("audit.read") {
+        v["people"] = people(c, &f.id)?.into();
+    }
     v["old_versions_size"] = old.into();
     v["devices"] = devices.into();
     v["server_issues"] = shown.into();
@@ -299,10 +321,25 @@ pub fn create_folder(call: &Call, tx: &mut Tx) -> Result<Value> {
             "Using an existing directory needs the admin scope.".into(),
         ));
     }
+    let w = call.who();
+    let owner = call.text("owner").filter(|o| *o != w.key_id);
+    if owner.is_some() && !w.admin() {
+        return Err(crate::auth::denied(
+            "scope",
+            "admin",
+            "Only an admin can make folders for others.".into(),
+        ));
+    }
     let f = add(tx, &call.app, call.need("name"), adopt)?;
     announce(tx, &f, adopt.is_some())?;
-    grant(tx, &f, &call.who().key_id, "owner")?;
-    folder_json(&call.app, tx.c, &f.id, Some("owner"))
+    // The super admin has no files, so its folders wait for an owner.
+    match owner {
+        Some(o) => grant(tx, &f, o, "owner")?,
+        None if w.has(superadmin::SCOPE) => {}
+        None => grant(tx, &f, &w.key_id, "owner")?,
+    }
+    let role = w.role(tx.c, &f.id)?;
+    folder_json(&call.app, tx.c, &f.id, role.as_deref())
 }
 
 pub fn update_folder(call: &Call, tx: &mut Tx) -> Result<Value> {
@@ -379,7 +416,9 @@ pub fn list_access(call: &Call, c: &Connection) -> Result<Value> {
     Ok(json!({"items": rows.collect::<rusqlite::Result<Vec<_>>>()?, "next": null}))
 }
 
+/// The name of a key that can be given files.
 pub fn key_label(c: &Connection, key: &str) -> Result<String> {
+    superadmin::no_files(c, key)?;
     c.query_row(
         "SELECT label FROM key WHERE key_id=?1 AND revoked_at IS NULL AND key_id<>?2",
         [key, SERVER_KEY],

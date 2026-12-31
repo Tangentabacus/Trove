@@ -102,6 +102,12 @@ export function sign(state) {
 }
 export const button = (text, onclick, cls = '', props = {}) => h(`button.button${cls ? '.' + cls : ''}`, { type: 'button', onclick, ...props }, text);
 
+// Shows a user in their color, the same everywhere. For those who may look at others, the name leads to their page.
+let linked = false;
+export const linkPeople = on => { linked = on; };
+export const person = (p, { link = linked } = {}) =>
+  h(`${link && p.key_id ? 'a' : 'span'}.who${p.color ? '.who-' + p.color : ''}`, link && p.key_id ? { href: `#/users/${p.key_id}` } : {}, h('i'), h('span.cut', p.label));
+
 export function toast(text, bad = false) {
   const t = h(`div.toast${bad ? '.bad' : ''}`, text);
   document.getElementById('toasts').append(t);

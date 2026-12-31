@@ -8,9 +8,11 @@ use serde_json::{Value, json};
 pub const TYPES: &[(&str, &str)] = &[
     ("auth.used", "A device appeared from a new address, or after an hour's silence"),
     ("auth.denied", "A credential or permission check failed"),
+    ("auth.super", "The super admin signed in, or got a new key on the server itself"),
     ("key.created", "A key was created"),
-    ("key.updated", "A key's label or scopes changed"),
+    ("key.updated", "A key's label, scopes, color or group changed"),
     ("key.deploy_link", "The link that connects many computers to a key was made or ended"),
+    ("key.code", "Codes from a phone were turned on or off for a key"),
     ("key.rolled", "A key's secret was replaced"),
     ("key.requested", "Somebody without a key asked for a new one"),
     ("key.request_approved", "An admin confirmed who asked for a new key"),

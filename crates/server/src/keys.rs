@@ -3,10 +3,12 @@
 use crate::{
     app::{Handoff, lock},
     auth::{BROWSER_IDLE, Via},
+    codes,
     db::{SERVER_KEY, Tx},
     error::{ApiError, Code, Result},
     event::Event,
     ops::Call,
+    superadmin,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Map, Value, json};
@@ -70,7 +72,38 @@ fn live_key(c: &Connection, id: &str) -> Result<Key> {
     Ok(k)
 }
 
+/// The colors that users can have. The page knows how each looks on a light and on a dark background.
+pub const COLORS: &[&str] =
+    &["teal", "blue", "indigo", "purple", "pink", "red", "orange", "amber", "green", "slate"];
+
+/// The color somebody chose, or one that follows from the key.
+pub fn color(key: &str, chosen: Option<String>) -> String {
+    let n = blake3::hash(key.as_bytes()).as_bytes()[0] as usize % (COLORS.len() - 1);
+    chosen.unwrap_or_else(|| COLORS[n].into())
+}
+
+/// What somebody is to the server.
+fn standing(scopes: &[String]) -> &'static str {
+    let has = |w: &str| scopes.iter().any(|s| s == w);
+    if has(superadmin::SCOPE) {
+        "super"
+    } else if has("admin") {
+        "admin"
+    } else {
+        "user"
+    }
+}
+
+fn look(c: &Connection, key: &str) -> Result<(Option<String>, Option<String>)> {
+    let mut q = c.prepare_cached("SELECT color, team FROM key_look WHERE key_id=?1")?;
+    Ok(q.query_row([key], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.unwrap_or_default())
+}
+
 fn key_json(c: &Connection, k: &Key) -> Result<Value> {
+    let (chosen, group) = look(c, &k.id)?;
+    let (codes, recovery) = codes::state(c, &k.id)?;
+    let since: Option<i64> =
+        c.query_row("SELECT max(created_at) FROM key_secret WHERE key_id=?1", [&k.id], |r| r.get(0))?;
     let (seen, devices): (Option<i64>, i64) = c.query_row(
         "SELECT max(last_seen_at), sum(kind IN ('sync','browser') AND revoked_at IS NULL) FROM device WHERE key_id=?1",
         [&k.id],
@@ -90,7 +123,8 @@ fn key_json(c: &Connection, k: &Key) -> Result<Value> {
     Ok(json!({
         "key_id": k.id, "label": k.label, "scopes": k.scopes, "created_at": at(Some(k.created_at)),
         "revoked_at": at(k.revoked_at), "last_used_at": at(seen), "device_count": devices,
-        "old_secret_until": at(grace), "deploy_link_since": at(deploy), "access": access_of(c, &k.id)?,
+        "role": standing(&k.scopes), "color": color(&k.id, chosen), "group": group,
+        "secret_since": at(since), "code_since": codes, "recovery_codes_left": recovery, "old_secret_until": at(grace), "deploy_link_since": at(deploy), "access": access_of(c, &k.id)?,
     }))
 }
 
@@ -101,7 +135,11 @@ pub fn get_self(call: &Call, c: &Connection) -> Result<Value> {
         [&w.device_id],
         device_row,
     )?;
+    let (codes, recovery) = codes::state(c, &w.key_id)?;
     Ok(json!({
+        "role": standing(&w.scopes), "code_since": codes, "recovery_codes_left": recovery,
+        // Servers from before 0.7 have no super admin until somebody makes one.
+        "super_admin": superadmin::find(c)?.is_some(),
         "key_id": w.key_id, "label": w.key_label, "scopes": w.scopes, "access": access_of(c, &w.key_id)?,
         "device": device, "server_name": call.app.config().server_name, "version": env!("CARGO_PKG_VERSION"),
         "away": crate::away::address(c)?, "settings": settings_of(c, &w.key_id)?,
@@ -158,11 +196,49 @@ pub fn get_key(call: &Call, c: &Connection) -> Result<Value> {
     let k = find_key(c, call.need("key_id"))?;
     let mut v = key_json(c, &k)?;
     v["devices"] = devices(c, "WHERE key_id=?1 ORDER BY created_at DESC", [&k.id])?.into();
+    v["shared_with"] = shares(c, "s.key_id=?1", &k.id)?.into();
+    v["shares"] = shares(c, "s.shared_by=?1", &k.id)?.into();
     Ok(v)
 }
 
+/// Single files and directories that were shared with a key, or by it.
+fn shares(c: &Connection, which: &str, key: &str) -> Result<Vec<Value>> {
+    let mut q = c.prepare(&format!(
+        "SELECT f.folder_id, f.name, e.entry_id, e.name, s.role, s.download, s.created_at, w.key_id, w.label, b.key_id, b.label
+         FROM share s JOIN folder f USING (folder_id) LEFT JOIN entry e ON e.entry_id=s.entry_id
+         JOIN key w ON w.key_id=s.key_id JOIN key b ON b.key_id=s.shared_by
+         WHERE {which} AND f.removed_at IS NULL AND e.deleted_at IS NULL AND w.revoked_at IS NULL
+         ORDER BY s.created_at DESC LIMIT 500"
+    ))?;
+    let rows = q.query_map([key], |r| {
+        let text = |i| r.get::<_, Option<String>>(i);
+        Ok(json!({
+            "folder_id": text(0)?, "folder_name": text(1)?, "entry_id": text(2)?, "name": text(3)?, "role": text(4)?,
+            "download": r.get::<_, bool>(5)?, "shared_at": at(r.get(6)?),
+            "with": {"key_id": text(7)?, "label": text(8)?}, "by": {"key_id": text(9)?, "label": text(10)?},
+        }))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn rename_group(call: &Call, tx: &mut Tx) -> Result<Value> {
+    let from = call.need("from");
+    let to = call.text("to").map(|t| clean_label("to", t)).transpose()?;
+    let n = tx.c.execute("UPDATE key_look SET team=?2 WHERE team=?1", params![from, to])?;
+    if n == 0 {
+        return Err(ApiError::not_found("group"));
+    }
+    let msg = match &to {
+        Some(t) => format!("{} renamed the group {from} to {t}", tx.who.label()),
+        None => format!("{} dissolved the group {from}", tx.who.label()),
+    };
+    let data = json!({"before": {"group": from}, "after": {"group": to}});
+    tx.event(Event::new("key.updated", msg).data(data))?;
+    Ok(json!({"changed": n}))
+}
+
 /// A new secret for a key, stored as its hash.
-fn new_secret(c: &Connection, key: &str, now: i64) -> Result<String> {
+pub fn new_secret(c: &Connection, key: &str, now: i64) -> Result<String> {
     let s = secret::new(secret::KEY);
     c.execute(
         "INSERT INTO key_secret VALUES (?1,?2,?3,NULL)",
@@ -267,6 +343,9 @@ pub fn update_key(call: &Call, tx: &mut Tx) -> Result<Value> {
     }
     if call.has("scopes") {
         let mut s: Vec<String> = call.texts("scopes").into_iter().map(String::from).collect();
+        if superadmin::find(tx.c)?.as_deref() == Some(&k.id) {
+            return Err(ApiError::invalid("The super admin always has all rights. Nobody can change that"));
+        }
         s.sort();
         s.dedup();
         let admin = |l: &[String]| l.iter().any(|s| s == "admin");
@@ -280,6 +359,23 @@ pub fn update_key(call: &Call, tx: &mut Tx) -> Result<Value> {
             tx.fx.access.insert(k.id.clone());
         }
     }
+    let (old_color, old_group) = look(tx.c, &k.id)?;
+    let color = if call.has("color") { call.text("color").map(String::from) } else { old_color.clone() };
+    let group = match call.text("group") {
+        Some(g) => Some(clean_label("group", g)?),
+        None if call.has("group") => None,
+        None => old_group.clone(),
+    };
+    for (name, old, new) in [("color", &old_color, &color), ("group", &old_group, &group)] {
+        if old != new {
+            before.insert(name.into(), json!(old));
+            after.insert(name.into(), json!(new));
+        }
+    }
+    tx.c.execute(
+        "INSERT INTO key_look VALUES (?1,?2,?3) ON CONFLICT DO UPDATE SET color=?2, team=?3",
+        params![k.id, color, group],
+    )?;
     if !after.is_empty() {
         let msg = format!("{} changed the key {}", tx.who.label(), k.label);
         tx.event(
@@ -293,6 +389,9 @@ pub fn update_key(call: &Call, tx: &mut Tx) -> Result<Value> {
 pub fn roll_key(call: &Call, tx: &mut Tx) -> Result<Value> {
     let k = live_key(tx.c, call.need("key_id"))?;
     let (grace, revoke) = (call.whole("grace_seconds").unwrap_or(0), call.flag("revoke_devices"));
+    if grace > 0 && k.scopes.iter().any(|s| s == superadmin::SCOPE) {
+        return Err(ApiError::invalid("The old key of the super admin ends at once"));
+    }
     if grace > 0 && revoke {
         return Err(ApiError::invalid(
             "revoke_devices cannot be combined with grace_seconds: a leaked key must stop now",
@@ -325,6 +424,7 @@ fn replace_secret(call: &Call, tx: &mut Tx, k: &Key, grace: i64, revoke: bool, m
     let gone = if revoke {
         // Otherwise whoever connected a computer with it could do so again.
         tx.c.execute("DELETE FROM deploy_code WHERE key_id=?1", [&k.id])?;
+        tx.c.execute("DELETE FROM known_browser WHERE key_id=?1", [&k.id])?;
         revoke_devices(tx, "WHERE key_id=?1 AND kind IN ('sync','browser')", [&k.id], "key_rolled")?
     } else {
         vec![]
@@ -438,6 +538,11 @@ fn open_request(call: &Call, tx: &Tx) -> Result<(Value, String)> {
 pub fn approve_key_request(call: &Call, tx: &mut Tx) -> Result<Value> {
     let (mut v, code) = open_request(call, tx)?;
     let k = live_key(tx.c, call.need("key_id"))?;
+    if k.scopes.iter().any(|s| s == superadmin::SCOPE) {
+        return Err(
+            ApiError::invalid("The super admin's key is not given out this way.").hint(superadmin::LOST)
+        );
+    }
     let given: String = call.need("code").chars().filter(char::is_ascii_digit).collect();
     if given != code {
         return Err(ApiError::invalid("That is not the code on the screen of whoever asked.")
@@ -473,6 +578,9 @@ pub fn dismiss_key_request(call: &Call, tx: &mut Tx) -> Result<Value> {
 
 pub fn revoke_key(call: &Call, tx: &mut Tx) -> Result<Value> {
     let k = find_key(tx.c, call.need("key_id"))?;
+    if superadmin::find(tx.c)?.as_deref() == Some(&k.id) {
+        return Err(ApiError::of(Code::LastAdmin).hint("The super admin stays. Replace its key instead."));
+    }
     if k.revoked_at.is_none() {
         if k.scopes.iter().any(|s| s == "admin") {
             keep_an_admin(tx.c, &k.id)?;
@@ -496,6 +604,7 @@ pub fn revoke_key(call: &Call, tx: &mut Tx) -> Result<Value> {
 /// Makes the link that sets up many computers with a key. It ends the one before.
 pub fn create_deploy_link(call: &Call, tx: &mut Tx) -> Result<Value> {
     let k = live_key(tx.c, call.need("key_id"))?;
+    superadmin::no_files(tx.c, &k.id)?;
     let code = secret::new(secret::DEPLOY);
     tx.c.execute(
         "INSERT INTO deploy_code VALUES (?1,?2,?3) ON CONFLICT (key_id) DO UPDATE SET code_hash=?2, created_at=?3",
@@ -623,7 +732,12 @@ pub fn update_device(call: &Call, tx: &mut Tx) -> Result<Value> {
 }
 
 /// Ends devices, with an event for each. Returns their IDs.
-fn revoke_devices(tx: &mut Tx, which: &str, p: impl rusqlite::Params, cause: &str) -> Result<Vec<String>> {
+pub fn revoke_devices(
+    tx: &mut Tx,
+    which: &str,
+    p: impl rusqlite::Params,
+    cause: &str,
+) -> Result<Vec<String>> {
     let rows: Vec<(String, String)> =
         tx.c.prepare(&format!("SELECT device_id, name FROM device {which} AND revoked_at IS NULL"))?
             .query_map(p, |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -677,6 +791,7 @@ pub fn register_device(call: &Call, tx: &mut Tx) -> Result<Value> {
     if w.via == Via::Deploy && kind != "sync" {
         return Err(ApiError::invalid("This link only connects computers"));
     }
+    let kept = codes::at_sign_in(call, tx)?;
     let mut added_by = None;
     if let Some((by, made_for, _)) = &w.handoff {
         if *made_for != kind {
@@ -703,7 +818,8 @@ pub fn register_device(call: &Call, tx: &mut Tx) -> Result<Value> {
     }
     let token = secret::new(secret::DEVICE);
     let id = id::new("dev_", tx.now);
-    let expires = (kind == "browser").then_some(tx.now + BROWSER_IDLE);
+    let idle = if w.has(superadmin::SCOPE) { superadmin::IDLE } else { BROWSER_IDLE };
+    let expires = (kind == "browser").then_some(tx.now + idle);
     tx.c.execute(
         "INSERT INTO device (device_id, key_id, kind, name, token_hash, added_by, shared, platform, app_version, created_at,
          last_seen_at, last_ip, expires_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11,?12)",
@@ -740,12 +856,20 @@ pub fn register_device(call: &Call, tx: &mut Tx) -> Result<Value> {
     })))?;
     let mut v =
         tx.c.query_row(&format!("SELECT {DEVICE_COLS} FROM device WHERE device_id=?1"), [&id], device_row)?;
+    // Only a code covers what comes next, and not a browser that is known.
+    if kept.as_object().is_some_and(|k| !k.is_empty()) {
+        call.app.codes.cover(&id, tx.now);
+    }
+    for (name, value) in kept.as_object().into_iter().flatten() {
+        v[name] = value.clone();
+    }
     v["token"] = token.into();
     Ok(v)
 }
 
 pub fn create_handoff(call: &Call, tx: &mut Tx) -> Result<Value> {
     let w = call.who();
+    superadmin::no_files(tx.c, &w.key_id)?;
     let (kind, life) = if call.need("kind") == "browser" { ("browser", 60_000) } else { ("sync", 600_000) };
     let code = secret::new(secret::HANDOFF);
     let expires = tx.now + life;

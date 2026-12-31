@@ -99,6 +99,7 @@ async fn with_files() -> World {
         .await;
     w.admin.token = v["secret"].as_str().unwrap().into();
     w.folder = v["access"][0]["folder_id"].as_str().unwrap().into();
+    w.without_super_admin();
     w.ready(&w.folder.clone()).await;
     put(&w, "/Taxes/2026.pdf", "taxes").await;
     put(&w, "/a:b?.txt", "odd name").await;
@@ -450,6 +451,32 @@ async fn in_the_cloud(encrypted: bool) {
 }
 
 /// A stolen computer and a leaked key must not work again because the backup is older than that.
+/// A backup from before there was a super admin brings back neither the old order nor an admin that was ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_super_admin_stays() {
+    let mut w = with_backup().await;
+    let ann = w.admin.post("/api/v1/keys", json!({"label": "Ann", "scopes": ["admin"]})).await;
+    let (ann, ann_id) = (ann["secret"].as_str().unwrap(), ann["key_id"].as_str().unwrap());
+    assert_eq!(back_up(&w).await.error, None);
+    w.admin.patch(&format!("/api/v1/keys/{ann_id}"), json!({"scopes": []})).await;
+    let key = w.admin.post("/api/v1/super-admin", json!({})).await["secret"].as_str().unwrap().to_string();
+    w.admin.post("/api/v1/super-admin", json!({"key": key})).await;
+    let (top, mut phone, _) = common::first(&w, &key).await;
+    let again = w.admin.call("POST", "/api/v1/backup/restore", json!({})).await;
+    assert_eq!(again.code(), "forbidden");
+    common::confirm(&top, &mut phone).await;
+    top.post("/api/v1/backup/restore", json!({})).await;
+    let token = w.admin.token.clone();
+    start_again(&mut w, &token).await;
+
+    // Its key and its phone go on as they were, and nothing is asked anew.
+    assert_eq!(common::page(&w, &key, json!({})).await.code(), "code_required");
+    common::later(&w, &mut phone);
+    assert_eq!(common::page(&w, &key, json!({"code": phone.code()})).await.status, 200);
+    assert_eq!(w.admin.get("/api/v1/self").await["role"], "admin");
+    assert_eq!(w.admin.with(ann).get("/api/v1/self").await["role"], "user");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_was_cut_off_stays_cut_off() {
     let mut w = with_backup().await;

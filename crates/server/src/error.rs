@@ -25,6 +25,9 @@ codes! {
     DeviceTokenRequired "device_token_required" 403 "This operation needs a device token, not a key secret";
     ChipRequired "chip_required" 403 "This server only accepts computers with a security chip";
     ChipWrong "chip_wrong" 403 "Signed by another security chip than the one this computer was connected with";
+    CodeRequired "code_required" 403 "A code from the key owner's phone is needed first";
+    CodeSetupRequired "code_setup_required" 403 "The super admin has to set up codes from a phone before the first sign-in";
+    CodeWrong "code_wrong" 403 "The code from the phone is wrong or too old";
     SetupCodeWrong "setup_code_wrong" 403 "The setup code is wrong";
     NotFound "not_found" 404 "Does not exist, or the caller may not see it";
     SetupDone "setup_done" 409 "The server already has a key";

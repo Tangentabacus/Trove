@@ -280,7 +280,9 @@ pub fn run_setup(call: &Call, tx: &mut Tx) -> Result<Value> {
         crate::status::config_event(tx, before, after)?;
     }
     tx.fx.config = true;
+    let (_, top) = crate::superadmin::insert(tx)?;
     let mut v = with_secret(app, key_json_by_id(tx.c, &key)?, &secret);
+    v["super_admin_key"] = top.into();
     // The link has to carry the address that was just chosen, which is not in force before the commit.
     v["pairing_link"] = app.pairing_link_with(&Config::load(tx.c)?, &secret).into();
     Ok(v)

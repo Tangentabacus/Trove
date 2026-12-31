@@ -19,6 +19,7 @@ use crate::{
     library,
     libstate::LibState,
     shelf::version_path,
+    superadmin,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -236,6 +237,47 @@ pub struct Before {
     links: Later,
     /// Device, public key and since when, of the computers that are tied to their security chip. `None` likewise.
     chips: Later,
+    /// Keys that are admins, and the super admin with its codes, if it had one.
+    admins: Vec<String>,
+    top: Option<Top>,
+}
+
+/// The super admin as it was just before.
+#[derive(Default)]
+struct Top {
+    key: String,
+    label: String,
+    scopes: String,
+    created_at: i64,
+    device: String,
+    codes: Option<(Vec<u8>, i64, String, i64)>,
+}
+
+fn top(c: &Connection) -> Result<Option<Top>> {
+    let Some(key) = superadmin::find(c)? else { return Ok(None) };
+    let mut t = c.query_row(
+        "SELECT k.key_id, k.label, k.scopes, k.created_at, d.device_id FROM key k JOIN device d USING (key_id)
+         WHERE k.key_id=?1 AND d.kind='direct'",
+        [&key],
+        |r| {
+            Ok(Top {
+                key: r.get(0)?,
+                label: r.get(1)?,
+                scopes: r.get(2)?,
+                created_at: r.get(3)?,
+                device: r.get(4)?,
+                codes: None,
+            })
+        },
+    )?;
+    t.codes = c
+        .query_row(
+            "SELECT secret, last_step, recovery, created_at FROM second_factor WHERE key_id=?1",
+            [&key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    Ok(Some(t))
 }
 
 impl Before {
@@ -286,6 +328,11 @@ impl Before {
         Ok(Before {
             links: later("deploy_code", "key_id, code_hash, created_at")?,
             chips: later("device_chip", "device_id, public_key, created_at")?,
+            admins: c
+                .prepare("SELECT key_id FROM key WHERE scopes LIKE '%\"admin\"%' AND revoked_at IS NULL")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?,
+            top: top(&c)?,
             same: meta(&c, "server_id")? == meta(now, "server_id")?,
             places: used.then_some(places),
             keys: gone("key")?,
@@ -303,6 +350,7 @@ impl Before {
         if !self.same {
             return Ok(());
         }
+        self.keep_super_admin(tx.c)?;
         tx.c.execute_batch("SAVEPOINT cut_off")?;
         let mut n = self.cut_off(tx, true)?;
         if !has_admin(tx.c, tx.now)? {
@@ -314,6 +362,37 @@ impl Before {
         if n > 0 {
             let msg = "Keys and computers that were cut off after the backup was made stay cut off";
             tx.event(Event::new("server.restored", msg).data(json!({"kept_cut_off": n})))?;
+        }
+        Ok(())
+    }
+
+    /// The super admin stays who it is, with its codes. Who was no admin any more does not become one again, or
+    /// a restore would be a way around the super admin.
+    fn keep_super_admin(&self, c: &Connection) -> Result<()> {
+        let Some(t) = &self.top else { return Ok(()) };
+        c.execute(
+            "INSERT OR IGNORE INTO key (key_id, label, scopes, created_at) VALUES (?1,?2,?3,?4)",
+            params![t.key, t.label, t.scopes, t.created_at],
+        )?;
+        c.execute(
+            "INSERT OR IGNORE INTO device (device_id, key_id, kind, name, created_at) VALUES (?1,?2,'direct',?3,?4)",
+            params![t.device, t.key, t.label, t.created_at],
+        )?;
+        c.execute("DELETE FROM second_factor WHERE key_id=?1", [&t.key])?;
+        if let Some((secret, last, recovery, created)) = &t.codes {
+            c.execute(
+                "INSERT INTO second_factor VALUES (?1,?2,?3,?4,?5)",
+                params![t.key, secret, last, recovery, created],
+            )?;
+        }
+        let rows: Vec<(String, String)> = c
+            .prepare("SELECT key_id, scopes FROM key WHERE scopes LIKE '%\"admin\"%' AND revoked_at IS NULL")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (key, scopes) in rows.into_iter().filter(|r| r.0 != t.key && !self.admins.contains(&r.0)) {
+            let mut s: Vec<String> = serde_json::from_str(&scopes)?;
+            s.retain(|s| s != "admin" && s != superadmin::SCOPE);
+            c.execute("UPDATE key SET scopes=?2 WHERE key_id=?1", params![key, serde_json::to_string(&s)?])?;
         }
         Ok(())
     }
