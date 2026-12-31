@@ -3,6 +3,15 @@ Dead-simple, self-hosted file sync. Your files stay ordinary files, on your serv
 
 Trove has two parts: a server, which is a Docker image, and an app for Windows. You can also reach your files from any browser. Apps for macOS and Linux are planned.
 
+- **Everything is there, and takes hardly any space.** On Windows, every file shows up at once and downloads when you open it.
+- **Nothing gets stuck.** One file that cannot sync never holds up the others. Trove lists it and says why.
+- **Mistakes can be undone.** Trove keeps deleted files and older versions, and holds back mass deletions and damage by ransomware until you answer.
+- **A second copy every night**, on another disk, a network share or cloud storage.
+- **It works away from home**, without changes to your router.
+- **Sharing** of folders and single files with the other people on your server.
+
+Trove is new. Keep another backup of anything you cannot lose. Some things are [not there yet](docs/client.md#10-what-is-there-so-far).
+
 ## 1. Install the server
 
 You need Docker and a folder with enough room for your files. Put that folder in place of `/path/for/trove`:
@@ -33,9 +42,11 @@ You need Windows 10 (version 1809 or later) or Windows 11. You do not need to be
 2. Trove asks for the address of your server, for example `192.168.1.20:8443`, and opens it in your browser. Sign in there with your key and press **Connect this computer**.
 3. Back in Trove, tick the folders you want on this computer. You can add Desktop, Documents and Pictures too.
 
+Folders that are added on the server later appear on your computers by themselves.
+
 Trove then runs in the background and starts by itself when you sign in. The icon next to the clock shows how it is doing.
 
-**To update**, click **Update** when Trove tells you that there is a new version. Tick **Always automatically update Trove**, and it does this by itself from then on. **Settings** in the window has the same switch, and a few others. **To remove it**, use Windows' list of installed apps. Your files stay either way. Files that are online only leave the computer when you remove Trove, and stay on the server.
+**To update**, click **Update** when Trove tells you that there is a new version. Tick **Always automatically update Trove**, and it does this by itself from then on. **Settings** in the window has the same switch, and a few others. They are the same on all your computers, unless you turn that off. **To remove it**, use Windows' list of installed apps. Your files stay either way. Files that are online only leave the computer when you remove Trove, and stay on the server.
 
 The app and the server do not need to have the same version. Update them in any order, whenever it suits you.
 
@@ -53,18 +64,23 @@ Trove switches between home and away by itself. Your files stay encrypted betwee
 - **A key is a person.** You sign in with it, and it decides which folders you may open.
 - **A computer has its own pass**, which it gets when you connect it. If you lose a laptop, cut off that laptop under **Keys and computers**. Your key and your other computers go on as before.
 - **Lost your key?** Choose **I lost my key** where you sign in. The person who runs the server gives you a new one, after you have read them the code on your screen.
-- **Running the server?** Make an **emergency key** and lock it away. If every admin key is gone, `docker exec trove /trove-server new-admin-key` makes a new one.
+- **Running the server?** An admin key can open every file on it. Make an **emergency key** and lock it away. If every admin key is gone, `docker exec trove /trove-server new-admin-key` makes a new one.
 
-## Good to know
+## Your files
 
-- **Sync what you already have.** Add a share or directory to the container, for example with `-v /path/to/media:/media`, or in an empty **Share** field on Unraid. Then press **Add folders** and tick it. You can add several at once. Nothing in it is copied or moved.
-- **Keep a second copy.** Under **Backup**, Trove copies everything to another disk, a network share or cloud storage (S3) every night, as ordinary files, and checks that it can be read. For cloud storage, you can have it encrypted with a password of your own. For a disk or share, add `-v /path/of/the/disk:/backup` to the first command. After a disaster, install Trove anywhere and choose **Bring a server back** on its first page.
-- Trove is new. Keep another backup of anything you cannot lose.
-- One file that cannot sync never holds up the others. Trove lists it and says why.
-- Several people use one Windows computer? Tick **For everyone who uses this computer** when you add a folder. They all use one copy of it, and only you have to set it up. Windows asks for an administrator once.
-- On Windows, every file shows up at once and downloads when you open it. Right-click a file or folder and choose **Always keep on this device** to have it without a connection, or **Free up space** to keep it on the server only.
-- When the disk gets full, Trove frees the files you have not used for longest. They stay on the server.
-- Some things are [not there yet](docs/client.md#10-what-is-there-so-far).
+- **Sync what you already have.** Add a directory to the container, for example with `-v /path/to/media:/media`. Then press **Add folders** and tick it. You can add several at once. Nothing in it is copied or moved.
+- **Online or on this computer.** Right-click a file or folder and choose **Always keep on this device** to have it without a connection, or **Free up space** to keep it on the server only. When the disk gets full, Trove frees the files you have not used for longest. They stay on the server.
+- **Leave out what you do not need.** Press **Subfolders** next to a folder in the app, and choose which ones this computer syncs.
+- **In the browser** you can open, upload, rename, move and delete files, and make new folders.
+- **Share a file or folder** with someone else who has a key, from its menu in the browser. You choose whether they can change it, and whether they can download it.
+- **Several people use one Windows computer?** Tick **For everyone who uses this computer** when you add a folder. They all use one copy of it, and only you have to set it up. Windows asks for an administrator once. These folders sync only at home for now.
+
+## When something goes wrong
+
+- **Older versions and deleted files** are kept for 30 days, or less if the server's disk is nearly full. In the browser, choose **Versions** for a file, or **Restore to a date** for a whole folder.
+- **Too many changes at once?** If a computer suddenly deletes or damages a large number of files, Trove holds that back and asks you first. Everything else goes on syncing.
+- **Alerts.** Trove can tell you by email or on your phone when something needs you, such as a full disk or a failed backup. Set it up under **Settings** on the server's page.
+- **Keep a second copy.** Under **Backup**, Trove copies everything to another disk, a network share or cloud storage (S3) every night, as ordinary files, and checks that it can be read. You can have it encrypted with a password of your own instead, but nobody can open it if you lose both the password and the server. For a disk or share, add `-v /path/of/the/disk:/backup` to the first command. After a disaster, install Trove anywhere and choose **Bring a server back** on its first page.
 
 ## Work on it
 
