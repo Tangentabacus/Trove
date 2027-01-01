@@ -170,6 +170,11 @@ pub fn look(f: &Facts, since: &mut Since) -> Value {
 pub fn locked(mut v: Value) -> Value {
     v["managed"] = true.into();
     for p in v["problems"].as_array_mut().into_iter().flatten() {
+        // Nobody there has a key.
+        if p["id"] == "chip_wrong" {
+            p["title"] = "The security chip of this computer is another one".into();
+            p["text"] = "So your server does not accept this computer. That happens after a repair, or when the disk moved to another computer. The files are still here.".into();
+        }
         let mut theirs = !p["versions"].as_array().is_none_or(Vec::is_empty);
         let all = p["actions"].as_array().cloned().unwrap_or_default();
         let kept: Vec<Value> = all
@@ -255,7 +260,7 @@ fn for_everyone(mut p: Value, managed: bool) -> Value {
             v["everyone"] = true.into();
         }
     };
-    if !managed && matches!(p["id"].as_str(), Some("unauthorized" | "stranger")) {
+    if !managed && matches!(p["id"].as_str(), Some("unauthorized" | "chip_wrong" | "stranger")) {
         // The user's own connection can bring the shared one back.
         p["actions"] = json!([ask("Connect again", json!({"do": "pair"}))]);
         p["title"] = "The folders for everyone have to be connected again".into();
@@ -450,6 +455,15 @@ fn connection(f: &Facts, server: &Server, gone: i64) -> Option<Problem> {
             "This computer has to be connected again",
             "Your server does not accept it any more. That happens when it was cut off there, or when the server was set up anew. Your files are still here.".into(),
             vec![view("Connect again", "connect")],
+            true,
+        ),
+        // The chip may need a moment after the computer was switched on.
+        "chip_wrong" if gone < PATIENCE => None,
+        "chip_wrong" => p(
+            "chip_wrong",
+            "Trove needs your key again",
+            "The security chip in this computer is not the one it was connected with. That happens after a repair, or when the disk moved to another computer. Connect again with your key. Or ask whoever runs your server to reset the chip there, and Trove goes on by itself. Your files are still here.".into(),
+            vec![view("Connect again", "connect"), again()],
             true,
         ),
         "stranger" => p(
@@ -914,6 +928,10 @@ mod tests {
         let theirs = locked(state("attention", json!([p("unauthorized"), p("held|1")])));
         let v = combine(state("ok", none()), &theirs);
         assert_eq!(v["problems"][0]["actions"][0]["ask"], json!({"do": "sync", "everyone": true}));
+        let theirs = locked(state("attention", json!([p("chip_wrong")])));
+        let v = combine(state("ok", none()), &theirs);
+        assert!(!v["problems"].to_string().contains("\"pair\""), "{v}");
+        assert_eq!(v["problems"][0]["title"], "The security chip of this computer is another one");
         // Away from home, only the user's own folders reach the server.
         let mut mine = state("ok", none());
         mine["away"] = true.into();
@@ -1002,6 +1020,9 @@ mod tests {
         assert_eq!(at(700_000, "refused", true, true)["problems"][0]["id"], "server");
         let h = at(0, "unauthorized", true, true);
         assert_eq!(h["problems"][0]["actions"][0]["label"], "Connect again");
+        assert_eq!(at(0, "chip_wrong", true, true)["state"], "connecting");
+        let h = at(30_000, "chip_wrong", true, true);
+        assert_eq!(h["problems"][0]["actions"][0]["view"], "connect");
         let h = at(0, "unsupported_version", true, true);
         assert_eq!(h["problems"][0]["actions"][0]["ask"]["do"], "update");
     }

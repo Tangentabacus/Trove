@@ -172,6 +172,17 @@ $link = (Api POST handoff @{ kind = 'sync' }).link
 Trove pair $link | Out-Null
 Start-Sleep 3
 Picture '6-connected'
+# Whether this computer has a security chip that works, as Windows sees it. With one, Trove has to use it.
+$chip = Get-Tpm
+Write-Host "The security chip: $($chip | Select-Object TpmPresent, TpmReady, TpmEnabled, ManufacturerIdTxt | ConvertTo-Json -Compress)"
+$chip = $chip.TpmPresent -and $chip.TpmReady
+$me = (Api GET devices).items | Where-Object { $_.kind -eq 'sync' }
+if ($chip -ne [bool]$me.chip_since) { throw "Security chip: $chip, but the server says '$($me.chip_since)'" }
+if ($chip) {
+    $token = (Get-Content "$env:LOCALAPPDATA\Trove\config.json" -Raw | ConvertFrom-Json).server.token
+    $code = curl.exe -ks -o NUL -w '%{http_code}' "$at/api/v1/self" -H "authorization: Bearer $token"
+    if ($code -ne 401) { throw "The token opens the server without the chip: $code" }
+}
 $folder = (Status).available[0].folder_id
 $files = "$env:USERPROFILE\Trove\Files"
 Trove add $folder $files | Out-Null
@@ -870,6 +881,9 @@ if ($code) { throw "The package failed with $code`: $(& $problem)" }
 $serve = Start-Process wsl -PassThru -WindowStyle Hidden -ArgumentList '-u root -- env TROVE_DATA=/root/trove TROVE_LISTEN=0.0.0.0:18443 TROVE_AWAY_CONTROL=http://127.0.0.1:18460 /root/trove-server'
 Until 'the computer connects itself and has the folder' 150 { Test-Path "$root\Team\monday.txt" }
 if ((Get-Content "$env:ProgramFiles\Trove\data\config.json" -Raw) -match 'tre_') { throw 'The code stays on the computer' }
+# The service has a key of its own in the chip, with nobody signed in.
+$its = (Api GET "devices?key_id=$($fleet.key_id)").items | Where-Object { $_.shared -and -not $_.revoked_at }
+if ($chip -ne [bool]$its.chip_since) { throw "Security chip: $chip, but for the service the server says '$($its.chip_since)'" }
 Expect 'Anna opens a file that nobody has opened' (As anna "Get-Content '$root\Team\monday.txt'") 'monday'
 As ben "Set-Content '$root\Team\from ben.txt' ben -NoNewline" | Out-Null
 Until 'what Ben puts there is on the server' 60 { (There 'Team/from ben.txt') -match 'ben' }

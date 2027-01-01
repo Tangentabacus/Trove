@@ -327,7 +327,20 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 
 **The user's own folders are the user's own.** Somebody who installs the ordinary app and connects with a key of their own decides about those. Whether people may install programs is for Windows' own policies. *Simple.*
 
-### D49. The first window suggests a backup
+### D49. Computers are tied to their security chip
+**Adds**, asked for by the owner, 2026-12-31: once a key was given, the computer proves by itself that it is the right one, and if it cannot, Trove asks for the key again ([keys.md §10](keys.md#10-security-chips)).
+
+**The key stays the only thing that people handle.** The chip works behind it, without a password, a prompt or an account. *Simple.*
+
+**A session for an hour, not a signature on every request.** A chip needs up to a second for a signature. Client certificates in TLS would do the same, but not through a reverse proxy. *Fast.*
+
+**Computers without a chip go on working.** The server has to be reachable from old hardware too, so refusing them is a setting. *Simple.*
+
+**A chip can break, so there are two ways back**: the key, and an admin's reset. Neither moves a file. *Durable.*
+
+**No attestation.** Proof that a key really is in a chip needs the certificates of every chip maker. It would only guard against people who have a valid key anyway. *Simple.*
+
+### D50. The first window suggests a backup
 **Adds**, asked for by the owner, 2026-12-31: whoever sets up a computer is asked whether Trove should back up their important folders, and is led through it ([client.md §5](client.md#5-desktop-documents-and-other-personal-folders)).
 
 **Syncing, and no second mechanism.** The copy is an ordinary folder on the server, with older versions and deleted files for 30 days. A separate kind of backup would need its own rules, screens and restore. *Simple.*
