@@ -921,6 +921,16 @@ foreach ($do in @{ do = 'pause' }, @{ do = 'free_after'; folder_id = $cams; free
 }
 Expect 'Nothing about it can be changed on the computer' ((Shared).connection.state) 'online'
 Expect 'Ben cannot stop it either' (As ben "sc.exe stop TroveShared; sc.exe config TroveShared start= disabled; Remove-Item '$env:ProgramFiles\Trove\trove-engine.exe'; Set-ItemProperty HKLM:\SOFTWARE\Trove* Version 0; (Get-Service TroveShared).Status") '(?s) 5:.* 5:.*denied.*Running'
+# Nor with the package itself, which Windows lets everybody repair.
+Copy-Item $Managed "$env:PUBLIC\Trove-Managed.msi"
+$other = "$link$($tail -replace '=30', '=5')"
+foreach ($how in '/fa', '/i') {
+    As ben "`$p = Start-Process msiexec.exe -PassThru -ArgumentList '$how', '$env:PUBLIC\Trove-Managed.msi', '/qn', 'REINSTALL=ALL', 'LINK=`"$other`"'; if (-not `$p.WaitForExit(60000)) { `$p.Kill() }; `$p.ExitCode" | Out-Null
+}
+Start-Sleep 3
+Expect 'Ben cannot change it with the package' (& $days) '^30 30$'
+Expect 'and it goes on' ((Shared).connection.state) 'online'
+Remove-Item "$env:PUBLIC\Trove-Managed.msi"
 $product = Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\* | Where-Object { $_.DisplayName -eq 'Trove' -and $_.WindowsInstaller }
 if ($product.NoRemove -ne 1) { throw 'The list of apps offers to remove the package' }
 # What Explorer offers for a file. Windows does not say it here on every version, so this is only to be read.

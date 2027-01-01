@@ -6,10 +6,11 @@ use crate::{
     chip, codes,
     error::{ApiError, Code, Result},
     event::{Actor, Event},
+    net::Newcomer,
     ops::{self, Call, Operation, Run},
     shares, superadmin, web,
 };
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use http_body_util::{BodyExt, Full, Limited, combinators::UnsyncBoxBody};
 use hyper::{
     HeaderMap, Request, StatusCode,
@@ -18,7 +19,8 @@ use hyper::{
 };
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Map, Value, json};
-use std::{net::IpAddr, sync::Arc};
+use std::{net::IpAddr, sync::Arc, time::Duration};
+use tokio::sync::Semaphore;
 use trove_core::{id, proto::NO_SUCH_ADDRESS, time::now_ms};
 
 pub type Out = UnsyncBoxBody<Bytes, std::io::Error>;
@@ -29,6 +31,8 @@ pub struct Body {
     pub inner: Option<Incoming>,
     pub headers: HeaderMap,
     pub idem: Option<Idem>,
+    /// Whether it is from somebody who has not signed in.
+    pub stranger: bool,
 }
 
 /// `Idempotency-Key`, with what the request was.
@@ -39,14 +43,24 @@ pub struct Idem {
 }
 
 const JSON_LIMIT: usize = 4 << 20;
+/// The same for somebody who has not signed in. The longest such request is the one that ends the setup.
+const STRANGER_LIMIT: usize = 64 << 10;
+/// How many of those are read at once. Each holds memory until it is there or `STRANGER_PATIENCE` is over.
+const STRANGERS: usize = 64;
+const STRANGER_PATIENCE: Duration = Duration::from_secs(20);
+/// Without a pause as long as this, a body may take as long as it needs.
+const PAUSE: Duration = Duration::from_secs(60);
 
 impl Body {
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|v| v.to_str().ok())
     }
     pub async fn bytes(&mut self, limit: usize) -> Result<Bytes> {
-        let Some(b) = self.inner.take() else { return Ok(Bytes::new()) };
-        read(b, limit).await
+        match self.inner.take() {
+            None => Ok(Bytes::new()),
+            Some(b) if self.stranger => read_stranger(b).await,
+            Some(b) => read(b, limit).await,
+        }
     }
     pub async fn json<T: serde::de::DeserializeOwned>(&mut self, limit: usize) -> Result<T> {
         let b = self.bytes(limit).await?;
@@ -55,13 +69,32 @@ impl Body {
 }
 
 async fn read(b: Incoming, limit: usize) -> Result<Bytes> {
-    match Limited::new(b, limit).collect().await {
-        Ok(c) => Ok(c.to_bytes()),
+    let mut b = Limited::new(b, limit);
+    let mut all = BytesMut::new();
+    let late = |_| ApiError::invalid("The request was cut short: nothing came for a minute");
+    let done = loop {
+        match tokio::time::timeout(PAUSE, b.frame()).await.map_err(late)? {
+            None => break Ok(()),
+            Some(Ok(f)) => all.extend_from_slice(f.data_ref().unwrap_or(&Bytes::new())),
+            Some(Err(e)) => break Err(e),
+        }
+    };
+    match done {
+        Ok(()) => Ok(all.freeze()),
         Err(e) if e.is::<http_body_util::LengthLimitError>() => {
             Err(ApiError::new(Code::TooLarge, format!("The body is larger than {limit} bytes.")))
         }
         Err(e) => Err(ApiError::invalid(format!("The request was cut short: {e}"))),
     }
+}
+
+/// Reads what somebody sent who has not signed in. Anybody can do that, so it must not cost much.
+async fn read_stranger(b: Incoming) -> Result<Bytes> {
+    static ROOM: Semaphore = Semaphore::const_new(STRANGERS);
+    let busy =
+        || ApiError::new(Code::RateLimited, "Too many requests at the same time. Try again in a minute.");
+    let _place = ROOM.try_acquire().map_err(|_| busy())?;
+    tokio::time::timeout(STRANGER_PATIENCE, read(b, STRANGER_LIMIT)).await.map_err(|_| busy())?
 }
 
 pub fn full(b: impl Into<Bytes>) -> Out {
@@ -250,11 +283,9 @@ async fn handle(app: &Arc<App>, req: Request<Incoming>, ip: IpAddr, request_id: 
         return Err(ApiError::of(Code::SetupRequired).hint("Open the server's address in a browser."));
     }
     let now = now_ms();
-    if let Some(s) = app.limiter.blocked(ip, now) {
-        return Err(ApiError::new(
-            Code::RateLimited,
-            format!("Too many failed attempts. Try again in {s} seconds."),
-        ));
+    // The codes that these take are short. Whoever signs in gets past it, see `sign_in`.
+    if op.who.public() && op.method != "GET" {
+        unblocked(app, ip, now)?;
     }
 
     let mut args = path_args;
@@ -297,11 +328,24 @@ async fn handle(app: &Arc<App>, req: Request<Incoming>, ip: IpAddr, request_id: 
             ..Actor::default()
         },
     };
+    let known = head.extensions.get::<Arc<Newcomer>>().cloned();
+    if let Some(k) = known.as_ref().filter(|_| who.is_some()) {
+        k.admit();
+    }
     let result = answer(app, op, who, actor.clone(), args, &query, &path, head.headers, body, now).await;
-    if let Err(e) = &result {
-        note_failure(app, op, &actor, ip, e, now);
+    match &result {
+        Err(e) => note_failure(app, op, &actor, ip, e, now),
+        // A download by a link can take hours.
+        Ok(_) if op.name == "open_link" => known.iter().for_each(|k| k.admit()),
+        Ok(_) => {}
     }
     result
+}
+
+/// Refuses an address from which too many attempts failed.
+fn unblocked(app: &App, ip: IpAddr, now: i64) -> Result<()> {
+    let Some(s) = app.limiter.blocked(ip, now) else { return Ok(()) };
+    Err(ApiError::new(Code::RateLimited, format!("Too many failed attempts. Try again in {s} seconds.")))
 }
 
 /// Logs what a failed request means.
@@ -355,6 +399,9 @@ async fn sign_in(
         }
         Err(auth::SESSION_OVER) => Err(ApiError::of(Code::SessionExpired)),
         Err(reason) => {
+            // Only now: a whole office can share one address, and one computer in it that was cut off and goes on
+            // trying must not shut out the others. Nobody can guess a valid credential in any case.
+            unblocked(app, ip, now)?;
             auth::log_denied(app, &anonymous, ip, reason, None, now);
             Err(ApiError::of(Code::Unauthorized))
         }
@@ -395,14 +442,19 @@ async fn answer(
         let mut call = Call { app: app.clone(), op, who, actor, args, now, scope: None, coded: false };
         let call = blocking(move || permit(&mut call).map(|()| call)).await?;
         let coded = call.coded.then(|| call.who().device_id.clone());
-        let done = run(call, Body { inner: Some(body), headers, idem }).await;
+        let stranger = call.who.is_none();
+        let done = run(call, Body { inner: Some(body), headers, idem, stranger }).await;
         if let (Some(d), Err(_)) = (coded, &done) {
             app.codes.give_back(&d, now);
         }
         return done;
     }
     let takes_body = op.params.iter().any(|p| p.at == ops::At::Body);
-    let bytes = if takes_body { read(body, JSON_LIMIT).await? } else { Bytes::new() };
+    let bytes = match who {
+        _ if !takes_body => Bytes::new(),
+        Some(_) => read(body, JSON_LIMIT).await?,
+        None => read_stranger(body).await?,
+    };
     if let Some(i) = &mut idem {
         i.hash.update(&bytes);
     }
@@ -482,7 +534,21 @@ pub fn log_call(call: &Call) {
     if call.who.is_some() && call.op.logged() {
         let mut shown = call.args.clone();
         shown.retain(|k, _| {
-            !matches!(k.as_str(), "code" | "key" | "known_browser" | "content" | "email" | "push")
+            !matches!(
+                k.as_str(),
+                "code"
+                    | "key"
+                    | "known_browser"
+                    | "content"
+                    | "email"
+                    | "push"
+                    | "token"
+                    | "replaces"
+                    | "password"
+                    | "secret_key"
+                    | "challenge"
+                    | "signature"
+            )
         });
         // What was asked for, because the caller can read this and may not know the folder.
         if let Some(s) = &call.scope {

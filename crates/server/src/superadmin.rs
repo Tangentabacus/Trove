@@ -46,7 +46,8 @@ pub fn refused(what: &str) -> ApiError {
 }
 
 /// Changing any of these could weaken the server for everybody or hide what somebody did.
-const SETTINGS: &[&str] = &["chip_check", "trusted_proxies", "tls_names", "event_retention_days"];
+/// The address is where new computers and lost keys are sent.
+const SETTINGS: &[&str] = &["address", "chip_check", "trusted_proxies", "tls_names", "event_retention_days"];
 /// What changes or ends the key in `key_id`, and the device in `device_id`.
 const KEYS: &[&str] = &[
     "roll_key",
@@ -67,6 +68,10 @@ pub fn only(call: &Call, c: &Connection, who: &Caller) -> Result<bool> {
     }
     if op == "update_config" {
         return Ok(SETTINGS.iter().any(|s| call.has(s)));
+    }
+    // They also tell about the super admin, and about admins.
+    if op == "update_alerts" {
+        return Ok(true);
     }
     let gives = call.texts("scopes").contains(&"admin");
     if op == "create_key" {

@@ -155,6 +155,8 @@ async fn admins_and_the_super_admin() {
         ("PATCH", "/api/v1/config".into(), json!({"chip_check": "off"})),
         ("PATCH", "/api/v1/config".into(), json!({"server_name": "x", "trusted_proxies": ["10.0.0.1"]})),
         ("PATCH", "/api/v1/config".into(), json!({"event_retention_days": 30})),
+        ("PATCH", "/api/v1/config".into(), json!({"address": "elsewhere.test"})),
+        ("PATCH", "/api/v1/alerts".into(), json!({"push": null})),
         ("PUT", "/api/v1/backup".into(), place),
         ("DELETE", "/api/v1/backup".into(), Value::Null),
         ("POST", "/api/v1/backup/restore".into(), json!({})),

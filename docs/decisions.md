@@ -392,6 +392,17 @@ When syncing is slow, the question is whether the server, the network or a compu
 
 **Asked once.** A suggestion that comes back is a nuisance. *Simple.*
 
+### D55. What is open to strangers is small
+**Adds**, after the security audit asked for by the owner, 2026-12-31: limits for everybody who has not signed in, and a longer list of what only the super admin can do.
+
+**Strangers get a share, and never the whole.** Connections, memory and time for requests without a sign-in are limited ([keys.md §8](keys.md#8-failed-attempts)). Computers that are signed in have none of these limits, so a large first upload is not held up. *Secure, fast.*
+
+**Wrong keys slow down only wrong keys.** Keys are too long to guess, so the wait is there for the log and the processor. It must not stop a computer that has a valid token. *Durable.*
+
+**Alerts and the server's address belong to the super admin.** Alerts tell about the super admin too, and new computers go to the address that the server names. An admin sees both, and can send a test message. *Secure.*
+
+**Deleted for good means at once.** Whether old content can still be fetched is decided by what is listed now, and not by whether the disk has been cleaned up yet. *Simple.*
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.

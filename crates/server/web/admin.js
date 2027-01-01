@@ -49,7 +49,7 @@ export async function overview(main, me) {
     if (requests.length) notes.push(['warn', [`${requests.map(r => r.name).join(', ')} asked for a new key. `, h('a', { href: '#/users' }, 'Answer')]]);
     if (!me.super_admin) notes.push(['', ['New in Trove: a super admin, who runs the server and has no files. ', h('a', { href: '#/users' }, 'Set it up')]]);
     if (!s.backup.target && !s.backup.restoring && me.top) notes.push(['', ['If this server or its disk dies, your files here are gone. ', h('a', { href: '#/backup' }, 'Set up a backup')]]);
-    if (!alerts.email && !alerts.push) notes.push(['', ['Trove can write to you when something goes wrong. ', h('a', { href: '#/settings' }, 'Set up alerts')]]);
+    if (me.top && !alerts.email && !alerts.push) notes.push(['', ['Trove can write to you when something goes wrong. ', h('a', { href: '#/settings' }, 'Set up alerts')]]);
   }
   const asked = q => { const e = question(q, () => e.remove()); return e; };
   add(main, held.map(asked), notes.length || held.length ? h('div', notes.map(([c, t]) => h(`div.note.said${c ? '.' + c : ''}`, c && sign('attention'), h('div.grow', t)))) : h('div.note.row', sign('ok'), h('p', 'Everything is up to date.')));
@@ -216,7 +216,7 @@ export async function activity(main, me, folders, params) {
 export async function settings(main, me) {
   title(main, 'Settings');
   const admin = me.scopes.includes('admin'), may = admin || me.scopes.includes('config.write');
-  const [c, told] = await Promise.all([(may || me.scopes.includes('audit.read')) && api('GET', 'config').catch(() => null), admin && alerts()]);
+  const [c, told] = await Promise.all([(may || me.scopes.includes('audit.read')) && api('GET', 'config').catch(() => null), admin && alerts(me.top)]);
   add(main, c && serverSettings(c, may, me.top), told, admin && away(me), codes(me));
   add(main, h('div.card', h('h2', 'You'), h('p', 'You are signed in as ', person(me), me.role === 'super' ? '. You are signed out after 15 minutes without use.' : '.'),
     h('p.soft.small', `Closing this tab signs you out here.${me.role === 'super' ? '' : ' Your computers stay connected.'}`), button([icon('out'), 'Sign out'], async () => {
@@ -285,9 +285,9 @@ function serverSettings(c, may, top) {
       e.preventDefault();
       const v = Object.fromEntries(new FormData(f)), list = s => s.split(/[\s,]+/).filter(Boolean);
       const want = {
-        server_name: v.server_name, address: v.address, retention_days: +v.retention_days, silent_after_days: +v.silent_after_days, scrub_interval_days: +v.scrub_interval_days,
+        server_name: v.server_name, retention_days: +v.retention_days, silent_after_days: +v.silent_after_days, scrub_interval_days: +v.scrub_interval_days,
         min_free_bytes: v.min_free === '' ? null : Math.round(+v.min_free * GB), mdns: f.elements.mdns.checked,
-        ...(safe && { event_retention_days: v.event_retention_days === '' ? null : +v.event_retention_days, tls_names: list(v.tls_names), trusted_proxies: list(v.trusted_proxies), chip_check: v.chip_check }),
+        ...(safe && { address: v.address, event_retention_days: v.event_retention_days === '' ? null : +v.event_retention_days, tls_names: list(v.tls_names), trusted_proxies: list(v.trusted_proxies), chip_check: v.chip_check }),
       };
       const changed = Object.fromEntries(Object.entries(want).filter(([k, x]) => JSON.stringify(x) !== JSON.stringify(c[k]) && !(k === 'min_free_bytes' && c[k] && x && Math.abs(x - c[k]) < GB / 20)));
       if (!Object.keys(changed).length) return toast('Nothing has changed.');
@@ -300,7 +300,7 @@ function serverSettings(c, may, top) {
   },
   h('h2', 'This server'),
   field('Name', h('input', { name: 'server_name', value: c.server_name, required: true, disabled: !may })),
-  field('Address', h('input', { name: 'address', value: c.address, placeholder: location.host, disabled: !may }), 'What other computers use to reach it, such as nas.local or 192.168.1.20. Pairing links carry it.'),
+  field('Address', h('input', { name: 'address', value: c.address, placeholder: location.host, disabled: !safe }), `What other computers use to reach it, such as nas.local or 192.168.1.20. Pairing links carry it.${may && !safe ? ` ${TOP}` : ''}`),
   field('Keep deleted files and older versions for (days)', n('retention_days', c.retention_days, 1, 3650, { required: true })),
   field('Leave free on each disk (GB)', n('min_free', c.min_free_bytes === null ? null : +(c.min_free_bytes / GB).toFixed(1), 0, 1e6, { step: 'any', placeholder: 'Decided by the size of the disk' }), 'When less is free, the oldest versions go first, and then new files are refused.'),
   h('details', h('summary', 'More'), h('div', { class: 'more' },
@@ -322,15 +322,16 @@ const MAIL = { 'gmail.com': ['smtp.gmail.com', 'https://myaccount.google.com/app
 const NTFY = 'https://ntfy.sh/';
 const out = (href, text) => h('a', { href, target: '_blank', rel: 'noreferrer' }, text);
 
-async function alerts() {
+async function alerts(top) {
   const box = h('div.card');
   const load = async () => {
     const a = await api('GET', 'alerts'), { email, push, failed } = a;
     const row = (name, what, way, set, off) => h('div.row.between.spaced', h('div', h('b', name), h('div.small.soft', what ?? 'Off'), failed[way] && h('p.bad.small', `The last alert did not arrive. ${failed[way]}`)),
-      h('div.row', button(what ? 'Change' : 'Set up', set), what && button('Turn off', () => attempt(() => api('PATCH', 'alerts', off), 'Turned off.').then(load))));
+      top && h('div.row', button(what ? 'Change' : 'Set up', set), what && button('Turn off', () => attempt(() => api('PATCH', 'alerts', off), 'Turned off.').then(load))));
     box.replaceChildren();
     add(box, h('h2', 'Alerts'),
       h('p.soft', 'Trove writes to you when something is seriously wrong: a disk that is full, missing or damaging files, a computer that has gone silent or stopped syncing.'),
+      !top && h('p.small.soft', TOP),
       row('Phone', push && `Through ntfy: ${push.url}`, 'phone', () => phone(push).then(ok => ok && load()), { push: null }),
       row('Email', email && `To ${email.to}`, 'email', () => mail(email).then(ok => ok && load()), { email: null }),
       (email || push) && h('p', button('Send a test', async () => { await test(); load(); })));

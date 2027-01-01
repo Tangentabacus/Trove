@@ -775,13 +775,15 @@ pub fn revoke_device(call: &Call, tx: &mut Tx) -> Result<Value> {
     if d["kind"] == "direct" {
         return Err(ApiError::invalid("This is the key itself. Use roll_key to replace its secret."));
     }
-    // A stolen computer must not be able to cut off the rest.
-    if w.kind == "sync" && id != w.device_id {
-        return Err(crate::auth::denied(
-            "scope",
-            "a key or browser",
-            "A computer can only cut off itself.".into(),
-        ));
+    // A stolen computer must not be able to cut off the rest, also not from a page that it opened.
+    if (w.kind == "sync" || w.added) && id != w.device_id {
+        let what = match w.kind.as_str() {
+            "sync" => "A computer can only cut off itself.",
+            _ => {
+                "This page was opened from a computer, so it can only sign itself out. Sign out and in again with your key to cut off others."
+            }
+        };
+        return Err(crate::auth::denied("scope", "a key or browser", what.into()));
     }
     let mut gone = revoke_devices(tx, "WHERE device_id=?1", [id], "request")?;
     if !call.flag("keep_added") {

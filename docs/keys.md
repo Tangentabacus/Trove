@@ -72,11 +72,12 @@ An **admin** is a person: any key can have the scope `admin` beside its own fold
 |---|---|
 | Give or take the scope `admin` | `create_key` and `update_key` with `scopes` |
 | Change, reset or cut off another admin | `update_key`, `roll_key`, `revoke_key`, `create_deploy_link`, `remove_deploy_link`, `approve_key_request`, `remove_code`, and `update_device`, `revoke_device` and `reset_chip` for their computers |
-| Change what protects the server | `update_config` with `chip_check`, `trusted_proxies`, `tls_names` or `event_retention_days` |
+| Change what protects the server | `update_config` with `chip_check`, `trusted_proxies`, `tls_names`, `address` or `event_retention_days` |
+| Decide who hears of problems | `update_alerts` |
 | Decide where the backup goes, turn it off, or bring the server back from it | `set_backup`, `remove_backup`, `restore_backup` |
 | Open the server to other networks | `update_away` |
 
-So a stolen key of an admin cannot lock anybody else out for good, lead the backup elsewhere, or erase the traces. Colors and groups are only for looks, so every admin can change them for everybody. One function decides this for every request before it runs, whatever way it came in (`only` in `crates/server/src/superadmin.rs`).
+So a stolen key of an admin cannot lock anybody else out for good, lead the backup or new computers elsewhere, silence the alerts, or erase the traces. Colors and groups are only for looks, so every admin can change them for everybody. One function decides this for every request before it runs, whatever way it came in (`only` in `crates/server/src/superadmin.rs`).
 
 **Servers from before 0.7.0** have no super admin at first, and everything goes on as it was: their admins may do all of the above. The dashboard offers to make a super admin. It shows the key first, and puts it in force only when the person says that they saved it. All admins stay admins with their files and computers.
 
@@ -174,6 +175,8 @@ A `sync` device may be marked `shared`, meaning that several people on that comp
 
 **Adding a computer from a computer.** `create_handoff` with `kind: sync` lets any `sync` or `browser` device add another device to the same key, without the key secret. The new one never has more access than the key's folder roles. The risk is that a stolen, unlocked computer could add another, so each addition is logged, and `revoke_device` on a device also ends every device added through it unless told otherwise.
 
+**A page opened from a computer**, with "Open Trove in the browser" or a link that a computer made, works with the key's folders like any other page. But nobody showed the key for it, so it can cut off only itself and cannot set up codes from a phone.
+
 **Adding many computers.** `create_deploy_link` makes a link for one key that works any number of times, for the command with which IT installs Trove ([client.md §13](client.md#13-computers-that-it-sets-up)). Install commands end up in management systems and logs, so neither a key nor an admin's access belongs there. The code in this link can register `sync` devices for that key, and nothing else: it cannot list a file or a folder.
 
 - Whoever has it can connect a computer of their own and then has what the key has. So give such computers a key of their own, with only the folders they need. The dashboard makes one.
@@ -227,6 +230,10 @@ With a link the client checks the pin before sending anything, so even the first
 
 Any bad credential gets `unauthorized`, with no hint as to why, and logs `auth.denied` with the reason. After 10 failures in a minute from one address, the server answers `rate_limited` for a minute. Repeats of the same failure from the same address are combined into one event per minute with a count, so an attacker cannot flood the log.
 
+**A valid credential always gets in**, also from an address that has to wait. Otherwise one wrong key in an office, or behind a proxy, would stop everybody there.
+
+**Whoever has not signed in gets little.** Such a request may carry 64 KB and has 20 seconds to arrive, and only 64 of them are read at once. A connection on which nobody signs in ends after about a minute, and one address can hold at most a quarter of all connections that way. A body that is signed in may be as large and as slow as it needs, but ends if nothing at all comes for a minute.
+
 Behind a reverse proxy every request appears to come from the proxy. Forwarded headers are ignored unless the proxy's address is in `trusted_proxies`.
 
 ## 9. Room for profiles (v2)
@@ -273,7 +280,7 @@ A key is long and cannot be guessed, but it can be found. With this, whoever has
 | Everybody else, if they turned codes on | In a browser that is new, and before connecting a computer, making, replacing or ending keys, cutting off a computer, removing a folder, purging, and changing settings, alerts or the backup. One code covers the next 10 minutes |
 | Computers that sync, links for many computers, scripts with a key that has no codes | Never |
 
-- **Turning it on.** `begin_code` gives a secret and its QR code. Nothing counts until a code from the phone has come back through `confirm_code`. It then returns 8 recovery codes, each of which works once in place of the phone.
+- **Turning it on.** `begin_code` gives a secret and its QR code, in a page that was opened with the key. Nothing counts until a code from the phone has come back through `confirm_code`. It then returns 8 recovery codes, each of which works once in place of the phone.
 - **In a page.** An operation that needs a code answers `code_required` and does nothing. The page asks, sends the code with `confirm_code`, and repeats the request. If an action of the super admin fails, its code is not used up.
 - **A known browser** gets a token, `trb_…`, when it gives a code. It keeps it for 90 days after the last sign-in. The token only saves the question: it opens nothing without the key. The super admin's browsers are never remembered.
 - **The key alone.** With codes on, a key by itself can do nothing but sign in. A program gets a key of its own.

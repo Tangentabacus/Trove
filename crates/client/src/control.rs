@@ -20,6 +20,8 @@ use trove_core::{hash::block_hash, secret};
 
 const FILE: &str = "control";
 const LONGEST: u64 = 1 << 20;
+/// How many connections are served at once. Each has a thread, and every user of a shared computer may connect.
+const MOST: usize = 200;
 
 fn proof(secret: &str) -> String {
     block_hash(format!("engine {secret}").as_bytes()).to_string()
@@ -30,13 +32,17 @@ pub fn serve(engine: &Arc<Engine>, home: &Path, anyone: bool) -> Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let secret = secret::new("");
     config::write_whole(&home.join(FILE), format!("{} {secret}", listener.local_addr()?.port()).as_bytes())?;
-    let engine = engine.clone();
+    let (engine, count) = (engine.clone(), Arc::new(()));
     std::thread::Builder::new().name("control".into()).spawn(move || {
         for s in listener.incoming().flatten() {
-            let (engine, secret) = (engine.clone(), secret.clone());
-            let _ = std::thread::Builder::new()
-                .name("control".into())
-                .spawn(move || talk(&engine, s, &secret, anyone));
+            let (engine, secret, one) = (engine.clone(), secret.clone(), count.clone());
+            if Arc::strong_count(&count) > MOST + 1 {
+                continue;
+            }
+            let _ = std::thread::Builder::new().name("control".into()).spawn(move || {
+                let _one = one;
+                talk(&engine, s, &secret, anyone)
+            });
         }
     })?;
     Ok(())

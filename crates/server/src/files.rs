@@ -6,7 +6,7 @@ use crate::{
     db::Tx,
     error::{ApiError, Code, Result},
     http::percent_encode,
-    index::{self, Commit, Entry, Folder, available, has_children, live_at},
+    index::{self, Commit, Entry, Folder, available_to, has_children, live_at},
     keys::at,
     ops::Call,
     shares::{self, Scope},
@@ -646,15 +646,7 @@ pub fn delete_entry(call: &Call, tx: &mut Tx) -> Result<Value> {
 
 /// Whether the content of a deleted file can still be had.
 fn recoverable(c: &Connection, e: &Entry) -> Result<bool> {
-    match &e.content {
-        None => Ok(true),
-        Some(h) => Ok(available(c, &e.folder, h)?
-            || c.query_row(
-                "SELECT EXISTS (SELECT 1 FROM version WHERE entry_id=?1 AND content_hash=?2)",
-                params![e.id, h.as_bytes()],
-                |r| r.get(0),
-            )?),
-    }
+    e.content.as_ref().map_or(Ok(true), |h| available_to(c, e, h))
 }
 
 /// A directory is deleted by deleting what is in it first, which can take a device several batches.
