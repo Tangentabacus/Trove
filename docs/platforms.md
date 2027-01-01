@@ -79,6 +79,8 @@ All three get the same features in the same release. Setup is: install, enter th
 
 The page the server serves is both the admin dashboard and a complete file manager, so any device with a browser can use Trove with nothing installed. It must work in current Safari, Chrome, Edge and Firefox, and on a phone-sized screen.
 
+What takes longer than 0.4 seconds to appear shows a turning ring and “Loading…” in its place. What is quicker shows nothing, so that the page does not flicker.
+
 | Can do | Through |
 |---|---|
 | Browse, search names, sort | `list_entries` |

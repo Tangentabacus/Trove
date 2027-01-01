@@ -1,5 +1,5 @@
 // Starts the page: setup, signing in, and moving between views.
-import { api, h, icon, sign, button, session, onSignedOut, toast, words, all } from '/lib.js';
+import { api, h, icon, sign, button, session, onSignedOut, toast, words, all, loading } from '/lib.js';
 import { filesView, addFolder } from '/files.js';
 import { health, overview, connect, people, activity, settings } from '/admin.js';
 import { backup } from '/backup.js';
@@ -24,7 +24,8 @@ async function register(secret) {
   session.token = d.token;
 }
 
-async function start() {
+const start = () => loading(begin());
+async function begin() {
   const code = /^#code=(trh_\w+)$/.exec(location.hash)?.[1];
   if (code) {
     history.replaceState(null, '', '/');
@@ -47,7 +48,7 @@ async function start() {
     // Each works like a small folder, with an ID that the server knows.
     shares = (await all('shared')).map(s => ({ ...s, share: true, retention: days }));
   } catch (e) {
-    if (!session.token && e.status === 401) return start();
+    if (!session.token && e.status === 401) return begin();
     root.replaceChildren(h('div.center', h('div.panel', h('h1', 'Trove'), h('p', words(e)), button('Try again', start, 'main'))));
     return;
   }
@@ -145,12 +146,12 @@ async function show() {
       if (!folder) main.append(h('h1', 'Deleted files'), h('p', 'Of which folder?'), h('div.list', some.map(f => h('div.item', icon('folder', 'folder'), h('a.name', { href: `#/trash/${f.folder_id}` }, f.name), f.share && h('span.small.soft', `shared by ${f.shared_by}`)))));
       else await filesView(main, open.find(f => f.folder_id === folder), undefined, { trash: true, live });
     } else if (view === 'shared') { sharedView(main, shares);
-    } else if (view === 'server') await overview(main, me);
-    else if (view === 'backup') await backup(main, me);
-    else if (view === 'connect') await connect(main, me, folder && decodeURIComponent(folder).slice(0, 60));
-    else if (view === 'keys' || view === 'computers') await people(main, me, folders);
+    } else if (view === 'server') await loading(overview(main, me), main);
+    else if (view === 'backup') await loading(backup(main, me), main);
+    else if (view === 'connect') await loading(connect(main, me, folder && decodeURIComponent(folder).slice(0, 60)), main);
+    else if (view === 'keys' || view === 'computers') await loading(people(main, me, folders), main);
     else if (view === 'activity') await activity(main, me, folders, params);
-    else if (view === 'settings') await settings(main, me);
+    else if (view === 'settings') await loading(settings(main, me), main);
     else if (usable.length) location.replace(`#/files/${usable[0].folder_id}`);
     else if (shares.length) location.replace('#/shared');
     else main.append(h('div.empty', icon('folder'), h('h1', 'No folder yet'), h('p', sees('folders.create') ? 'Add one to begin.' : 'Ask the person who runs this server to give your key access to a folder.'),
