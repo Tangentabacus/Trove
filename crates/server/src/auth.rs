@@ -385,8 +385,8 @@ impl Who {
                     if role.as_deref().is_some_and(|r| role_rank(r) >= role_rank(p)) {
                         return Ok(());
                     }
-                    // An admin sees every file. Changing them still takes a role.
-                    if p == "viewer" && who.admin() {
+                    // An admin may do everything with every file. What it changes without a role is marked.
+                    if who.admin() {
                         return Ok(());
                     }
                 }

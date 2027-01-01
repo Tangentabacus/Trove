@@ -35,7 +35,7 @@ The dashboard, the client and official tools must always send it. Scripts may le
 
 ## 2. Reading the tables
 
-**Who**: `public`; `any` (every valid credential); a role (`viewer`, `editor`, `owner`), meaning at least that role on the folder; a scope. `admin` always satisfies the other scopes. It also satisfies `viewer`, on every folder, and no higher role. `super` is the super admin alone, and each of these takes a code from its phone ([keys.md §11](keys.md#11-codes-from-a-phone)). Some requests of other operations are left to it as well; [keys.md §2](keys.md#the-super-admin) lists them all.
+**Who**: `public`; `any` (every valid credential); a role (`viewer`, `editor`, `owner`), meaning at least that role on the folder; a scope. `admin` always satisfies the other scopes. It also satisfies every role, on every folder. What changes files that way has `as_admin: true` in the data of its event. `super` is the super admin alone, and each of these takes a code from its phone ([keys.md §11](keys.md#11-codes-from-a-phone)). Some requests of other operations are left to it as well; [keys.md §2](keys.md#the-super-admin) lists them all.
 
 **Danger**
 
@@ -189,6 +189,7 @@ For people, scripts and agents. All but `open_link` also accept the ID of a shar
 | Operation | Request | Who | Danger | Tool | Event |
 |---|---|---|---|---|---|
 | `list_entries` | `GET /api/v1/folders/{folder_id}/entries` | viewer | read | yes | `api.called` |
+| `find_files` | `GET /api/v1/files` | admin | read | yes | `api.called` |
 | `get_entry` | `GET /api/v1/folders/{folder_id}/entries/{entry_id}` | viewer | read | yes | `api.called` |
 | `list_versions` | `GET /api/v1/folders/{folder_id}/entries/{entry_id}/versions` | viewer | read | yes | `api.called` |
 | `create_content_link` | `POST /api/v1/folders/{folder_id}/entries/{entry_id}/link` | viewer | read | yes | `api.called` |
@@ -201,7 +202,9 @@ For people, scripts and agents. All but `open_link` also accept the ID of a shar
 | `restore_entry` | `POST /api/v1/folders/{folder_id}/entries/{entry_id}/restore` | editor | low | yes | `file.restored` |
 | `purge_entry` | `DELETE /api/v1/folders/{folder_id}/entries/{entry_id}/trash` | owner | high | yes | `file.purged` |
 
-- `list_entries` lists one directory, given by `parent_id` or `path`; the default is the top level. `recursive=true` includes everything below, `deleted=true` lists the trash, where a deleted directory appears once, and `q` matches names.
+- `list_entries` lists one directory, given by `parent_id` or `path`; the default is the top level. `recursive=true` includes everything below, `deleted=true` lists the trash, where a deleted directory appears once, and `q` matches names. With `changes=true`, each entry also has `changed_at` and `changed_by`, as in `get_entry`.
+- `find_files` looks through the folders of all users. `owner` may repeat, and `nobody` stands for folders without an owner. `page` counts from the start, so something can appear twice or be missed if files change in between.
+- `get_entry` with `totals=true` adds `totals` to a directory: `files` and `size` of everything in it.
 - `download_file` accepts `Range` and `version_id`.
 - `create_content_link` returns an address that works without a header for 1 hour, for this one entry, so that a browser can open, play or save it. For a directory it gives a zip, and with `also`, a list of up to 9,999 more entry IDs of the folder, one zip of all of them. It takes `version_id` and `inline`. `url` uses the server's own address, and `path` is the same without it, for a page that came from the server. It stops working if the device that made it is revoked. This is not a sharing feature.
 - `open_link` serves inline only the safe types in [platforms.md §3](platforms.md#3-browser), sandboxed; anything else is a download. PDFs are the exception to the sandbox, because browsers do not show them in one; scripts are still blocked.

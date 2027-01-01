@@ -224,6 +224,10 @@ CREATE TABLE change (                             -- append-only
 );
 CREATE INDEX change_entry ON change (entry_id, seq);
 
+CREATE TABLE IF NOT EXISTS admin_change (         -- changes by a key that was an admin's then; storage.md §5
+  seq INTEGER PRIMARY KEY REFERENCES change
+) WITHOUT ROWID;
+
 -- Also added later: mass changes that wait for an answer; protocol.md §6.5.
 CREATE TABLE IF NOT EXISTS hold (
   hold_id    TEXT PRIMARY KEY,

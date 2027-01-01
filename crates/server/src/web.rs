@@ -24,6 +24,16 @@ const FILES: &[File] = &[
         data: include_bytes!("../web/share.js"),
     },
     File {
+        path: "/explore.js",
+        kind: "text/javascript; charset=utf-8",
+        data: include_bytes!("../web/explore.js"),
+    },
+    File {
+        path: "/preview.js",
+        kind: "text/javascript; charset=utf-8",
+        data: include_bytes!("../web/preview.js"),
+    },
+    File {
         path: "/upload.js",
         kind: "text/javascript; charset=utf-8",
         data: include_bytes!("../web/upload.js"),

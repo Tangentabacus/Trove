@@ -208,7 +208,7 @@ There are no accounts and no passwords. A key identifies a person and carries th
 | Server scope | Allows |
 |---|---|
 | `super` | The one super admin: decides who is an admin, and changes the backup, remote access and what protects the server |
-| `admin` | Manage users, computers, folders and settings, and read every folder |
+| `admin` | Manage users, computers, folders and settings, and read and change files in every folder |
 | `audit.read` | Read-only view of all metadata and events, without file contents |
 | `config.write` | Change settings |
 | `folders.create` | Create folders |
@@ -221,7 +221,9 @@ There are no accounts and no passwords. A key identifies a person and carries th
 - **Codes from a phone.** Optional for everybody else. Trove then asks in a new browser and before risky steps, never in everyday use, and never on computers that sync.
 - **Users.** Each has a name, a color, a group and a page with their folders, computers, shares and activity.
 
-An admin can open every file, and downloads are logged. Lock the key of the super admin away, apart from your own.
+An admin can open and change every file. Downloads and changes are logged, and a change made this way says that it was an admin's. Lock the key of the super admin away, apart from your own.
+
+Admins have a file explorer of their own in the web page. It lists all folders by the person they belong to, searches everybody's files by name, owner, kind, size and time, shows who changed each file last and who can open it, previews Word, Excel, PowerPoint and zip files as well as pictures, films, sound, PDF and text, and edits text files. The text from before an edit stays as an older version.
 
 ## Security
 

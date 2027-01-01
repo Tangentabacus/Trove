@@ -200,6 +200,20 @@ pub struct Commit<'t, 'c> {
     pub joined: HashSet<EntryId>,
     /// Set for what a device sends.
     pub guard: Option<Guard>,
+    /// Whether this is an admin changing files that its key has no role to change.
+    as_admin: bool,
+    /// Whether the key is an admin's at all. Kept with each change, because the key may not stay one.
+    by_admin: bool,
+}
+
+/// Whether a key is an admin's, and whether it may change files in a folder only because of that.
+fn admin_rights(c: &Connection, key: &str, folder: &str) -> Result<(bool, bool)> {
+    let mut q = c.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM key WHERE key_id=?1 AND scopes LIKE '%\"admin\"%'), EXISTS
+         (SELECT 1 FROM access WHERE key_id=?1 AND folder_id=?2 AND role<>'viewer')",
+    )?;
+    let (admin, role): (bool, bool) = q.query_row([key, folder], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok((admin, admin && !role))
 }
 
 fn done(status: Status, id: impl Into<String>) -> OpResult {
@@ -233,7 +247,13 @@ impl<'t, 'c> Commit<'t, 'c> {
                 .query_row([], |r| r.get::<_, String>(0))
                 .optional()?
                 .and_then(|v| v.parse().ok());
+        let (by_admin, as_admin) = match &tx.who.key_id {
+            Some(k) => admin_rights(tx.c, k, &folder.id)?,
+            None => (false, false),
+        };
         Ok(Commit {
+            as_admin,
+            by_admin,
             tx,
             folder,
             retention_ms: days.unwrap_or(30) * 86_400_000,
@@ -727,6 +747,9 @@ impl<'t, 'c> Commit<'t, 'c> {
             self.tx.who.device_id.as_deref().unwrap_or(crate::db::LIBRARY_DEVICE),
         ])?;
         e.rev = c.last_insert_rowid();
+        if self.by_admin {
+            c.prepare_cached("INSERT INTO admin_change (seq) VALUES (?1)")?.execute([e.rev])?;
+        }
         if self.tx.who.is_library()
             && matches!(kind, ChangeKind::Modify | ChangeKind::Delete)
             && e.kind == Kind::File
@@ -761,15 +784,22 @@ impl<'t, 'c> Commit<'t, 'c> {
             data["content_hash"] = json!(e.content);
         }
         merge(&mut data, extra);
+        // The people whose files these are should see at once that it was none of them.
+        let role = if self.as_admin { ", as an admin," } else { "" };
+        if self.as_admin {
+            data["as_admin"] = true.into();
+        }
         let who = &self.tx.who;
         let what = match data.get("from").and_then(Value::as_str) {
             Some(from) => format!("{from} to {p}"),
             None => p.clone(),
         };
-        let mut ev =
-            Event::new(event, format!("{} {verb} {what} in {}{}", who.label(), self.folder.name, who.from()))
-                .folder(&self.folder.id, &self.folder.name)
-                .data(data);
+        let mut ev = Event::new(
+            event,
+            format!("{}{role} {verb} {what} in {}{}", who.label(), self.folder.name, who.from()),
+        )
+        .folder(&self.folder.id, &self.folder.name)
+        .data(data);
         (ev.entry_id, ev.path, ev.seq) = (Some(e.id.clone()), Some(p), Some(e.rev));
         self.tx.event(ev)?;
         self.tx.fx.heads.insert(e.folder.clone());

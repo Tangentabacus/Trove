@@ -542,7 +542,10 @@ impl Worker {
     fn thin(&self, now: i64, tight: bool) -> Result<()> {
         let rows: Vec<Old> = self.app.db.read(|c| {
             let mut q = c.prepare_cached(
-                "SELECT v.version_id, v.entry_id, c.at, v.superseded_at, v.placed FROM version v
+                "SELECT v.version_id, v.entry_id, c.at, v.superseded_at, v.placed,
+                 EXISTS (SELECT 1 FROM change n JOIN admin_change USING (seq) WHERE n.key_id<>v.key_id
+                  AND n.seq=(SELECT min(seq) FROM change WHERE entry_id=v.entry_id
+                  AND seq>v.seq AND kind IN ('create','modify','restore'))) FROM version v
                  JOIN entry e USING (entry_id) JOIN change c ON c.seq=v.seq
                  WHERE e.folder_id=?1 ORDER BY v.entry_id, v.seq DESC, v.superseded_at DESC",
             )?;
@@ -553,6 +556,7 @@ impl Worker {
                     saved: r.get(2)?,
                     superseded: r.get(3)?,
                     placed: r.get(4)?,
+                    before_admin: r.get(5)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -691,6 +695,9 @@ struct Old {
     saved: i64,
     superseded: i64,
     placed: bool,
+    /// The next content is from an admin, and this one is not. It stays for its full time, so that people can
+    /// always go back to what they had themselves.
+    before_admin: bool,
 }
 
 /// How far apart old versions have to be, by how long ago they stopped being current. `tight` is for a disk that
@@ -716,6 +723,7 @@ fn crowded(rows: &[Old], now: i64, tight: bool) -> Vec<String> {
             let (newer, v) = (&w[0], &w[1]);
             newer.entry == v.entry
                 && v.placed
+                && !v.before_admin
                 && spacing(now - v.superseded, tight)
                     .is_some_and(|s| newer.saved.div_euclid(s) == v.saved.div_euclid(s))
         })
@@ -1068,6 +1076,7 @@ mod tests {
             saved: w[0],
             superseded: w[1],
             placed: true,
+            before_admin: false,
         };
         let rows: Vec<Old> = saves.windows(2).map(old).rev().collect();
         let gone = crowded(&rows, now, tight);
@@ -1111,6 +1120,7 @@ mod tests {
             saved: bad,
             superseded: bad + 1,
             placed: true,
+            before_admin: false,
         };
         assert!(crowded(&[of("a"), of("b")], bad + 20 * DAY, false).is_empty());
     }
