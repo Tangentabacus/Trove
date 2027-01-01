@@ -364,6 +364,15 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 
 **Authenticator apps, not passkeys, texts or emails.** Browsers refuse passkeys for a server with a certificate of its own making, which most have here. Texts and emails need a service in between. *Simple.*
 
+### D54. The first window suggests a backup
+**Adds**, asked for by the owner, 2026-12-31: whoever sets up a computer is asked whether Trove should back up their important folders, and is led through it ([client.md §5](client.md#5-desktop-documents-and-other-personal-folders)).
+
+**Syncing, and no second mechanism.** The copy is an ordinary folder on the server, with older versions and deleted files for 30 days. A separate kind of backup would need its own rules, screens and restore. *Simple.*
+
+**Others go first.** A folder that another service looks after is not offered, not even with advice to turn that service off. If Trove cannot tell, it ticks nothing. *Durable.*
+
+**Asked once.** A suggestion that comes back is a nuisance. *Simple.*
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.
