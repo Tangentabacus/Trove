@@ -403,6 +403,8 @@ When syncing is slow, the question is whether the server, the network or a compu
 
 **Deleted for good means at once.** Whether old content can still be fetched is decided by what is listed now, and not by whether the disk has been cleaned up yet. *Simple.*
 
+**Names of users are for those who can share.** The list of people is only needed to choose somebody to share with, so whoever can share nothing does not get it. *Secure.*
+
 ## What v1 does not sync
 
 Symbolic links, permissions, ownership, extended attributes and alternate data streams. A replaced file keeps its local permissions. Skipped links are reported as issues.

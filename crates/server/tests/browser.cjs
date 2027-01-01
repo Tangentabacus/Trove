@@ -803,6 +803,17 @@ const phone = secret => {
       await shot(p, 'problem');
       await p.click('.side a:has(span:text-is("Computers"))');
     });
+    await step('too many lost keys', async () => {
+      for (const name of ['a', 'b', 'c']) await c.request.post('https://localhost:8499/api/v1/key-requests', { data: { name } });
+      await p.click('.side a:has(span:text-is("Users"))');
+      await p.reload();
+      await p.waitForSelector('.side .tag:text-is("3")');
+      await shot(p, 'lost-many');
+      await p.click('main button:text-is("Dismiss all")');
+      await p.click('dialog button:text-is("Dismiss all")');
+      await p.waitForSelector('main button:text-is("Dismiss all")', { state: 'detached' });
+      if (await p.locator('main button:text-is("Dismiss")').count()) throw Error('some are left');
+    });
     await step('lost key', async () => {
       const c3 = await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 800 } });
       let q = await c3.newPage();

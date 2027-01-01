@@ -169,7 +169,12 @@ export async function users(main, me, folders) {
     keys = k.filter(k => !k.revoked_at).sort((a, b) => a.label.localeCompare(b.label));
     [devices, groups] = [d, groupsOf(keys)];
     urgent.replaceChildren();
-    add(urgent, requests.map(r => h('div.note.warn', h('p', h('b', `${r.name} asked for a new key`), h('span.small.soft', ` ${ago(r.created_at)}${r.ip ? `, from ${r.ip}` : ''}`)),
+    const refuse = async () => {
+      if (!await confirm(`Dismiss all ${requests.length} requests?`, 'Anybody on your network can ask for a new key. Whoever really lost theirs has to ask again.', 'Dismiss all')) return;
+      await attempt(async () => { for (const r of requests) await api('DELETE', `key-requests/${r.request_id}`); }, 'Dismissed.');
+      load();
+    };
+    add(urgent, requests.length > 2 && h('div.row', h('b.grow', `${requests.length} requests for a new key`), button('Dismiss all', refuse)), requests.map(r => h('div.note.warn', h('p', h('b', `${r.name} asked for a new key`), h('span.small.soft', ` ${ago(r.created_at)}${r.ip ? `, from ${r.ip}` : ''}`)),
       h('div.row', button('Give a new key', () => approve(me, r, keys, load), 'main'), button('Dismiss', async () => { if (await attempt(() => api('DELETE', `key-requests/${r.request_id}`), 'Dismissed.')) load(); })))),
     admin(me) && !me.super_admin && offer());
     draw();

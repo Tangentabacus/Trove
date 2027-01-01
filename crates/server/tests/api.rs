@@ -1413,7 +1413,11 @@ async fn sharing_one_directory() {
     let (trip, secret) = (id("/Private", "trip").await, id("/Private", "secret").await);
     let share = |e: &str, k: &str| w.at(&format!("/entries/{e}/shares/{k}"));
 
+    // Names are for those who can share something.
+    assert_eq!(vera.call("GET", "/api/v1/people", Value::Null).await.code(), "forbidden");
+    a.put(&share(&trip, &vid), json!({"role": "owner"})).await;
     let people = vera.get("/api/v1/people").await;
+    a.delete(&share(&trip, &vid)).await;
     let names: Vec<_> = people["items"].as_array().unwrap().iter().map(|p| p["label"].clone()).collect();
     assert_eq!(names, ["Bo", "Sam"]);
     assert_eq!(vera.get("/api/v1/shared").await["items"], json!([]));

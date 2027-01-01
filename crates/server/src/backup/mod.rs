@@ -284,7 +284,9 @@ fn open_places(path: &Path) -> Result<Connection> {
          CREATE INDEX IF NOT EXISTS file_hash ON file (hash);
          CREATE INDEX IF NOT EXISTS file_read ON file (read_at);
          -- Where files went, or were about to go, since the last run that got to its end.
-         CREATE TABLE IF NOT EXISTS moved (hash BLOB NOT NULL, at TEXT NOT NULL, PRIMARY KEY (hash, at)) WITHOUT ROWID;",
+         CREATE TABLE IF NOT EXISTS moved (hash BLOB NOT NULL, at TEXT NOT NULL, PRIMARY KEY (hash, at)) WITHOUT ROWID;
+         -- What is in `Older`. Backups from before 0.7 lack the files that they moved there.
+         CREATE TABLE IF NOT EXISTS older (at TEXT PRIMARY KEY, hash BLOB NOT NULL) WITHOUT ROWID;",
     )?;
     functions(&c)?;
     Ok(c)
@@ -546,7 +548,7 @@ impl Run<'_> {
         for n in self.place.names("Older")? {
             if n < limit && is_older_name(&n) {
                 self.app.halt()?;
-                self.place.remove_all(&format!("Older/{n}"))?;
+                self.remove_older(&n)?;
             }
         }
         Ok(())
@@ -648,6 +650,10 @@ impl Run<'_> {
         for m in &all {
             sql(sql(self.c.prepare_cached("INSERT OR IGNORE INTO moved VALUES (?1,?2)"))?
                 .execute(params![m.3, m.5]))?;
+            if m.4.is_none() && m.3 != [0; 32] {
+                sql(sql(self.c.prepare_cached("INSERT OR REPLACE INTO older VALUES (?1,?2)"))?
+                    .execute(params![m.5, m.3]))?;
+            }
         }
         sql(self.c.execute_batch("COMMIT"))?;
         self.send_places()?;
@@ -749,7 +755,18 @@ impl Run<'_> {
         let Some(n) = all.first() else {
             return Err(failed("The backup disk is full. It has to be at least as large as all your files"));
         };
-        self.place.remove_all(&format!("Older/{n}"))
+        self.remove_older(n)
+    }
+
+    /// Removes what one backup had moved to `Older`.
+    fn remove_older(&self, n: &str) -> Io<()> {
+        self.place.remove_all(&format!("Older/{n}"))?;
+        // `0` comes right after `/`.
+        sql(self.c.execute(
+            "DELETE FROM older WHERE at>?1 AND at<?2",
+            [format!("Older/{n}/"), format!("Older/{n}0")],
+        ))
+        .map(drop)
     }
 }
 

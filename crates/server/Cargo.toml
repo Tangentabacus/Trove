@@ -27,7 +27,7 @@ notify = "8"
 qrcodegen = "1.8"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 ring = "0.17"
-rustix = { version = "1", features = ["fs", "process", "system"] }
+rustix = { version = "1", features = ["fs", "process", "system", "termios"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 serde.workspace = true

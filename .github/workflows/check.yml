@@ -127,6 +127,7 @@ jobs:
           chmod +x dist/*
           export TROVE_AWAY_PROGRAM=$(ls "$PWD"/dist/trove-away-*x86_64) TROVE_AWAY_TESTNET=$PWD/testnet
           node crates/server/tests/browser.cjs "$(ls dist/trove-server-*x86_64)"
+          node crates/server/tests/explorer.cjs "$(ls dist/trove-server-*x86_64)"
 
   image:
     runs-on: ubuntu-latest

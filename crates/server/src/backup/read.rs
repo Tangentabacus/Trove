@@ -1,20 +1,26 @@
 //! `trove-server read-backup`: single files out of a backup, encrypted or not, on a disk or in the cloud.
 
 use super::{
-    held, held_for, mark,
+    PLACES, fetch, held, held_for, mark, open_places,
     place::{Place, TOP, TOP_SEALED, Target, failed},
     plan,
     seal::Held,
     secret,
 };
 use crate::error::{ApiError, Result};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, params};
+use rustix::termios::{self, LocalModes, OptionalActions, SpecialCodeIndex};
 use std::{
     fs,
     io::{self, Write},
-    path::Path,
+    os::fd::AsFd,
+    path::{Path, PathBuf},
 };
-use trove_core::{id, name, time::now_ms};
+use trove_core::{
+    hash::{Content, Hash},
+    id, name,
+    time::now_ms,
+};
 
 /// The backup of this server, for which no password is needed as long as the server has its key.
 fn own(data: &Path) -> Result<Place> {
@@ -58,10 +64,100 @@ fn password() -> io::Result<String> {
         return Ok(p);
     }
     eprint!("The password of the backup: ");
-    let mut line = String::new();
-    io::stdin().read_line(&mut line)?;
-    Ok(line)
+    let stdin = io::stdin();
+    if !termios::isatty(&stdin) {
+        let mut line = String::new();
+        stdin.read_line(&mut line)?;
+        return Ok(line);
+    }
+    eprint!("(it is not shown while you type) ");
+    let line = typed(&stdin);
+    eprintln!();
+    line
 }
+
+/// Reads a line from a terminal without showing it.
+fn typed(from: impl AsFd) -> io::Result<String> {
+    const CTRL_C: u8 = 3;
+    let before = termios::tcgetattr(&from)?;
+    let mut quiet = before.clone();
+    // Ctrl+C would end the program before it could turn this back, so it ends the line instead.
+    quiet.local_modes.remove(LocalModes::ECHO | LocalModes::ISIG);
+    quiet.special_codes[SpecialCodeIndex::VEOL] = CTRL_C;
+    termios::tcsetattr(&from, OptionalActions::Now, &quiet)?;
+    let line = (|| {
+        let (mut line, mut b) = (Vec::new(), [0; 1]);
+        while rustix::io::retry_on_intr(|| rustix::io::read(&from, &mut b))? == 1 && b[0] != b'\n' {
+            if b[0] == CTRL_C {
+                return Err(failed("Stopped"));
+            }
+            line.push(b[0]);
+        }
+        String::from_utf8(line).map_err(|_| failed("The password is not valid text"))
+    })();
+    termios::tcsetattr(&from, OptionalActions::Now, &before)?;
+    line
+}
+
+/// What the backup's own list says about its files, fetched to where the files go.
+struct List {
+    file: PathBuf,
+    c: Option<Connection>,
+}
+
+enum Verdict {
+    Right,
+    /// The list does not know the file, or a backup that broke off was about to replace it.
+    Unknown,
+    /// Damaged, or it changed places with another.
+    Wrong,
+}
+
+impl List {
+    fn fetch(place: &Place, dir: &Path) -> List {
+        let file = dir.join(id::new(".trove-list-", now_ms()));
+        let c = match fetch(place, PLACES, &file) {
+            Ok(true) => open_places(&file).ok().filter(|c| {
+                c.execute_batch(
+                    "CREATE INDEX IF NOT EXISTS file_at ON file (at); CREATE INDEX IF NOT EXISTS moved_at ON moved (at);",
+                )
+                .is_ok()
+                    && c.query_row("PRAGMA quick_check(1)", [], |r| r.get(0)) == Ok("ok".to_string())
+            }),
+            _ => None,
+        };
+        List { file, c }
+    }
+
+    fn judge(&self, at: &str, is: &Hash) -> Result<Verdict> {
+        let Some(c) = &self.c else { return Ok(Verdict::Unknown) };
+        // A hash of nothing but zeros stands for a file that the server had not put there.
+        let (right, wrong): (bool, bool) = c
+            .prepare_cached(
+                "WITH known(hash, moving) AS (
+                   SELECT hash, EXISTS (SELECT 1 FROM moved m WHERE m.hash=file.hash) FROM file WHERE at=?1
+                   UNION ALL SELECT hash, 0 FROM older WHERE at=?1
+                   UNION ALL SELECT hash, 0 FROM moved WHERE at=?1)
+                 SELECT ifnull(max(hash=?2),0), ifnull(min(moving=0),0) FROM known WHERE hash<>zeroblob(32)",
+            )?
+            .query_row(params![at, is.as_bytes()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(match (right, wrong) {
+            (true, _) => Verdict::Right,
+            (false, true) => Verdict::Wrong,
+            (false, false) => Verdict::Unknown,
+        })
+    }
+}
+
+impl Drop for List {
+    fn drop(&mut self) {
+        self.c = None;
+        let _ = fs::remove_file(&self.file);
+    }
+}
+
+/// Where files go that are not what the list says.
+const DOUBTFUL: &str = "Doubtful";
 
 /// Lists the files with `text` in their path, or copies them to a directory.
 pub fn read_backup(data: &Path, from: Option<&Path>, to: Option<&Path>, text: &str) -> Result<()> {
@@ -70,7 +166,15 @@ pub fn read_backup(data: &Path, from: Option<&Path>, to: Option<&Path>, text: &s
         None => own(data)?,
     };
     let text = name::key(text);
+    let mut list = match to {
+        Some(to) => {
+            fs::create_dir_all(to)?;
+            Some(List::fetch(&place, to))
+        }
+        None => None,
+    };
     let (mut n, mut unknown, mut bad) = (0u64, 0u64, 0u64);
+    let (mut unsure, mut doubtful) = (0u64, 0u64);
     for top in ["Files", "Older"] {
         place.list(top, &mut |some| {
             for (at, size) in some {
@@ -82,12 +186,19 @@ pub fn read_backup(data: &Path, from: Option<&Path>, to: Option<&Path>, text: &s
                     continue;
                 }
                 n += 1;
-                let Some(to) = to else {
+                let (Some(to), Some(list)) = (to, &mut list) else {
                     writeln!(io::stdout(), "{path}  ({size} bytes)")?;
                     continue;
                 };
-                match copy(&place, &at, &path, to) {
-                    Ok(()) => writeln!(io::stdout(), "{path}")?,
+                match copy(&place, list, &at, &path, to) {
+                    Ok(Verdict::Wrong) => {
+                        eprintln!("{path}: this is not what the backup's list says");
+                        doubtful += 1;
+                    }
+                    Ok(v) => {
+                        unsure += u64::from(matches!(v, Verdict::Unknown));
+                        writeln!(io::stdout(), "{path}")?;
+                    }
                     // One bad file does not hold up the others.
                     Err(e) if e.kind() == io::ErrorKind::InvalidData => {
                         eprintln!("{path}: {e}");
@@ -102,32 +213,58 @@ pub fn read_backup(data: &Path, from: Option<&Path>, to: Option<&Path>, text: &s
     if unknown > 0 {
         eprintln!("{unknown} files there do not belong to this backup.");
     }
+    if unsure > 0 {
+        eprintln!(
+            "{unsure} of {n} files are not on the backup's list, so nothing could check whether they are the right ones."
+        );
+    }
     if n == 0 {
         return Err(ApiError::invalid("No file in the backup matches."));
     }
+    let mut faults = Vec::new();
     if bad > 0 {
-        return Err(ApiError::invalid(format!("{bad} of {n} files are damaged and were not copied.")));
+        faults.push(format!("{bad} of {n} files are damaged and were not copied."));
     }
-    Ok(())
+    if doubtful > 0 {
+        faults.push(format!(
+            "{doubtful} of {n} files are in the directory {DOUBTFUL}: they are damaged, or somebody put another file in their place."
+        ));
+    }
+    if faults.is_empty() { Ok(()) } else { Err(ApiError::invalid(faults.join("\n"))) }
 }
 
-fn copy(place: &Place, at: &str, path: &str, to: &Path) -> io::Result<()> {
+fn copy(place: &Place, list: &mut List, at: &str, path: &str, to: &Path) -> io::Result<Verdict> {
     if !path.split('/').all(name::windows_ok) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "This name cannot be used"));
     }
-    let to = to.join(path);
-    fs::create_dir_all(to.parent().ok_or_else(|| failed("No directory was named"))?)?;
-    // Under another name until it is whole. Nothing that is there is replaced.
-    if to.exists() {
-        return Err(failed(format!("{} is there already", to.display())));
-    }
+    // Nothing that is there is replaced.
+    let free = |to: PathBuf| match to.exists() {
+        true => Err(failed(format!("{} is there already", to.display()))),
+        false => Ok(to),
+    };
+    let good = free(to.join(path))?;
     let mut from = place.get(at)?.ok_or_else(|| failed("It is not there any more"))?;
-    let part = to.with_file_name(id::new(".trove-part-", now_ms()));
+    // Under another name until it is whole.
+    let part = to.join(id::new(".trove-part-", now_ms()));
     let mut f = fs::File::create_new(&part)?;
     let done = (|| {
         io::copy(&mut from, &mut f)?;
         f.sync_all()?;
-        fs::rename(&part, &to)
+        let is = Content::read(fs::File::open(&part)?)?.hash;
+        let judge = |list: &List| list.judge(at, &is).map_err(|e| failed(e.message));
+        let mut v = judge(list)?;
+        if matches!(v, Verdict::Wrong) {
+            // A backup may have been made in the meantime.
+            *list = List::fetch(place, to);
+            v = judge(list)?;
+        }
+        let to = match v {
+            Verdict::Wrong => free(to.join(DOUBTFUL).join(path))?,
+            _ => good,
+        };
+        fs::create_dir_all(to.parent().ok_or_else(|| failed("No directory was named"))?)?;
+        fs::rename(&part, &to)?;
+        Ok(v)
     })();
     if done.is_err() {
         let _ = fs::remove_file(&part);
