@@ -1,7 +1,7 @@
 // Looking into files of many kinds, and changing text. Only admins get this.
 // Whatever is in a file is somebody else's: it is only ever shown as text, or by the browser's own viewers
 // from an address that cannot run anything (transfer.rs). Nothing here makes markup or links out of it.
-import { api, h, button, toast, attempt, dialog, confirm, words, size, count, query, enc, icon } from '/lib.js';
+import { api, h, button, toast, attempt, dialog, confirm, words, size, count, query, enc, icon, loading } from '/lib.js';
 import { link, download } from '/files.js';
 
 const ending = name => /\.([^.]+)$/.exec(name.toLowerCase())?.[1] ?? '';
@@ -340,18 +340,20 @@ export async function preview(e, siblings, { belongs, saved } = {}) {
       title.textContent = f.about ? `${f.name} – ${f.about}` : f.name;
       whose.replaceChildren(...[belongs?.(f)].flat().filter(Boolean));
       tools.replaceChildren();
-      foot.textContent = 'Opening…';
+      foot.textContent = size(f.size);
       stage.replaceChildren();
       const fail = why => now === f && (stage.replaceChildren(h('div.cannot', h('p', why), button('Download', () => download(f), 'main'))), foot.textContent = size(f.size));
       let v;
       try {
-        v = await look(f, fail, urls);
+        v = await loading(look(f, fail, urls), () => now === f && stage);
       } catch (x) {
         if (x.status === 401) return close();
         return fail(x.status !== undefined ? words(x) : x.message);
       }
       if (now !== f) return;
       stage.replaceChildren(v.node);
+      const pic = v.node.querySelector('img');
+      if (pic && !pic.complete) loading(new Promise(done => ['load', 'error'].forEach(k => pic.addEventListener(k, done))), () => now === f && stage);
       foot.replaceChildren(...[size(f.size), v.about].filter(Boolean).flatMap((x, i) => i ? [' · ', x] : [x]));
       const may = v.editable && !f.version_id && !f.about && f.size <= MOST_EDIT;
       tools.replaceChildren(...[...(v.tools ?? []), may && button('Edit', async () => {
@@ -380,10 +382,11 @@ export const canEdit = e => e.type === 'file' && e.size <= MOST_EDIT && !OFFICE[
 export async function edit(e, { saved, note } = {}) {
   const base = `folders/${e.folder_id}`;
   // As it is now, because the list can be older than the last change.
-  const start = await attempt(async () => {
+  const open = async () => {
     const now = await api('GET', `${base}/entries/${e.entry_id}`);
     return { now, data: now.size <= MOST_EDIT && await read(now, 0, now.size) };
-  });
+  };
+  const start = await attempt(() => loading(open()));
   if (!start) return;
   if (!start.data) return void toast(`Files up to ${size(MOST_EDIT)} can be changed here.`, true);
   let { now } = start, result;

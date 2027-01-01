@@ -1,5 +1,5 @@
 // Everybody's files, for an admin: whose they are, who changed them, and tools to look into them and change them.
-import { api, all, h, add, icon, button, toast, attempt, form, field, menu, query, size, count, moment, ago, person, enc } from '/lib.js';
+import { api, all, h, add, icon, button, toast, attempt, form, field, menu, query, size, count, moment, ago, person, enc, loading } from '/lib.js';
 import { filesView, download, versions, history } from '/files.js';
 import { preview, edit, canEdit } from '/preview.js';
 
@@ -21,7 +21,7 @@ export async function explorer(main, me, folders, [id, entry], params, live) {
   if (!id) return start(main, folders, params);
   const folder = folders.find(f => f.folder_id === id);
   if (!folder) return void add(main, h('p', 'That folder is not there any more.'), h('a', { href: '#/explore' }, 'All files'));
-  const people = new Map((await all('keys').catch(() => [])).map(k => [k.key_id, k]));
+  const people = new Map((await loading(all('keys').catch(() => []), main)).map(k => [k.key_id, k]));
   const by = c => c && (people.has(c.key_id) ? person(people.get(c.key_id)) : c.key_label);
   const side = h('aside.card.about'), others = (folder.people ?? []).filter(p => p.role !== 'owner');
   let turn = 0;
@@ -29,11 +29,11 @@ export async function explorer(main, me, folders, [id, entry], params, live) {
   const about = async (e, load) => {
     const mine = ++turn;
     const base = `folders/${id}`;
-    const [now, shares, old] = e ? await Promise.all([
+    const [now, shares, old] = e ? await loading(Promise.all([
       api('GET', `${base}/entries/${e.entry_id}${query({ totals: e.type === 'dir' })}`).catch(() => null),
       api('GET', `${base}/shares${query({ entry_id: e.entry_id })}`).then(v => v.items, () => []),
       e.type === 'file' ? api('GET', `${base}/entries/${e.entry_id}/versions`).then(v => v.items.length, () => 0) : null,
-    ]) : [folder, [], null];
+    ]), () => mine === turn && !side.childElementCount && side) : [folder, [], null];
     if (mine !== turn || !now) return;
     const file = e?.type === 'file', holds = e ? now.totals : folder;
     const shot = file && PICTURE.test(e.name) && e.size < 2e7 && h('img', { alt: '' });
@@ -115,12 +115,12 @@ async function start(main, folders, params) {
   };
 
   const results = async () => {
-    const mine = ++turn, list = h('div.list.found'), status = h('p.soft.small', { role: 'status' }, 'Searching…'), foot = h('div.more');
+    const mine = ++turn, list = h('div.list.found'), status = h('p.soft.small', { role: 'status' }), foot = h('div.more');
     box.replaceChildren(status, list, foot);
     const ask = { q: search.value.trim(), kind: kind.value, sort: sort.value, min_size: larger.value && Number(larger.value), since: since.value && new Date(Date.now() - since.value * 864e5).toISOString() };
     const some = chosen(), items = [];
     const load = async page => {
-      const v = await attempt(() => api('GET', `files${query({ ...ask, page })}${(some ?? []).map(o => `&owner=${enc(o)}`).join('')}`.replace(/^files&/, 'files?')));
+      const v = await attempt(() => loading(api('GET', `files${query({ ...ask, page })}${(some ?? []).map(o => `&owner=${enc(o)}`).join('')}`.replace(/^files&/, 'files?')), () => mine === turn && box));
       if (mine !== turn || !v) return;
       items.push(...v.items);
       list.append(...v.items.map(row));

@@ -144,6 +144,30 @@ const EVIL = '<script>parent.hacked = top.hacked = 1; new Image().src = "/hacked
       'evil.html': 'pre.text:has-text("<script>")', 'evil.svg': '.picture img', 'evil.md': '.page h2:has-text("<script>")', 'people.csv': 'td:text-is("Smith; Jo") + td:text-is("Oslo")',
       'settings.json': 'pre.text:has-text("\\"b\\": [")', 'unknown.xyz': 'pre.text:has-text("plain after all")', 'data.bin': 'pre.text:has-text("AB")', 'old.txt': 'pre.text:has-text("café")', 'wide.txt': 'pre.text:has-text("hello")', 'empty.txt': 'p:has-text("empty")',
     })) await step(`see ${name}`, () => open(name, selector));
+    await step('waiting for the server', async () => {
+      const sign = p.locator('.loading'), home = p.url();
+      let delay = 0;
+      const late = async r => { await new Promise(done => setTimeout(done, delay)); await r.continue().catch(() => {}); };
+      const some = /\/api\/v1\/(files|keys|folders\/[^/]+\/entries)|\/c\//;
+      await p.route(some, late);
+      delay = 900;
+      await p.click('.item .name:text-is("budget.xlsx")');
+      await p.waitForSelector('dialog.view .stage > .loading');
+      await shot('loading-preview');
+      await p.waitForSelector('dialog.view td:text-is("Camera")');
+      must(!await sign.count(), 'it stays in the preview');
+      await p.keyboard.press('Escape');
+      await p.click('.side a[href="#/explore"]');
+      await p.fill('[name=q]', 'budget');
+      await p.waitForSelector('main .loading');
+      await p.waitForSelector('main .found .item:has-text("budget.xlsx")');
+      must(!await sign.count(), 'it stays in the search');
+      await p.goto(home);
+      await p.waitForSelector('main .loading');
+      await p.waitForSelector('.item:has-text("budget.xlsx")');
+      await sign.first().waitFor({ state: 'detached' });
+      await p.unroute(some, late);
+    });
     await step('rows that are too far down', async () => {
       const t = await open('budget.xlsx', 'tr:has(th:text-is("1000")) td:text-is("71000")');
       must(!t.includes('71001') && t.includes('Only the beginning'), t.slice(-80));
@@ -154,7 +178,11 @@ const EVIL = '<script>parent.hacked = top.hacked = 1; new Image().src = "/hacked
       must(!await p.locator('a[href^="javascript"]').count(), 'a link');
     });
     const edit = async name => {
-      await p.click(`.item:has(.name:text-is("${name}")) [aria-label^="Actions"]`);
+      const more = p.locator(`.item:has(.name:text-is("${name}")) [aria-label^="Actions"]`);
+      // Scrolling closes a menu, so that has to be over first.
+      await more.hover();
+      await p.waitForTimeout(150);
+      await more.click();
       await p.click('.menu button:text-is("Edit")');
       await p.waitForSelector('textarea.editor');
     };

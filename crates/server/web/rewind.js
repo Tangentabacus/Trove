@@ -1,5 +1,5 @@
 // Putting a folder back to an earlier time, and answering what a mass change was.
-import { api, h, button, sign, toast, attempt, dialog, field, query, words, count, moment } from '/lib.js';
+import { api, h, button, sign, toast, attempt, dialog, field, query, words, count, moment, loading } from '/lib.js';
 
 const when = { hour: 'An hour ago', day: 'A day ago', week: 'A week ago' }, ms = { hour: 36e5, day: 864e5, week: 6048e5 };
 // What the browser's field for a date and time takes, in local time.
@@ -30,9 +30,9 @@ export function rewind(folder, dir, reload) {
       v = null;
       go.disabled = also.hidden = true;
       if (isNaN(t)) return says.replaceChildren();
-      says.replaceChildren(h('p.soft', 'Looking…'));
+      says.replaceChildren();
       let got, why;
-      try { got = await api('GET', `${base}${query({ at: t.toISOString(), entry_id: dir?.entry_id })}`); } catch (e) { why = words(e); }
+      try { got = await loading(api('GET', `${base}${query({ at: t.toISOString(), entry_id: dir?.entry_id })}`), () => mine === turn && says); } catch (e) { why = words(e); }
       if (mine !== turn) return;
       // The server writes times in UTC.
       if (!got) return says.replaceChildren(h('p.soft', why.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, moment)));

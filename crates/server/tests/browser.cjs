@@ -430,6 +430,50 @@ const phone = secret => {
         await p.waitForTimeout(500);
         await shot(p, t);
       });
+    // A page that takes a moment says so, and one that opens at once does not.
+    await step('loading', async () => {
+      await p.evaluate(() => {
+        window.signs = 0;
+        new MutationObserver(all => all.forEach(m => m.addedNodes.forEach(n => { if (n.classList?.contains('loading')) window.signs++; }))).observe(document.body, { childList: true, subtree: true });
+      });
+      const loading = p.locator('.loading'), signs = () => p.evaluate(() => window.signs);
+      let delay = 50;
+      const late = async r => { await new Promise(done => setTimeout(done, delay)); await r.continue().catch(() => {}); };
+      const some = /\/api\/v1\/(status|config|alerts|backup|events|keys|devices|library|folders\/[^/]+\/entries)(\?|$)/;
+      await p.route(some, late);
+      const pages = [['Existing', '.item:has-text("a.txt")'], ['Overview', '.cards'], ['Backup', '.card'], ['Users', '.user'], ['Computers', '.device'], ['Activity', '.event'], ['Settings', 'form.card'], ['Family', '.item:has-text("note.txt")']];
+      const visit = async each => {
+        for (const [t, w] of pages) {
+          await p.click(`.side a:has(span:text-is("${t}"))`);
+          if (each) {
+            await loading.waitFor({ timeout: 3000 });
+            await shot(p, 'loading-' + t);
+          }
+          await p.waitForSelector('main ' + w, { timeout: 10000 });
+          await loading.waitFor({ state: 'detached' });
+        }
+      };
+      await visit(false);
+      if (await signs()) throw Error(`${await signs()} on quick pages`);
+      delay = 1000;
+      await visit(true);
+      await p.click('.side button:has-text("Add folders")');
+      await p.waitForSelector('.loading.over');
+      await shot(p, 'loading-Add folders');
+      await p.waitForSelector('dialog h2:text-is("Add folders")');
+      if (await loading.count()) throw Error('it stays');
+      await p.click('dialog button:text-is("Cancel")');
+      // Leaving a slow page takes the sign away with it.
+      await p.click('.side a:has(span:text-is("Overview"))');
+      await loading.waitFor();
+      await p.click('.side a:has(span:text-is("Deleted files"))');
+      await p.waitForSelector('main h1:text-is("Deleted files")');
+      await p.waitForTimeout(1500);
+      if (await loading.count()) throw Error('it stays after leaving');
+      await p.unroute(some, late);
+      await p.click('.side a:has(span:text-is("Settings"))');
+      await p.waitForSelector('main form.card');
+    });
     const health = t => p.waitForSelector(`.side .health:has-text("${t}")`, { timeout: 25000 });
     await step('status', async () => {
       await health('Everything is up to date');
