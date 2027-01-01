@@ -496,6 +496,19 @@ Press @{ do = 'choose_subfolders'; folder_id = $id; sync = @($trip) }
 Until 'it is back' 60 { @(Get-ChildItem "$files\Trip" -Recurse -File -ErrorAction SilentlyContinue).Count -eq 9 }
 Get-ChildItem "$files\Trip" -Recurse -File | ForEach-Object { if (-not (Online $_.FullName)) { throw "$($_.FullName) was downloaded" } }
 
+Say 'What another program looks after is not suggested'
+function Place($kind) { (Trove places | ConvertFrom-Json).personal | Where-Object kind -eq $kind }
+$music = (Place 'Music').path
+if (-not $music) { throw 'Music is not offered' }
+if ((Place 'Music').looked_after) { throw 'Somebody looks after Music already, so this tests nothing' }
+New-Item -ItemType Directory -Force "$music\Cloud" | Out-Null
+Set-Content -LiteralPath "$music\Cloud\.sync_62bd2a8039cd.db" ''
+$care = (Place 'Music').looked_after
+if ($care.by -ne 'Nextcloud' -or $care.inside -ne "$music\Cloud") { throw "It does not see the other program: $($care | ConvertTo-Json -Compress)" }
+if ((Place 'Music').problem) { throw 'A trace is enough to refuse the folder' }
+Remove-Item "$music\Cloud" -Recurse -Force
+if ((Place 'Music').looked_after) { throw 'It still sees a program that is gone' }
+
 Say 'A folder of this computer that stands for a subfolder on the server'
 $downloads = ((Trove places | ConvertFrom-Json).personal | Where-Object kind -eq 'Downloads').path
 if (-not $downloads) { throw 'Downloads is not offered' }
