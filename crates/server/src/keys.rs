@@ -516,7 +516,8 @@ pub fn remove_deploy_link(call: &Call, tx: &mut Tx) -> Result<Value> {
 }
 
 const DEVICE_COLS: &str = "device_id, key_id, kind, name, added_by, shared, platform, app_version, created_at, last_seen_at, last_ip,
-    expires_at, revoked_at, (SELECT label FROM key WHERE key_id=device.key_id)";
+    expires_at, revoked_at, (SELECT label FROM key WHERE key_id=device.key_id),
+    (SELECT created_at FROM device_chip WHERE device_id=device.device_id)";
 
 fn device_row(r: &Row) -> rusqlite::Result<Value> {
     let text = |i| r.get::<_, Option<String>>(i);
@@ -524,7 +525,7 @@ fn device_row(r: &Row) -> rusqlite::Result<Value> {
         "device_id": text(0)?, "key_id": text(1)?, "kind": text(2)?, "name": text(3)?, "added_by": text(4)?,
         "shared": r.get::<_, bool>(5)?, "platform": text(6)?, "app_version": text(7)?, "created_at": at(r.get(8)?),
         "last_seen_at": at(r.get(9)?), "last_ip": text(10)?, "expires_at": at(r.get(11)?), "revoked_at": at(r.get(12)?),
-        "key_label": text(13)?,
+        "key_label": text(13)?, "chip_since": at(r.get(14)?),
     }))
 }
 
@@ -582,8 +583,14 @@ pub fn list_devices(call: &Call, c: &Connection) -> Result<Value> {
     Ok(json!({"items": items, "next": null}))
 }
 
+/// The public key of a computer's security chip.
+pub fn chip_of(c: &Connection, device: &str) -> Result<Option<Vec<u8>>> {
+    Ok(c.query_row("SELECT public_key FROM device_chip WHERE device_id=?1", [device], |r| r.get(0))
+        .optional()?)
+}
+
 /// A device that the caller may see, or change when `change` is set.
-fn device_for(call: &Call, c: &Connection, change: bool) -> Result<Value> {
+pub fn device_for(call: &Call, c: &Connection, change: bool) -> Result<Value> {
     let w = call.who();
     let mut list = devices(c, "WHERE device_id=?1 AND kind<>'library'", [call.need("device_id")])?;
     let all = if change { w.admin() } else { w.has("audit.read") };
@@ -684,6 +691,16 @@ pub fn register_device(call: &Call, tx: &mut Tx) -> Result<Value> {
         added_by.clone_from(by);
     }
     let name = clean_label("name", call.need("name"))?;
+    // So that a computer that is connected again, with another chip, is not in the list twice.
+    if let Some(old) = call.text("replaces").and_then(|t| secret::parse(t).ok()) {
+        let old = secret::stored(&old);
+        revoke_devices(
+            tx,
+            "WHERE key_id=?1 AND kind='sync' AND token_hash=?2",
+            params![w.key_id, old.as_bytes()],
+            "replaced",
+        )?;
+    }
     let token = secret::new(secret::DEVICE);
     let id = id::new("dev_", tx.now);
     let expires = (kind == "browser").then_some(tx.now + BROWSER_IDLE);

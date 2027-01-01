@@ -10,6 +10,7 @@ There are no accounts. A key is both the identity and the permission.
 | `trd_` | Device token | Until revoked; browser tokens expire after 12 idle hours |
 | `trh_` | Handoff code, to add a browser or a computer | One use; 60 seconds for a browser, 10 minutes for a computer |
 | `tre_` | Code that sets up many computers with one key (§4) | Until ended or replaced |
+| `trs_` | What a computer gets for proving itself with its security chip (§10) | 1 hour |
 | `trq_` | Token of a request for a new key; it collects the key once an admin has approved | 7 days |
 | `trl_` | Content link code, for one file or directory | 1 hour |
 
@@ -137,7 +138,7 @@ At most two secrets are valid at once. Rolling again during a grace period ends 
 | `direct` | API calls made with the key secret | The key's | With the key |
 | `library` | The server's own disk | None | Never; one, built in |
 
-A device always has exactly its key's folder roles. A `sync` token never expires, so a computer stays connected until someone decides otherwise. The client forgets the key secret after registering and keeps only the token ([client.md §4](client.md#4-staying-connected)).
+A device always has exactly its key's folder roles. A `sync` token never expires, so a computer stays connected until someone decides otherwise. Where the computer has a security chip, the token works only together with it (§10). The client forgets the key secret after registering and keeps only the token ([client.md §4](client.md#4-staying-connected)).
 
 A `sync` device may be marked `shared`, meaning that several people on that computer use it ([client.md §3](client.md#3-shared-computers)).
 
@@ -203,3 +204,33 @@ Behind a reverse proxy every request appears to come from the proxy. Forwarded h
 ## 9. Room for profiles (v2)
 
 A profile will be a row that keys point to. Nothing else changes: permissions stay on keys, and events already record `key_id`. Using one team folder from a shared computer does not wait for profiles. Only naming the person does.
+
+## 10. Security chips
+
+A token is only data. Whoever copies the disk of a computer, or its backup, has the token too. So where a computer has a security chip (TPM 2.0), the token is tied to it. Nobody has to do anything for that.
+
+1. The app has the chip make a private key. It cannot be taken out of the chip, not even by an administrator.
+2. The app asks for a random challenge with `get_challenge`, and signs it. With `prove_device` it sends the signature, and the first time also the public key, which the server keeps with the device.
+3. The answer is a session, `trs_…`, which opens everything that the token opened before. It lasts an hour and lives only in memory, on both sides. Then the app proves itself again.
+
+Once the server knows the chip, the token alone gets nothing but a challenge.
+
+The signed message is `Trove computer 1`, a line feed, the stored hash of the token (32 bytes) and the challenge as text. So a signature is good for one computer on one server, and a challenge for one attempt within a minute. The signature is ECDSA with P-256 and SHA-256, as `r` and `s`.
+
+| Setting `chip_check` | Meaning |
+|---|---|
+| `on`, the default | Computers with a chip are tied to it. Others use the token alone, and the page Keys and computers does not show them as verified |
+| `required` | Others are refused with `chip_required`, and so are apps before 0.7.0 |
+| `off` | The token is enough for all. What is known of the chips is kept for when it is turned on again |
+
+**Another chip.** After a repair, or when the chip was cleared, the app cannot prove itself any more. It shows that, sends nothing else, and asks the person to connect again with their key. That takes the place of the old device in the list. Or an admin uses `reset_chip`: the server forgets the chip, and the computer goes on by itself with the one it has now. On computers that IT set up ([client.md §13](client.md#13-computers-that-it-sets-up)) nobody is asked for a key: an admin resets the chip, or IT installs the package with a new link.
+
+**A reset opens a door for a moment.** Until the computer has come back, the token alone is enough, and the first chip that comes with it is taken for the right one. The page says so, and to cut off a computer that may have been stolen or copied.
+
+**What it does not do**
+
+- It proves which computer it is, and not who sits at it. A stolen, unlocked laptop works until it is cut off.
+- A program that runs as the same user can have the chip sign, or read the session from memory. That needs the computer itself.
+- The server cannot tell a chip from a program that acts like one. `required` keeps out computers whose app finds no chip, and not somebody who has a valid key and writes an app of their own.
+- An older app that takes the place of a newer one does not know about the chip and is refused. Updating it or connecting again helps.
+- Keys, browsers and programs that use the API are not tied to anything.

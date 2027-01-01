@@ -95,6 +95,8 @@ The dashboard, the client and official tools must always send it. Scripts may le
 |---|---|---|---|---|---|
 | `get_self` | `GET /api/v1/self` | any | read | yes | `api.called` |
 | `put_setting` | `PUT /api/v1/self/settings/{name}` | any | low | no | `api.called` |
+| `get_challenge` | `GET /api/v1/self/challenge` | any, with a device token | read | no | none |
+| `prove_device` | `POST /api/v1/self/proof` | any, with a device token | low | no | `device.chip` |
 | `list_keys` | `GET /api/v1/keys` | audit.read | read | yes | `api.called` |
 | `get_key` | `GET /api/v1/keys/{key_id}` | audit.read | read | yes | `api.called` |
 | `create_key` | `POST /api/v1/keys` | admin | high | yes | `key.created` |
@@ -113,6 +115,7 @@ The dashboard, the client and official tools must always send it. Scripts may le
 | `get_device` | `GET /api/v1/devices/{device_id}` | any | read | yes | `api.called` |
 | `update_device` | `PATCH /api/v1/devices/{device_id}` | any | low | yes | `device.updated` |
 | `revoke_device` | `DELETE /api/v1/devices/{device_id}` | any | high | yes | `device.revoked` |
+| `reset_chip` | `DELETE /api/v1/devices/{device_id}/chip` | admin | high | yes | `device.chip` |
 | `create_handoff` | `POST /api/v1/handoff` | any | low | no | `api.called` |
 
 - `get_self` returns the key's ID, label and scopes, its folders with roles, the calling device, `away`: the `address` for other networks, or null, and `settings`: the key's app settings as `values`, with a `version` that grows with every change.
@@ -125,7 +128,8 @@ The dashboard, the client and official tools must always send it. Scripts may le
 - `revoke_device` takes `keep_added` (default false): whether devices added through this one survive.
 - `roll_key` takes `grace_seconds` and `revoke_devices`; see [keys.md §3](keys.md#3-lifecycle-of-a-key).
 - `get_key` includes when the key was last used and its devices.
-- `register_device` takes `kind` (`sync` or `browser`), `name`, `shared` (default false), `platform` and `app_version`. It returns the device and its `token`.
+- `register_device` takes `kind` (`sync` or `browser`), `name`, `shared` (default false), `platform`, `app_version` and `replaces`: the token that this computer had before, whose device is then cut off if it belongs to the same key. It returns the device and its `token`.
+- `get_challenge` and `prove_device` are how the app shows with the computer's security chip which computer it is, and `reset_chip` makes the server forget that chip ([keys.md §10](keys.md#10-security-chips)). A device shows since when it has one as `chip_since`.
 - Device operations cover the caller's own devices. `list_devices` and `get_device` cover all devices with `audit.read`; `update_device` and `revoke_device` do with `admin`. `list_devices` filters by `key_id` and `folder_id`.
 - A device includes when it was last seen, its address, and per folder its lag, pause state and issues.
 - A `sync` device's token cannot call `revoke_device` on other devices, so a stolen laptop cannot cut off the rest.
@@ -240,6 +244,7 @@ Filters, paging and visibility are in [events.md](events.md#4-who-sees-what).
 | `tls_names` | `[]` | Extra names and addresses for the certificate |
 | `trusted_proxies` | `[]` | Addresses whose forwarded headers are believed |
 | `mdns` | true | Announce the server on the local network |
+| `chip_check` | on | Whether computers prove with their security chip which one they are: `off`, `on` for those that have one, or `required` ([keys.md §10](keys.md#10-security-chips)) |
 
 Changes apply at once. A few things are needed before the API is up, so they are environment variables: `TROVE_DATA` (`/data`), `TROVE_LISTEN` (`0.0.0.0:8443`), `TROVE_SETUP_CODE`, `TROVE_PLAIN_HTTP` ([keys.md §7](keys.md#7-tls-and-trust)), `TROVE_BACKUP`, a directory to offer for backups that is not a disk of its own ([storage.md §8](storage.md#8-backup-and-restore)), and those in [away.md §6](away.md#6-settings-and-limits).
 
@@ -250,8 +255,11 @@ Changes apply at once. A few things are needed before the API is up, so they are
 | `invalid_request` | 400 | Malformed or out of range; `message` names the field |
 | `block_mismatch` | 400 | Block data does not match its hash |
 | `unauthorized` | 401 | Missing, unknown, expired or revoked credential |
+| `session_expired` | 401 | The hour since the computer proved itself is over; prove it again |
 | `forbidden` | 403 | The credential is valid and lacks the scope or role |
 | `device_token_required` | 403 | This operation needs a device token, not a key secret |
+| `chip_required` | 403 | This server only accepts computers with a security chip |
+| `chip_wrong` | 403 | Signed by another security chip than the one this computer was connected with |
 | `setup_code_wrong` | 403 | |
 | `not_found` | 404 | Does not exist, or the caller may not see it |
 | `setup_done` | 409 | The server already has a key |

@@ -19,6 +19,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ("device.registered", "A device was added to a key"),
     ("device.updated", "A device was renamed"),
     ("device.revoked", "A device was cut off"),
+    ("device.chip", "A computer was tied to its security chip, or an admin reset that"),
     ("device.issue", "A device reported something it cannot sync"),
     ("device.silent", "A device has not been heard from for silent_after_days"),
     ("folder.created", "A folder was created, or an existing directory adopted"),

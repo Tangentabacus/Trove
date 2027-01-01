@@ -93,6 +93,7 @@ pub struct App {
     pub limiter: Limiter,
     pub handoffs: Mutex<HashMap<Hash, Handoff>>,
     pub links: Mutex<HashMap<Hash, Link>>,
+    pub chips: crate::chip::Desk,
     pub setup_code: Mutex<String>,
     pub setup_failures: AtomicU64,
     /// No key exists yet.
@@ -161,6 +162,7 @@ impl App {
             limiter: Limiter::default(),
             handoffs: Mutex::default(),
             links: Mutex::default(),
+            chips: Default::default(),
             setup_code: Mutex::new(setup_code),
             setup_failures: AtomicU64::new(0),
             setup: AtomicBool::new(setup),

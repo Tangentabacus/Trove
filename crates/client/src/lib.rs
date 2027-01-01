@@ -5,6 +5,7 @@
 
 pub mod away;
 pub mod checkup;
+pub mod chip;
 pub mod cloud;
 pub mod config;
 pub mod control;

@@ -3,6 +3,7 @@
 use crate::{
     app::App,
     auth::{self, Caller, Via},
+    chip,
     error::{ApiError, Code, Result},
     event::{Actor, Event},
     ops::{self, Call, Operation, Run},
@@ -330,9 +331,17 @@ async fn sign_in(
             Err(ApiError::of(Code::Unauthorized))
         }
         Ok(w) => {
-            w.seen(app, &w.actor(ip, request_id, op.name), version, now);
+            let actor = w.actor(ip, request_id, op.name);
+            if let Err(e) = chip::admit(app, &w, op.name) {
+                if let Some((reason, _)) = &e.denied {
+                    auth::log_denied(app, &actor, ip, reason, None, now);
+                }
+                return Err(e);
+            }
+            w.seen(app, &actor, version, now);
             Ok(w)
         }
+        Err(auth::SESSION_OVER) => Err(ApiError::of(Code::SessionExpired)),
         Err(reason) => {
             auth::log_denied(app, &anonymous, ip, reason, None, now);
             Err(ApiError::of(Code::Unauthorized))
