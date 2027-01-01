@@ -23,6 +23,8 @@ A problem is something that is wrong now. The server looks for them once a minut
 | `away_ends` | The server's sign-in to Tailscale ends within two weeks | no | at once |
 | `alerts_lost` | Alerts by email or phone do not arrive | no | at once, by the other way |
 
+**News** is told once and is not a problem: the super admin signed in, somebody gave a wrong code for it, or the command on the server gave it a new key ([keys.md §2](keys.md#the-super-admin)). It says from which address. It does not show on the overview page, because the log has it.
+
 Single files that cannot sync are not problems in this sense. They are shown on the overview page and in the app.
 
 **Adding a kind** takes one function in `crates/server/src/problems.rs` that returns the problem for as long as it lasts, and its name in `SOURCES`. The page, the messages, the reminders and the word that it is solved follow by themselves.

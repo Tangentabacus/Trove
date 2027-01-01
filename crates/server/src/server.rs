@@ -228,13 +228,9 @@ fn opened(s: &Settings) -> Result<Db> {
     Db::open(&path, 1)
 }
 
-/// `trove-server new-admin-key`: the way back in when every admin key is lost.
-pub fn new_admin_key(s: &Settings, label: &str) -> Result<String> {
-    let label = crate::keys::clean_label("The label", label)?;
-    let db = opened(s)?;
-    let ((_, secret), _) =
-        db.write(Actor::none(), |tx| crate::keys::insert_key(tx, &label, &["admin".into()], &[]))?;
-    Ok(secret)
+/// `trove-server recover-super-admin`: the way back in when the super admin's key or phone is lost.
+pub fn recover_super_admin(s: &Settings) -> Result<String> {
+    Ok(opened(s)?.write(Actor::none(), crate::superadmin::renew)?.0)
 }
 
 /// `trove-server add-library <path>`: one more directory that folders may live in.

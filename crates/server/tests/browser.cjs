@@ -10,6 +10,15 @@ const WINDOWS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (K
 // Stands in for Tailscale's service (docs/away.md §7).
 const TAILSCALE = 'http://127.0.0.1:8498';
 let failed = 0;
+// What an authenticator app shows. A code works once, so the server is made to forget the last one.
+const phone = secret => {
+  execSync(`python3 -c "import sqlite3,sys;c=sqlite3.connect(sys.argv[1],timeout=20);c.execute('UPDATE second_factor SET last_step=0');c.commit()" ${D}/trove.db`);
+  const bits = [...secret.replace(/\s/g, '')].map(c => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('');
+  const step = Buffer.alloc(8);
+  step.writeBigInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  const m = require('crypto').createHmac('sha1', Buffer.from(bits.match(/.{8}/g).map(b => parseInt(b, 2)))).update(step).digest();
+  return String((m.readUInt32BE(m[19] & 15) & 0x7fffffff) % 1e6).padStart(6, '0');
+};
 (async () => {
   fs.rmSync(W, { recursive: true, force: true });
   fs.mkdirSync(D + '/files/Existing/Sub', { recursive: true });
@@ -28,7 +37,7 @@ let failed = 0;
     await new Promise(r => setTimeout(r, 2500));
     b = await chromium.launch({ args: ['--no-proxy-server'] });
     const c = await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1200, height: 800 }, acceptDownloads: true, userAgent: WINDOWS });
-    const p = await c.newPage();
+    let p = await c.newPage();
     p.setDefaultTimeout(5000);
     p.on('console', m => {
       if (['error', 'warning'].includes(m.type())) console.log('CONSOLE', m.text(), m.location().url);
@@ -72,9 +81,14 @@ let failed = 0;
       }
       await p.waitForSelector('.secret');
     });
-    let secret;
+    let secret, superKey, top, topPhone;
     await step('open', async () => {
       secret = (await p.textContent('.secret')).trim();
+      await p.check('input[type=checkbox]');
+      await next();
+      await p.waitForSelector('h1:text-is("The key of the super admin")');
+      superKey = (await p.textContent('.secret')).trim();
+      await shot(p, 'w-super');
       await p.check('input[type=checkbox]');
       await next();
       await p.waitForSelector('.side');
@@ -405,7 +419,8 @@ let failed = 0;
     });
     for (const [t, w] of [
       ['Overview', '.cards'],
-      ['Keys and computers', '.device'],
+      ['Computers', '.device'],
+      ['Users', '.user'],
       ['Activity', '.event'],
       ['Settings', 'form.card'],
     ])
@@ -424,9 +439,9 @@ let failed = 0;
       const loading = p.locator('.loading'), signs = () => p.evaluate(() => window.signs);
       let delay = 50;
       const late = async r => { await new Promise(done => setTimeout(done, delay)); await r.continue().catch(() => {}); };
-      const some = /\/api\/v1\/(status|config|alerts|backup|events|devices|library|folders\/[^/]+\/entries)(\?|$)/;
+      const some = /\/api\/v1\/(status|config|alerts|backup|events|keys|devices|library|folders\/[^/]+\/entries)(\?|$)/;
       await p.route(some, late);
-      const pages = [['Existing', '.item:has-text("a.txt")'], ['Overview', '.cards'], ['Backup', '.card'], ['Keys and computers', '.device'], ['Activity', '.event'], ['Settings', 'form.card'], ['Family', '.item:has-text("note.txt")']];
+      const pages = [['Existing', '.item:has-text("a.txt")'], ['Overview', '.cards'], ['Backup', '.card'], ['Users', '.user'], ['Computers', '.device'], ['Activity', '.event'], ['Settings', 'form.card'], ['Family', '.item:has-text("note.txt")']];
       const visit = async each => {
         for (const [t, w] of pages) {
           await p.click(`.side a:has(span:text-is("${t}"))`);
@@ -476,8 +491,8 @@ let failed = 0;
       await p.waitForSelector('.toast:has-text("Saved")');
     });
     await step('new key', async () => {
-      await p.click('.side a:has(span:text-is("Keys and computers"))');
-      await p.click('button:has-text("New key")');
+      await p.click('.side a:has(span:text-is("Users"))');
+      await p.click('button:has-text("New user")');
       await p.fill('dialog [name=label]', 'Vera');
       await p.selectOption('dialog select >> nth=0', 'viewer');
       await shot(p, 'newkey');
@@ -486,14 +501,118 @@ let failed = 0;
       await shot(p, 'keyshown');
       global.vera = (await p.textContent('dialog .secret')).trim();
       await p.click('dialog button:has-text("It is saved")');
-      await p.waitForSelector('.card:has-text("Vera")');
+      await p.waitForSelector('.user:has-text("Vera")');
     });
-    await step('emergency key', async () => {
-      await p.click('main button:has-text("Make an emergency key")');
-      await p.waitForSelector('dialog .secret');
-      await p.click('dialog button:has-text("It is saved")');
-      await p.waitForSelector('.card:has-text("Emergency")');
-      await p.waitForSelector('main button:has-text("Make an emergency key")', { state: 'detached' });
+    await step('the page of a user', async () => {
+      await p.click('.user a:has-text("Vera")');
+      await p.waitForSelector('main h1:has-text("Vera")');
+      await p.click('main button:text-is("Change")');
+      await p.fill('dialog [name=group]', 'Office');
+      await p.check('dialog .who-pink');
+      await shot(p, 'user-change');
+      await p.click('dialog button[type=submit]');
+      await p.waitForSelector('h1 .who-pink');
+      await p.waitForSelector('main .tag:text-is("Office")');
+      await p.selectOption('[aria-label="Folder"]', { label: 'Family' });
+      await p.click('main button:text-is("Give access")');
+      await p.waitForSelector('[aria-label="Role on Family"]');
+      await p.waitForTimeout(300);
+      await p.screenshot({ path: `${W}/user.png`, fullPage: true });
+      await p.selectOption('[aria-label="Role on Family"]', '');
+      await p.click('dialog button:text-is("Take it away")');
+      await p.waitForSelector('[aria-label="Role on Family"]', { state: 'detached' });
+      await p.click('main a:text-is("Users")');
+      await p.click('[aria-label="Actions for the group Office"]');
+      await p.click('.menu button:text-is("Rename the group")');
+      await p.fill('dialog [name=to]', 'Team');
+      await p.click('dialog button[type=submit]');
+      await p.waitForSelector('.group:has(h2:text-is("Team")) .user:has-text("Vera")');
+      await p.waitForSelector('.group:has(h2:text-is("Runs the server")) .user:has-text("Super admin")');
+      if (await p.locator('[aria-label="Actions for Super admin"]').count()) throw Error('an admin is offered to change the super admin');
+      await shot(p, 'users');
+    });
+    const signIn = async (q, key) => {
+      await q.goto('https://localhost:8499/');
+      await q.fill('[name=key]', key);
+      await q.click('button[type=submit]');
+    };
+    await step('the super admin signs in', async () => {
+      const c0 = await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1200, height: 800 } });
+      top = await c0.newPage();
+      top.setDefaultTimeout(5000);
+      top.on('pageerror', e => { failed++; console.log('TOP', e.message); });
+      await signIn(top, superKey);
+      await top.waitForSelector('h1:text-is("Add your phone")');
+      await shot(top, 'top-phone');
+      await top.click('summary:has-text("I cannot scan it")');
+      topPhone = await top.textContent('.secret');
+      await top.fill('[name=code]', '000000');
+      await top.click('button[type=submit]');
+      await top.waitForSelector('.bad:not([hidden])');
+      await top.fill('[name=code]', phone(topPhone));
+      await top.click('button[type=submit]');
+      await top.waitForSelector('h1:text-is("Keep these recovery codes")');
+      await shot(top, 'top-recovery');
+      await top.check('input[type=checkbox]');
+      await top.click('button[type=submit]');
+      await top.waitForSelector('.side');
+      await top.waitForSelector('.cards');
+      await shot(top, 'top');
+      // From the second time on, only the code is asked for.
+      await top.evaluate(() => sessionStorage.clear());
+      await top.goto('about:blank');
+      await signIn(top, superKey);
+      await top.waitForSelector('h1:text-is("One more step")');
+      await shot(top, 'top-code');
+      await top.fill('[name=code]', phone(topPhone));
+      await top.click('button[type=submit]');
+      await top.waitForSelector('.side');
+      // Whenever the page asks for a code from now on, the phone is at hand.
+      let asked = 0;
+      await top.addLocatorHandler(top.locator('dialog h2:text-is("Confirm that it is you")'), async () => {
+        if (!asked++) await shot(top, 'top-ask');
+        await top.fill('dialog [name=code]', phone(topPhone));
+        await top.locator('dialog button[type=submit]:text-is("Confirm")').click();
+      });
+    });
+    await step('codes for a user', async () => {
+      const c0 = await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 800 } }), q = await c0.newPage();
+      q.setDefaultTimeout(5000);
+      q.on('pageerror', e => { failed++; console.log('CODES', e.message); });
+      await signIn(q, vera);
+      await q.waitForSelector('.item');
+      await q.goto('https://localhost:8499/#/settings');
+      await q.click('#codes button:text-is("Turn on")');
+      await q.waitForSelector('dialog .qr');
+      await shot(q, 'codes-on');
+      await q.click('dialog summary');
+      const mine = await q.textContent('dialog .secret');
+      await q.fill('dialog [name=code]', phone(mine));
+      await q.click('dialog button[type=submit]');
+      await q.click('dialog button:text-is("They are saved")');
+      await q.waitForSelector('#codes button:text-is("Turn off")');
+      const o = await q.evaluate(() => document.documentElement.scrollWidth);
+      if (o > 390) throw Error('too wide ' + o);
+      // This browser is known. Another one is not.
+      await q.evaluate(() => sessionStorage.clear());
+      await q.goto('about:blank');
+      await signIn(q, vera);
+      await q.waitForSelector('.item');
+      const c9 = await b.newContext({ ignoreHTTPSErrors: true }), r = await c9.newPage();
+      await signIn(r, vera);
+      await r.waitForSelector('h1:text-is("One more step")');
+      await c9.close();
+      // Off again, after a code. Without one, nothing happens.
+      await q.goto('https://localhost:8499/#/settings');
+      const off = async () => { await q.click('#codes button:text-is("Turn off")'); await q.click('dialog button:text-is("Turn off")'); await q.waitForSelector('dialog h2:text-is("Confirm that it is you")'); };
+      await off();
+      await q.click('dialog button:text-is("Cancel")');
+      await q.waitForSelector('.toast.bad:has-text("Nothing was changed")');
+      await off();
+      await q.fill('dialog [name=code]', phone(mine));
+      await q.click('dialog button:text-is("Confirm")');
+      await q.waitForSelector('#codes button:text-is("Turn on")');
+      await c0.close();
     });
     const call = (token, method, path, body) => p.evaluate(async ([token, method, path, body]) => {
       const r = await fetch(`/api/v1/${path}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
@@ -501,6 +620,7 @@ let failed = 0;
     }, [token, method, path, body]);
     let laptop;
     await step('connect', async () => {
+      await p.click('.side a:has(span:text-is("Computers"))');
       await p.click('main a:has-text("Connect a computer")');
       await p.click('button:has-text("Make a link")');
       const link = (await p.textContent('.secret')).trim();
@@ -530,12 +650,12 @@ let failed = 0;
       const code = /key=(\w+)/.exec(line)[1];
       if ((await call(code, 'POST', 'devices', { kind: 'sync', name: 'evidence-1', shared: true, platform: 'Windows 11' })).status !== 200) throw Error('it connects no computer');
       await p.click('dialog button:has-text("Done")');
-      const card = '.card:has-text("Evidence room")';
-      await p.waitForSelector(`${card} .device:has-text("evidence-1")`);
-      await p.click(`${card} [aria-label="Actions for Evidence room"]`);
+      await p.waitForSelector('main h1:has-text("Evidence room")');
+      await p.waitForSelector('.device:has-text("evidence-1")');
+      await p.click('main button:text-is("More")');
       await p.click('.menu button:has-text("End the link")');
       await p.click('dialog button:has-text("End the link")');
-      await p.waitForSelector(`${card} .tag:has-text("Link for many computers")`, { state: 'detached' });
+      await p.waitForSelector('main .tag:has-text("Link for many computers")', { state: 'detached' });
       if ((await call(code, 'POST', 'devices', { kind: 'sync', name: 'evidence-2' })).status !== 401) throw Error('the link still works');
     });
     await step('connect from the app', async () => {
@@ -557,7 +677,7 @@ let failed = 0;
       await q.close();
     });
     await step('keys and computers', async () => {
-      await p.click('.side a:has(span:text-is("Keys and computers"))');
+      await p.click('.side a:has(span:text-is("Computers"))');
       await p.waitForSelector('.card:has-text("You") .device:has-text("sam-laptop")');
       await p.waitForTimeout(300);
       await p.screenshot({ path: `${W}/keys.png`, fullPage: true });
@@ -654,7 +774,7 @@ let failed = 0;
       await p.check('dialog label:has-text("Also move 1 folder added since then") input');
       await p.click('dialog button:text-is("Restore")');
       await p.waitForSelector('.item:has-text("Empty")', { state: 'detached' });
-      await p.click('.side a:has(span:text-is("Keys and computers"))');
+      await p.click('.side a:has(span:text-is("Computers"))');
       await p.waitForTimeout(300);
     });
     await step('a computer with a problem', async () => {
@@ -667,7 +787,7 @@ let failed = 0;
       await p.waitForSelector('main .note.warn:has-text("1 item in"):has-text("has two versions")');
       await p.waitForTimeout(300);
       await shot(p, 'problem');
-      await p.click('.side a:has(span:text-is("Keys and computers"))');
+      await p.click('.side a:has(span:text-is("Computers"))');
     });
     await step('lost key', async () => {
       const c3 = await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 800 } });
@@ -687,6 +807,7 @@ let failed = 0;
       const other = await c3.newPage();
       await other.goto('https://localhost:8499/');
       await other.waitForSelector('.code');
+      await p.click('.side a:has(span:text-is("Users"))');
       await p.reload();
       await p.waitForSelector('.side .tag:text-is("1")');
       await shot(p, 'lost-request');
@@ -734,7 +855,7 @@ let failed = 0;
       await q.click('[aria-label=Menu]');
       await q.waitForTimeout(400);
       await shot(q, 'p-menu');
-      await q.click('.side a:has(span:text-is("Keys and computers"))');
+      await q.click('.side a:has(span:text-is("Computers"))');
       await q.waitForSelector('main .card');
       const o = await q.evaluate(() => document.documentElement.scrollWidth);
       if (o > 390) throw Error('too wide ' + o);
@@ -742,7 +863,15 @@ let failed = 0;
       await c2.close();
     });
     await step('an admin looks into every folder', async () => {
-      const boss = await call(secret, 'POST', 'keys', { label: 'Boss', scopes: ['admin'] });
+      const boss = await call(secret, 'POST', 'keys', { label: 'Boss' });
+      if ((await call(secret, 'PATCH', `keys/${boss.key_id}`, { scopes: ['admin'] })).status !== 403) throw Error('an admin made an admin');
+      await top.goto('https://localhost:8499/#/users/' + boss.key_id);
+      await top.click('main button:text-is("More")');
+      await top.click('.menu button:text-is("Make an admin")');
+      await top.click('dialog button:text-is("Make admin")');
+      await top.waitForSelector('main .tag:text-is("Admin")');
+      await top.waitForTimeout(300);
+      await top.screenshot({ path: `${W}/top-user.png`, fullPage: true });
       const c4 = await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1200, height: 800 } });
       const q = await c4.newPage();
       q.setDefaultTimeout(8000);
@@ -763,11 +892,17 @@ let failed = 0;
       // Changes show up at once here too.
       fs.writeFileSync(D + '/files/Family/for-the-admin.txt', 'new');
       await q.waitForSelector('.item:has-text("for-the-admin.txt")', { timeout: 15000 });
-      await q.click('.side a:has(span:text-is("Keys and computers"))');
-      await q.waitForSelector('.card:has-text("Boss"):has-text("Can look into every folder")');
+      await q.click('.side a:has(span:text-is("Computers"))');
       await q.waitForSelector('.card:has-text("Alex") .device:has-text("sam-laptop")');
-      await shot(q, 'admin-keys');
-      await q.click('.card:has-text("Vera") a:text-is("Existing")');
+      await shot(q, 'admin-computers');
+      if (await q.locator('[aria-label="Actions for sam-laptop"]').count()) throw Error('an admin is offered to cut off the computer of another');
+      await q.click('main a:has-text("Alex")');
+      await q.waitForSelector('main :text("Only the super admin can change another admin.")');
+      await q.goto('https://localhost:8499/#/backup');
+      await q.waitForSelector('main :text("The super admin can set it up.")');
+      await q.click('.side a:has(span:text-is("Users"))');
+      await q.click('.user a:has-text("Vera")');
+      await q.click('main td a:text-is("Existing")');
       await q.click('main button:has-text("Let me change files")');
       await q.waitForSelector('main button:has-text("Upload")');
       await q.waitForSelector('main button:has-text("Let me change files")', { state: 'detached' });
@@ -930,7 +1065,11 @@ let failed = 0;
       }
       ntfy.close();
     });
+    // The backup and Tailscale are left to the super admin.
+    const everyday = p;
+    p = top;
     await step('backup', async () => {
+      await p.reload();
       await p.click('.side a:has(span:text-is("Overview"))');
       await p.click('main a:has-text("Set up a backup")');
       await p.click('main button:has-text("Use a disk or share")');
@@ -1007,6 +1146,7 @@ let failed = 0;
       await p.click('dialog button:text-is("Turn off")');
       await p.waitForSelector('#away button:text-is("Turn on")', { timeout: 20000 });
     });
+    p = everyday;
     await step('sign out', async () => {
       await p.click('.side a:has(span:text-is("Settings"))');
       await p.click('button:has-text("Sign out")');
@@ -1076,6 +1216,8 @@ let failed = 0;
       await q.waitForSelector('[name=key]', { timeout: 30000 });
       await q.fill('[name=key]', secret);
       await q.click('button[type=submit]');
+      await q.waitForSelector('.side');
+      await q.goto('https://localhost:8497/#/backup');
       await q.waitForSelector('h2:text-is("Backed up")', { timeout: 40000 });
       await shot(q, 'back-done');
       await q.click('.side a:has(span:text-is("Existing"))');

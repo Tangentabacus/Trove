@@ -621,10 +621,28 @@ diskpart /s "$env:TEMP\disk.txt" | Out-Null
 Say 'Away from home'
 function Confirm-SignIn($url) { curl.exe -sSf --get --data-urlencode "url=$url" "$tailscale/confirm"; if ($LASTEXITCODE) { throw "Nobody asked to sign in at $url" } }
 $env:TROVE_AWAY_CONTROL = $tailscale
+# Only the super admin may turn this on, with one code from a phone to sign in and another for this.
+function Code($secret, $ahead) {
+    $bits = -join ($secret.ToCharArray() | ForEach-Object { [Convert]::ToString('ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.IndexOf($_), 2).PadLeft(5, '0') })
+    [byte[]]$phone = for ($i = 0; $i + 8 -le $bits.Length; $i += 8) { [Convert]::ToByte($bits.Substring($i, 8), 2) }
+    [byte[]]$step = [BitConverter]::GetBytes([long][math]::Floor([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() / 30) + $ahead)
+    [Array]::Reverse($step)
+    $h = (New-Object Security.Cryptography.HMACSHA1 (, $phone)).ComputeHash($step)
+    $o = $h[19] -band 15
+    $n = (($h[$o] -band 127) * 16777216 + $h[$o + 1] * 65536 + $h[$o + 2] * 256 + $h[$o + 3]) % 1000000
+    $n.ToString('000000')
+}
+$sam = $key
+$key = $made.super_admin_key
+$phone = (Api POST self/code @{}).secret
+$key = (Api POST devices @{ kind = 'browser'; name = 'Super admin'; code = (Code $phone 0) }).token
+if (-not $key) { throw 'The super admin could not sign in' }
+Api POST self/code/confirm @{ code = (Code $phone 1) } | Out-Null
 Api PATCH away @{ on = $true } | Out-Null
 Until 'the server has to sign in' 30 { (Api GET away).sign_in_url }
 Confirm-SignIn (Api GET away).sign_in_url
 Until 'the server is connected' 30 { (Api GET away).state -eq 'on' }
+$key = $sam
 Restart-With $null
 Until 'the computer hears of it' 30 { (Status).away.address }
 Start-Process "$app\Trove.exe"

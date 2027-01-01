@@ -120,6 +120,7 @@ pub fn get_status(call: &Call, c: &Connection) -> Result<Value> {
         .collect();
     let problems: Vec<Value> = problems::current(app, c, call.now)?
         .into_iter()
+        .filter(|p| p.kind != crate::superadmin::NEWS)
         .map(|p| {
             json!({"kind": p.kind, "about": p.about, "serious": p.serious, "title": p.title, "text": p.text,
             "detail": p.detail, "since": at(Some(app.alerts.since(&p.id()).unwrap_or(call.now)))})

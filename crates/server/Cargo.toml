@@ -24,6 +24,7 @@ hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server-auto", "server-graceful", "service", "tokio"] }
 mdns-sd = { version = "0.13", default-features = false }
 notify = "8"
+qrcodegen = "1.8"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 ring = "0.17"
 rustix = { version = "1", features = ["fs", "process", "system"] }

@@ -224,7 +224,7 @@ const byLink = (s, given) => {
   link.onkeydown = enter(go);
   show('connect',
     h('h1', host ? `Connect to ${host}?` : 'Connect with a link'),
-    h('p', host ? 'A link asked Trove to connect this computer. Go on only if this is your own server.' : 'In a browser that is signed in to your server, choose Keys and computers, then Connect a computer, then Make a link. It works once, for 10 minutes.'),
+    h('p', host ? 'A link asked Trove to connect this computer. Go on only if this is your own server.' : 'In a browser that is signed in to your server, choose Computers, then Connect a computer, then Make a link. It works once, for 10 minutes.'),
     note, !host && h('label.field', h('span', 'Link'), link), nameField(),
     h('div.row', go, button('Back', () => start(s))));
   (host ? go : link).focus();

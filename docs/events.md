@@ -61,15 +61,17 @@ Secrets never appear. Values under `data` only gain fields over time.
 | Type | When | `data` |
 |---|---|---|
 | `auth.used` | A device appears from a new address, or after an hour's silence | `credential` (`key` or `device`) |
-| `auth.denied` | A credential or permission check failed | `reason` (`unknown`, `checksum`, `revoked`, `expired`, `setup_code`, `scope`, `role`, or `chip`: the token of a computer without its security chip), `count`, `needed` |
+| `auth.denied` | A credential or permission check failed | `reason` (`unknown`, `checksum`, `revoked`, `expired`, `setup_code`, `scope`, `role`, `code`: a wrong code from a phone, or `chip`: the token of a computer without its security chip), `count`, `needed` |
+| `auth.super` | The super admin signed in, or got a new key on the server itself | `how` (`page` or `command`) |
 
 ### Keys and devices
 
 | Type | When | `data` |
 |---|---|---|
 | `key.created` | Including the first key, from setup or the command line | `target_key_id`, `scopes`, `access` |
-| `key.updated` | Label or scopes changed | `target_key_id`, `before`, `after` |
+| `key.updated` | Label, scopes, color or group changed | `target_key_id`, `before`, `after` |
 | `key.deploy_link` | | `target_key_id`, `on` |
+| `key.code` | Codes from a phone were turned on or off | `target_key_id`, `on` |
 | `key.rolled` | | `target_key_id`, `grace_until`, `devices_revoked` |
 | `key.requested` | Somebody without a key asked for a new one | `request_id`, `name` |
 | `key.request_approved` | An admin confirmed who it is | `request_id`, `target_key_id` |

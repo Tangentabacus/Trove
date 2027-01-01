@@ -6,6 +6,7 @@ use crate::{
     error::{ApiError, Code, Result},
     event::{Actor, Event},
     index::hash_col,
+    superadmin,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
@@ -13,6 +14,7 @@ use std::{collections::HashMap, net::IpAddr, sync::Mutex};
 use trove_core::{hash::Hash, secret};
 
 pub const BROWSER_IDLE: i64 = 12 * 3_600_000;
+/// The scopes that an admin can give. The super admin has one more, which nobody can.
 pub const SCOPES: &[&str] = &["admin", "audit.read", "config.write", "folders.create"];
 pub const ROLES: &[&str] = &["viewer", "editor", "owner"];
 
@@ -49,11 +51,13 @@ pub struct Caller {
     pub token: Option<Hash>,
     last_seen: Option<i64>,
     last_ip: Option<String>,
+    /// When the session of a browser ends if it is not used.
+    expires: Option<i64>,
 }
 
 impl Caller {
     pub fn has(&self, scope: &str) -> bool {
-        self.scopes.iter().any(|s| s == scope || s == "admin")
+        self.scopes.iter().any(|s| s == scope || (s == "admin" && scope != superadmin::SCOPE))
     }
     pub fn admin(&self) -> bool {
         self.has("admin")
@@ -131,6 +135,7 @@ pub fn authenticate(
                     token: None,
                     last_seen: r.get(6)?,
                     last_ip: r.get(7)?,
+                    expires: None,
                 };
                 Ok((caller, r.get::<_, Option<i64>>(3)?, r.get::<_, Option<i64>>(4)?))
             })
@@ -150,7 +155,8 @@ pub fn authenticate(
         }
         let mut q = c.prepare_cached(
             "SELECT k.key_id, k.label, k.scopes, k.revoked_at, d.revoked_at, d.expires_at, d.device_id, d.name, d.kind,
-             d.added_by, d.last_seen_at, d.last_ip, EXISTS (SELECT 1 FROM device_chip x WHERE x.device_id=d.device_id)
+             d.added_by, d.last_seen_at, d.last_ip, EXISTS (SELECT 1 FROM device_chip x WHERE x.device_id=d.device_id),
+             d.created_at
              FROM device d JOIN key k USING (key_id) WHERE d.token_hash=?1 OR d.device_id=?2",
         )?;
         let row = q
@@ -172,9 +178,16 @@ pub fn authenticate(
                     token: (!session).then_some(hash),
                     last_seen: r.get(10)?,
                     last_ip: r.get(11)?,
+                    expires: r.get(5)?,
                 };
                 let ended: Option<i64> = r.get::<_, Option<i64>>(3)?.or(r.get(4)?);
-                Ok((caller, ended, r.get::<_, Option<i64>>(5)?))
+                let mut end: Option<i64> = r.get(5)?;
+                if caller.has(superadmin::SCOPE) {
+                    // However busy the page is, somebody has to come back with a code within the day.
+                    let last = r.get::<_, i64>(13)? + superadmin::LONGEST;
+                    end = Some(end.map_or(last, |e| e.min(last)));
+                }
+                Ok((caller, ended, end))
             })
             .optional()?;
         return Ok(match row {
@@ -213,6 +226,7 @@ pub fn authenticate(
             token: None,
             last_seen: Some(now),
             last_ip: None,
+            expires: None,
         }));
     }
     if canonical.starts_with(secret::DEPLOY) {
@@ -237,6 +251,7 @@ pub fn authenticate(
                     token: None,
                     last_seen: Some(now),
                     last_ip: None,
+                    expires: None,
                 })
             })
             .optional()?;
@@ -253,7 +268,8 @@ pub fn direct_device(c: &Connection, key: &str) -> Result<String> {
 #[derive(Clone)]
 pub struct Seen {
     pub actor: Actor,
-    pub browser: bool,
+    /// When the session of a browser ends now.
+    pub expires: Option<i64>,
     pub by_key: bool,
     pub at: i64,
     pub notable: bool,
@@ -263,16 +279,23 @@ pub struct Seen {
 
 impl Caller {
     /// Notes that the device was here. Written at most once a minute, so that reading costs no writes.
-    pub fn seen(&self, app: &App, actor: &Actor, version: Option<&str>, now: i64) {
+    /// `used` says whether somebody is at the page, which asks for news also when nobody is.
+    pub fn seen(&self, app: &App, actor: &Actor, version: Option<&str>, used: bool, now: i64) {
         if matches!(self.via, Via::Handoff | Via::Deploy) {
             return;
         }
+        let expires = match self.has(superadmin::SCOPE) {
+            _ if self.kind != "browser" => None,
+            false => Some(now + BROWSER_IDLE),
+            true => used.then_some(now + superadmin::IDLE),
+        };
+        let longer = expires.is_some_and(|e| self.expires.is_none_or(|t| e - t > 60_000));
         let same_ip = self.last_ip == actor.ip;
         let notable = !same_ip || self.last_seen.is_none_or(|t| now - t > 3_600_000);
-        if notable || self.last_seen.is_none_or(|t| now - t > 60_000) {
+        if notable || longer || self.last_seen.is_none_or(|t| now - t > 60_000) {
             app.log(Later::Seen(Seen {
                 actor: actor.clone(),
-                browser: self.kind == "browser",
+                expires,
                 by_key: self.via == Via::Key,
                 at: now,
                 notable,
@@ -290,13 +313,12 @@ impl Seen {
             tx.c.query_row("SELECT last_seen_at, last_ip FROM device WHERE device_id=?1", [id], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?;
-        let expires = self.browser.then_some(self.at + BROWSER_IDLE);
         tx.c.prepare_cached(
             "UPDATE device SET last_seen_at=max(ifnull(last_seen_at,0),?2), last_ip=?3, silent_at=NULL,
-             expires_at=CASE WHEN ?4 IS NULL THEN expires_at ELSE ?4 END,
+             expires_at=CASE WHEN ?4 IS NULL THEN expires_at ELSE max(expires_at,?4) END,
              app_version=ifnull(?5, app_version) WHERE device_id=?1",
         )?
-        .execute(params![id, self.at, ip, expires, self.version])?;
+        .execute(params![id, self.at, ip, self.expires, self.version])?;
         // Several requests at once see the same old state, so it is checked again here.
         if self.notable && (old_ip != *ip || last.is_none_or(|t| self.at - t > 3_600_000)) {
             let who = self.actor.device_name.as_deref().unwrap_or("A device");
@@ -350,6 +372,12 @@ impl Who {
         for p in self.parts() {
             if p == "any" || p == "public" {
                 return Ok(());
+            }
+            if p == superadmin::SCOPE {
+                if superadmin::may(c, who)? {
+                    return Ok(());
+                }
+                return Err(superadmin::refused("do this"));
             }
             if ROLES.contains(&p) {
                 if let Some(f) = folder {

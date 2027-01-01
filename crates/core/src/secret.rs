@@ -12,6 +12,9 @@ pub const REQUEST: &str = "trq_";
 /// What a computer gets for an hour after it has proven itself with its security chip.
 pub const SESSION: &str = "trs_";
 
+/// Kept by a browser that has shown a code from its owner's phone, so that it is not asked at every sign-in.
+pub const BROWSER: &str = "trb_";
+
 const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 
 pub fn new(prefix: &str) -> String {
@@ -48,7 +51,7 @@ pub fn parse(input: &str) -> Result<String, Bad> {
     let s: String =
         input.chars().filter(|c| !c.is_whitespace() && *c != '-').map(|c| c.to_ascii_lowercase()).collect();
     let (prefix, rest) = s.split_once('_').ok_or(Bad::Form)?;
-    if !["trv", "trd", "trh", "tre", "trl", "trq", "trs"].contains(&prefix) || rest.len() != 36 {
+    if !["trv", "trd", "trh", "tre", "trl", "trq", "trs", "trb"].contains(&prefix) || rest.len() != 36 {
         return Err(Bad::Form);
     }
     let rest: String = rest

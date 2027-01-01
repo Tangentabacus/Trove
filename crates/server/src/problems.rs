@@ -52,6 +52,7 @@ pub const SOURCES: &[Source] = &[
     old_snapshot,
     crate::backup::problems,
     lost_alerts,
+    crate::superadmin::news,
     away,
 ];
 

@@ -1,9 +1,10 @@
 // Everything about the server itself: health, computers, people, activity and settings.
 import { brief } from '/backup.js';
-import { api, all, enc, Failure, h, add, icon, sign, button, toast, attempt, dialog, confirm, form, field, menu, query, size, count, moment, ago, newKey, copy, session, save, loading } from '/lib.js';
+import { codes } from '/code.js';
+import { api, all, enc, Failure, h, add, icon, sign, button, toast, attempt, dialog, confirm, form, field, menu, query, size, count, moment, ago, newKey, copy, session, save, person, loading } from '/lib.js';
 import { holds, question } from '/rewind.js';
 
-const title = (main, text, ...more) => { document.title = `${text} – Trove`; add(main, h('div.head', h('h1.grow', text), ...more)); };
+export const title = (main, text, ...more) => { document.title = `${text} – Trove`; add(main, h('div.head', h('h1.grow', text), ...more)); };
 const card = (label, value, more, cls) => h('div.card', h('div.small.soft', label), h(`div.big${cls ? '.' + cls : ''}`, value), more && h('div.small.soft', more));
 
 // What is wrong, in words, and how many computers are syncing now. `status` is there for people who may see it.
@@ -34,7 +35,7 @@ export async function health(me) {
   }
   return { status: s, notes, syncing, held };
 }
-const two = f => (f.issues ?? []).filter(i => i.issue === 'conflict').map(i => [i.path, i]);
+export const two = f => (f.issues ?? []).filter(i => i.issue === 'conflict').map(i => [i.path, i]);
 
 const problems = s => s.problems.map(p => [p.serious ? 'bad' : 'warn', [p.text, p.detail && h('div.small.soft', p.detail)]]);
 
@@ -44,10 +45,10 @@ export async function overview(main, me) {
   for (const f of s.indexing_folders) notes.push(['', `Trove is still reading ${f}.`]);
   if (s.backup.restoring && !s.backup.restoring.error) notes.push(['', [brief(s.backup), ' ', h('a', { href: '#/backup' }, 'Show')]]);
   if (me.scopes.includes('admin')) {
-    const [requests, keys, alerts] = await Promise.all([all('key-requests'), all('keys'), api('GET', 'alerts')]);
-    if (requests.length) notes.push(['warn', [`${requests.map(r => r.name).join(', ')} asked for a new key. `, h('a', { href: '#/keys' }, 'Answer')]]);
-    if (onlyOne(keys)) notes.push(['warn', ['Only one key can run this server. If it is lost, nobody can help from here. ', h('a', { href: '#/keys' }, 'Make an emergency key')]]);
-    if (!s.backup.target && !s.backup.restoring) notes.push(['', ['If this server or its disk dies, your files here are gone. ', h('a', { href: '#/backup' }, 'Set up a backup')]]);
+    const [requests, alerts] = await Promise.all([all('key-requests'), api('GET', 'alerts')]);
+    if (requests.length) notes.push(['warn', [`${requests.map(r => r.name).join(', ')} asked for a new key. `, h('a', { href: '#/users' }, 'Answer')]]);
+    if (!me.super_admin) notes.push(['', ['New in Trove: a super admin, who runs the server and has no files. ', h('a', { href: '#/users' }, 'Set it up')]]);
+    if (!s.backup.target && !s.backup.restoring && me.top) notes.push(['', ['If this server or its disk dies, your files here are gone. ', h('a', { href: '#/backup' }, 'Set up a backup')]]);
     if (!alerts.email && !alerts.push) notes.push(['', ['Trove can write to you when something goes wrong. ', h('a', { href: '#/settings' }, 'Set up alerts')]]);
   }
   const asked = q => { const e = question(q, () => e.remove()); return e; };
@@ -70,6 +71,11 @@ const here = location.port ? location.host : `${location.host}:443`;
 // `name` is there when the app sent the user here.
 export async function connect(main, me, name) {
   title(main, name ? `Connect ${name}` : 'Connect a computer');
+  if (me.role === 'super') add(main, h('div.note', h('p', h('b', 'The super admin has no files, so no computer connects with it.'), ' Sign in with the key of the person who uses the computer.')));
+  const team = () => add(main, h('div.card', h('h2', 'Many computers'),
+    h('p', 'For a team or a shared computer. Trove installs without questions, with Microsoft Intune for example, and everyone who uses the computer has the folders you choose. Nobody has to sign in to Trove.'),
+    button('Set up many computers', () => deploy(me))));
+  if (me.role === 'super') return name ? undefined : team();
   const names = me.access.map(a => a.name).join(', ');
   add(main, h('p.soft', `It is connected as ${me.label}${names ? ` and can sync: ${names}` : ''}. The computer gets a pass of its own, so your key is not stored on it.`));
   const known = new Set((await all('devices')).map(d => d.device_id)), done = h('div', { role: 'status' });
@@ -81,7 +87,7 @@ export async function connect(main, me, name) {
       const d = (await all('devices').catch(() => [])).find(d => d.kind === 'sync' && d.key_id === me.key_id && !d.revoked_at && !known.has(d.device_id));
       if (d) {
         known.add(d.device_id);
-        done.replaceChildren(h('div.note', h('p', h('b', `${d.name} is connected.`), ' Choose its folders in the Trove window there. You can close this page.'), h('p', h('a', { href: '#/keys' }, 'See all computers'))));
+        done.replaceChildren(h('div.note', h('p', h('b', `${d.name} is connected.`), ' Choose its folders in the Trove window there. You can close this page.'), h('p', h('a', { href: '#/computers' }, 'See all computers'))));
         break;
       }
       await new Promise(r => setTimeout(r, 3000));
@@ -103,9 +109,7 @@ export async function connect(main, me, name) {
         wait();
       }, 'main')), hint));
   }
-  if (!name && me.scopes.includes('admin')) add(main, h('div.card', h('h2', 'Many computers'),
-    h('p', 'For a team or a shared computer. Trove installs without questions, with Microsoft Intune for example, and everyone who uses the computer has the folders you choose. Nobody has to sign in to Trove.'),
-    button('Set up many computers', () => deploy(me))));
+  if (!name && me.scopes.includes('admin')) team();
   if (!name) {
     const box = h('div');
     add(main, h('div.card', h('h2', 'Another computer'),
@@ -123,7 +127,7 @@ export async function connect(main, me, name) {
 }
 
 // Makes the line for an install command. `key` is there when a key gets a new one.
-async function deploy(me, key) {
+export async function deploy(me, key) {
   const folders = key ? [] : await attempt(() => all('folders'));
   if (!folders) return;
   const made = await form(key ? `A new link for ${key.label}` : 'Set up many computers', [
@@ -146,7 +150,7 @@ async function deploy(me, key) {
     // The address that this page came from is known to work.
     const at = /^(localhost|127\.|\[::1\])/.test(location.host) ? link : link.replace(/^trove:\/\/[^/]+/, `trove://${here}`);
     const root = v.root.trim().replace(/\\/g, '/').replace(/\/+$/, '');
-    return { label: k.label, link: at + (/^c:\/trove$/i.test(root) ? '' : `&root=${enc(root).replace(/%2F/g, '/').replace(/%3A/g, ':')}`) + (v.free_after ? `&free_after=${v.free_after}` : '') };
+    return { key_id: k.key_id, label: k.label, link: at + (/^c:\/trove$/i.test(root) ? '' : `&root=${enc(root).replace(/%2F/g, '/').replace(/%3A/g, ':')}`) + (v.free_after ? `&free_after=${v.free_after}` : '') };
   });
   if (!made) return;
   const line = `LINK="${made.link}"`;
@@ -157,130 +161,26 @@ async function deploy(me, key) {
       h('li', 'Assign it as ', h('b', 'Required'), ' to a group of devices. The computers appear here by themselves.')),
     h('details', h('summary', 'Without Intune'), h('p.small', 'Run this as an administrator, or give it to the tool you use:'), h('code.secret.mono.small', `msiexec /i Trove-Managed.msi /qn ${line}`)),
     h('p.small.soft', `The computers look for this server at ${made.link.slice(8).split('/')[0]}.`),
-    h('p.warn', 'This is shown only now. Whoever has it can connect a computer and open these folders, and nothing else. When all computers are set up, end the link under “Keys and computers”.'),
+    h('p.warn', 'This is shown only now. Whoever has it can connect a computer and open these folders, and nothing else. When all computers are set up, end the link under “Users”.'),
     h('div.actions', button('Done', () => close(), 'main'))]);
-  if (location.hash === '#/keys') dispatchEvent(new Event('hashchange'));
-  else location.hash = '#/keys';
+  const there = key ? location.hash : `#/users/${made.key_id}`;
+  if (location.hash === there) dispatchEvent(new Event('hashchange'));
+  else location.hash = there;
 }
 
-const state = (d, f) => f.state === 'stopped' ? ['bad', f.reason || 'Stopped'] : f.state === 'paused' ? ['warn', 'Paused'] : f.issues?.length ? ['warn', two(f).length < f.issues.length ? count(f.issues.length - two(f).length, 'item') + ' cannot sync' : count(f.issues.length, 'item') + ' with two versions']
+export const state = (d, f) => f.state === 'stopped' ? ['bad', f.reason || 'Stopped'] : f.state === 'paused' ? ['warn', 'Paused'] : f.issues?.length ? ['warn', two(f).length < f.issues.length ? count(f.issues.length - two(f).length, 'item') + ' cannot sync' : count(f.issues.length, 'item') + ' with two versions']
   : f.behind || f.pending?.count ? ['', `${count((f.behind || 0) + (f.pending?.count || 0), 'change')} to go`] : ['good', 'Up to date'];
 
-const SCOPES = [['admin', 'Run the server', 'Keys, folders, settings, and a look into every folder.'], ['audit.read', 'See everything that happens', 'All events, computers and folders. No file contents.'],
-  ['folders.create', 'Create folders', 'For people who sync their own Desktop and Documents.'], ['config.write', 'Change settings', '']];
-const scopeBoxes = now => h('fieldset.plain', h('legend', 'May also'), SCOPES.map(([v, t, more]) => h('label.choice', h('input', { type: 'checkbox', name: 'scopes', value: v, checked: now.includes(v) }), h('span', t, more && h('span.hint', more)))));
-const ticked = () => [...document.querySelectorAll('dialog[open] input[name=scopes]:checked')].map(i => i.value);
-
-const ROLES = { viewer: 'can look', editor: 'can change files', owner: 'can manage' };
-
-async function handOver(made, about, own) {
-  await dialog(close => [h('h2', `The key for ${made.label}`), newKey(made, about), !own && h('p.soft.small.spaced', `A person opens ${location.origin} and signs in with it, and connects their computers from there. A program sends it along with its requests.`),
-    h('p.warn', 'The key is shown only now.'), h('div.actions', button('It is saved', () => close(), 'main'))]);
-}
-
-const why = open => h('details.card', { open }, h('summary', h('b', 'How keys and computers work')), h('div.cards.spaced',
-  h('div', h('h2', icon('key'), ' A key is a person'), h('p', 'You sign in with it, and it decides which folders you may open. Keep it in a password manager. Programs that work with Trove have one too. Whoever runs this server can look into every folder.')),
-  h('div', h('h2', icon('laptop'), ' A computer has its own pass'), h('p', 'It gets one when you connect it, and keeps it by itself. You never see it or type it. It opens the same folders as your key. Where the computer has a security chip, the pass works only together with that chip, so nobody can use a copy of it.'))),
-h('p', h('b', 'Why both? '), 'If a laptop is lost, you cut off that laptop and whatever was connected from it. Your key and your other computers go on as before. Whoever has the laptop never gets your key, and cannot run this server with it. And you can replace your key without connecting every computer again.'));
-
-const onlyOne = keys => keys.filter(k => !k.revoked_at && k.scopes.includes('admin')).length === 1;
-
-export async function people(main, me, folders) {
-  const admin = me.scopes.includes('admin'), everyone = admin || me.scopes.includes('audit.read');
-  title(main, 'Keys and computers', admin && button([icon('plus'), 'New key'], () => make()), h('a.button.main', { href: '#/connect' }, icon('plus'), 'Connect a computer'));
-  add(main, h('p.soft', 'Each person has one key. Under it are the computers that person has connected.'));
-  const urgent = h('div'), about = h('div'), box = h('div');
-  add(main, urgent, about, box);
-  const make = async () => {
-    const v = await form('New key', [
-      field('Who or what is it for?', h('input', { name: 'label', required: true, placeholder: 'Vera', autocomplete: 'off' })),
-      folders.length > 0 && h('fieldset.plain', h('legend', 'Folders'), h('table', folders.map(f => h('tr', h('td', f.name), h('td', h('select', { name: `role ${f.folder_id}`, 'aria-label': `Role on ${f.name}` },
-        [['', 'No access'], ['viewer', 'Can look'], ['editor', 'Can change files'], ['owner', 'Can manage']].map(([a, b]) => h('option', { value: a }, b)))))))),
-      scopeBoxes([]),
-    ], 'Create', v => api('POST', 'keys', { label: v.label, scopes: ticked(), access: folders.filter(f => v[`role ${f.folder_id}`]).map(f => ({ folder_id: f.folder_id, role: v[`role ${f.folder_id}`] })) }));
-    if (v?.secret) { await handOver(v, `This is for ${v.label} only. It is like a password.`); load(); }
-  };
-  const load = async () => {
-    const [keys, devices, requests] = await Promise.all([everyone ? all('keys') : [me], all('devices'), admin ? all('key-requests') : []]);
-    const active = keys.filter(k => !k.revoked_at);
-    const now = me.device.device_id, live = devices.filter(d => !d.revoked_at), computers = live.filter(d => d.kind === 'sync');
-    urgent.replaceChildren(...requests.map(r => h('div.note.warn', h('p', h('b', `${r.name} asked for a new key`), h('span.small.soft', ` ${ago(r.created_at)}${r.ip ? `, from ${r.ip}` : ''}`)),
-      h('div.row', button('Give a new key', () => approve(r, active), 'main'), button('Dismiss', async () => { if (await attempt(() => api('DELETE', `key-requests/${r.request_id}`), 'Dismissed.')) load(); })))),
-    ...(admin && onlyOne(keys) ? [h('div.note', h('p', h('b', 'Make an emergency key')), h('p', 'Only one key can run this server. An emergency key is a second one that you print and lock away. With it you can always get back in and replace anybody’s lost key, yours included.'), button('Make an emergency key', emergency))] : []));
-    if (!about.firstChild) about.append(why(computers.length < 2));
-    const row = d => h('div.device', h('div.row.between', h('div.row', icon(d.kind === 'sync' ? 'laptop' : 'list'), h('b', d.name), d.device_id === now && h('span.tag.good', 'This page'), d.shared && h('span.tag', 'Shared computer'), d.chip_since && h('span.tag', { title: 'It proves with its security chip that it is this computer. A copy of its disk cannot sign in.' }, 'Verified by its chip')),
-      (d.key_id === me.key_id || admin) && button(icon('more'), e => menu(e.currentTarget, [
-        ['Rename', () => form('Rename', field('Name', h('input', { name: 'name', value: d.name, required: true })), 'Rename', v => api('PATCH', `devices/${d.device_id}`, v)).then(ok => ok && load())],
-        admin && d.chip_since && ['Reset its security chip', async () => {
-          if (await confirm(`Reset the security chip of ${d.name}?`, ['Do this if the computer was repaired or its chip was cleared, and Trove asks for the key there. It goes on by itself within a few minutes, without the key.', 'If the computer may have been stolen or its disk copied, cut it off instead. After a reset, the first one that comes with its sign-in is taken for the right one.'], 'Reset')
-            && await attempt(() => api('DELETE', `devices/${d.device_id}/chip`), `The chip of ${d.name} is reset.`)) load();
-        }],
-        ['Cut off', async () => {
-          if (await confirm(`Cut off ${d.name}?`, ['It stops syncing at once, and so does everything that was connected through it.', 'Files that are already on it stay there, because the server cannot reach into it.'], 'Cut off')
-            && await attempt(() => api('DELETE', `devices/${d.device_id}`), `${d.name} is cut off.`)) load();
-        }, 'bad']]), 'plain', { 'aria-label': `Actions for ${d.name}` })),
-    h('div.small.soft', [d.platform, `seen ${ago(d.last_seen_at)}`, d.last_ip].filter(Boolean).join(' · ')),
-    d.folders.length > 0 && h('table', d.folders.map(f => { const [c, t] = state(d, f); return h('tr', h('td', f.name), h('td', h(`span.tag${c ? '.' + c : ''}`, t), f.issues?.length > 0 && h('details', h('summary.small', 'Show'), f.issues.map(i => h('p.small', h('span.mono', i.path ?? ''), ' ', i.detail ?? i.issue)))), h('td.small.soft', f.synced_at ? `in step ${ago(f.synced_at)}` : '')); })));
-    // The folders of a person, each a way into it for those who may look.
-    const opens = k => {
-      const all = k.scopes.includes('admin') ? ['Can look into every folder'] : [];
-      const own = k.access.map(a => [admin ? h('a', { href: `#/files/${a.folder_id}` }, a.name) : a.name, ` (${ROLES[a.role]})`]);
-      return [...all, ...own].flatMap((x, i) => i ? [', ', x] : [x]).concat(all.length || own.length ? [] : ['No folders']);
-    };
-    const card = k => {
-      const mine = k.key_id === me.key_id, own = computers.filter(d => d.key_id === k.key_id), pages = live.filter(d => d.kind === 'browser' && d.key_id === k.key_id);
-      return h('div.card', h('div.row.between', h('div.row', icon('key'), h('b', k.label), mine && h('span.tag.good', 'You'), k.deploy_link_since && h('span.tag', 'Link for many computers'), k.scopes.map(s => h('span.tag', SCOPES.find(x => x[0] === s)?.[1] ?? s))),
-        admin && button(icon('more'), e => menu(e.currentTarget, [
-          ['Change', () => form(`Change ${k.label}`, [field('Name', h('input', { name: 'label', value: k.label, required: true })), scopeBoxes(k.scopes)], 'Save', v => api('PATCH', `keys/${k.key_id}`, { label: v.label, scopes: ticked() })).then(ok => ok && load())],
-          ['Replace the key', () => roll(k)],
-          !k.scopes.length && k.access.length > 0 && ['Link for many computers', () => deploy(me, k)],
-          k.deploy_link_since && ['End the link', async () => {
-            if (await confirm(`End the link for ${k.label}?`, ['No other computer can connect with it. Those that are connected go on as before.', 'If Intune still uses it, new computers there will not get Trove until you give it a new link.'], 'End the link')
-              && await attempt(() => api('DELETE', `keys/${k.key_id}/deploy-link`), 'The link has ended.')) load();
-          }],
-          ['Revoke', async () => {
-            if (await confirm(`Revoke the key of ${k.label}?`, [`${k.device_count ? `${count(k.device_count, 'device')} stop${k.device_count === 1 ? 's' : ''} at once. ` : ''}This cannot be undone.`, 'Files that are already on those computers stay there.'], 'Revoke')
-              && await attempt(() => api('DELETE', `keys/${k.key_id}`), 'The key is revoked.')) load();
-          }, 'bad']]), 'plain', { 'aria-label': `Actions for ${k.label}` })),
-      h('div.small.soft', opens(k), k.last_used_at && ` · used ${ago(k.last_used_at)}`),
-      h('div.devices', own.length ? own.map(row) : h('p.device.small.soft', mine ? ['No computer yet. ', h('a', { href: '#/connect' }, 'Connect one')] : 'No computer yet.'),
-        pages.length > 0 && h('details.device', h('summary.small', count(pages.length, 'open browser page')), pages.map(row))));
-    };
-    box.replaceChildren(...active.sort((a, b) => (b.key_id === me.key_id) - (a.key_id === me.key_id)).map(card));
-  };
-  // The name proves nothing. The code does, because the admin gets it from the person and not from the request.
-  const approve = async (r, keys) => {
-    const like = keys.find(k => k.label.toLowerCase() === r.name.trim().toLowerCase());
-    const ok = await form(`A new key for ${r.name}`, [
-      h('p', 'Anybody can type a name, so make sure that it is really them. Call them on a number you already had, or meet them, and ask for the code on their screen.'),
-      field('Which key did they lose?', h('select', { name: 'key_id', required: true }, h('option', { value: '' }, 'Choose'), keys.map(k => h('option', { value: k.key_id, selected: k === like }, k.scopes.includes('admin') ? `${k.label} (runs the server)` : k.label)))),
-      field('Code on their screen', h('input.mono', { name: 'code', required: true, inputmode: 'numeric', autocomplete: 'off', placeholder: '123 456', maxlength: '9' })),
-      h('p.small.soft', 'The new key appears on their screen, not here. The old one stops working then. Their computers stay connected.'),
-    ], 'Give a new key', v => api('POST', `key-requests/${r.request_id}/approve`, v));
-    if (ok) { toast('Approved. The new key is on their screen.'); load(); }
-  };
-  const emergency = async () => {
-    const v = await attempt(() => api('POST', 'keys', { label: 'Emergency', scopes: ['admin'] }));
-    if (v?.secret) { await handOver(v, 'Print it, or store it apart from your own key. Whoever has it can run this server and open every file, so keep it locked away and do not use it day to day.', true); load(); }
-  };
-  const roll = async k => {
-    const v = await form(`Replace the key of ${k.label}`, [h('p', 'The old key stops working, and there is a new one. Use this if the key may have been seen by someone else.'),
-      h('label.choice', h('input', { type: 'radio', name: 'how', value: '', checked: true }), h('span', 'Computers stay connected', h('span.hint', 'Only the key itself changes.'))),
-      h('label.choice', h('input', { type: 'radio', name: 'how', value: 'all' }), h('span', 'Cut off all its computers as well', h('span.hint', 'If the key was stolen. Each has to be connected again.')))], 'Replace',
-    v => api('POST', `keys/${k.key_id}/roll`, { revoke_devices: v.how === 'all' }));
-    if (v?.secret) { await handOver(v, 'This is the new key.'); load(); }
-  };
-  await load();
-}
-
-const ALL = ['file', 'folder', 'device', 'key', 'auth', 'sync', 'server', 'config'].map(t => `type=${t}.*`).join('&');
+export const ALL = ['file', 'folder', 'device', 'key', 'auth', 'sync', 'server', 'config'].map(t => `type=${t}.*`).join('&');
 const GROUPS = [[ALL, 'What happened'], ['type=file.*', 'Files'], ['type=device.*', 'Computers'], ['type=key.*', 'Keys'], ['type=auth.*', 'Sign-ins'], ['type=folder.*', 'Folders'],
   ['type=sync.*', 'Syncing'], ['type=server.*', 'The server'], ['type=config.*', 'Settings'], ['', 'Every single request']];
 export async function activity(main, me, folders, params) {
+  const keys = me.scopes.includes('admin') || me.scopes.includes('audit.read') ? (await all('keys')).filter(k => !k.revoked_at || k.key_id === params.get('key_id')) : [];
   title(main, 'Activity', button('Export', e => menu(e.currentTarget, [['As a spreadsheet (CSV)', () => get('csv')], ['As JSON lines', () => get('ndjson')]])));
   const f = h('form.row.card', { onsubmit: e => { e.preventDefault(); load(); }, onchange: () => load() },
     h('div.search.grow', icon('search'), h('input', { type: 'search', name: 'q', placeholder: 'A file name or a word', 'aria-label': 'Search', value: params.get('q') ?? '' })),
     h('select', { name: 'type', 'aria-label': 'Kind', class: 'auto' }, GROUPS.map(([v, t]) => h('option', { value: v, selected: params.has('result') && v === '' }, t))),
+    keys.length > 1 && h('select', { name: 'key_id', 'aria-label': 'User', class: 'auto' }, h('option', { value: '' }, 'All users'), keys.map(k => h('option', { value: k.key_id, selected: k.key_id === params.get('key_id') }, k.label))),
     folders.length > 1 && h('select', { name: 'folder_id', 'aria-label': 'Folder', class: 'auto' }, h('option', { value: '' }, 'All folders'), folders.map(x => h('option', { value: x.folder_id }, x.name))),
     h('select', { name: 'result', 'aria-label': 'Result', class: 'auto' }, h('option', { value: '' }, 'Any result'), h('option', { value: 'result=denied&result=failed', selected: params.has('result') }, 'Refused or failed')));
   const list = h('div.list'), more = h('p');
@@ -317,9 +217,9 @@ export async function settings(main, me) {
   title(main, 'Settings');
   const admin = me.scopes.includes('admin'), may = admin || me.scopes.includes('config.write');
   const [c, told] = await Promise.all([(may || me.scopes.includes('audit.read')) && api('GET', 'config').catch(() => null), admin && alerts()]);
-  add(main, c && serverSettings(c, may), told, admin && away());
-  add(main, h('div.card', h('h2', 'You'), h('p', `You are signed in as ${me.label}.`),
-    h('p.soft.small', 'Closing this tab signs you out here. Your computers stay connected.'), button([icon('out'), 'Sign out'], async () => {
+  add(main, c && serverSettings(c, may, me.top), told, admin && away(me), codes(me));
+  add(main, h('div.card', h('h2', 'You'), h('p', 'You are signed in as ', person(me), me.role === 'super' ? '. You are signed out after 15 minutes without use.' : '.'),
+    h('p.soft.small', `Closing this tab signs you out here.${me.role === 'super' ? '' : ' Your computers stay connected.'}`), button([icon('out'), 'Sign out'], async () => {
       // Without keep_added, the computers connected from this page would be cut off too.
       await api('DELETE', `devices/${me.device.device_id}?keep_added=true`).catch(() => {});
       session.token = null;
@@ -327,8 +227,10 @@ export async function settings(main, me) {
     })));
 }
 
+export const TOP = 'Only the super admin can change this.';
+
 // Reaching the server from anywhere, through a Tailscale of its own.
-function away() {
+function away(me) {
   const box = h('div', { role: 'status' }), card = h('div.card', { id: 'away' }, h('h2', 'Away from home'), box);
   const link = (href, text, cls = '') => h(`a${cls}`, { href, target: '_blank', rel: 'noreferrer' }, text);
   let last = '', renewing = false;
@@ -339,6 +241,9 @@ function away() {
   const draw = v => {
     if (JSON.stringify(v) === last) return;
     last = JSON.stringify(v);
+    if (!me.top) {
+      return box.replaceChildren(h('p', v.state === 'on' ? ['This server can be reached from anywhere, at ', h('a.mono', { href: `https://${v.address}` }, `https://${v.address}`), '.'] : v.on ? 'It is on, but not connected yet.' : 'It is off.'), h('p.small.soft', TOP));
+    }
     const signIn = v.sign_in_url && /^https?:/.test(v.sign_in_url) && link(v.sign_in_url, 'Sign in to Tailscale', '.button.main');
     const stop = button('Turn off', off);
     if (!v.on) {
@@ -370,7 +275,9 @@ function away() {
   return card;
 }
 
-function serverSettings(c, may) {
+function serverSettings(c, may, top) {
+  // Left to the super admin, because these protect the server and everybody on it.
+  const safe = may && top;
   const GB = 1e9;
   const n = (name, value, min, max, props = {}) => h('input', { type: 'number', name, value: value ?? '', min: String(min), max: String(max), disabled: !may, ...props });
   const f = h('form.card', {
@@ -379,14 +286,14 @@ function serverSettings(c, may) {
       const v = Object.fromEntries(new FormData(f)), list = s => s.split(/[\s,]+/).filter(Boolean);
       const want = {
         server_name: v.server_name, address: v.address, retention_days: +v.retention_days, silent_after_days: +v.silent_after_days, scrub_interval_days: +v.scrub_interval_days,
-        min_free_bytes: v.min_free === '' ? null : Math.round(+v.min_free * GB), event_retention_days: v.event_retention_days === '' ? null : +v.event_retention_days,
-        tls_names: list(v.tls_names), trusted_proxies: list(v.trusted_proxies), mdns: f.elements.mdns.checked, ...(c.chip_check && { chip_check: v.chip_check }),
+        min_free_bytes: v.min_free === '' ? null : Math.round(+v.min_free * GB), mdns: f.elements.mdns.checked,
+        ...(safe && { event_retention_days: v.event_retention_days === '' ? null : +v.event_retention_days, tls_names: list(v.tls_names), trusted_proxies: list(v.trusted_proxies), chip_check: v.chip_check }),
       };
       const changed = Object.fromEntries(Object.entries(want).filter(([k, x]) => JSON.stringify(x) !== JSON.stringify(c[k]) && !(k === 'min_free_bytes' && c[k] && x && Math.abs(x - c[k]) < GB / 20)));
       if (!Object.keys(changed).length) return toast('Nothing has changed.');
       if (changed.retention_days < c.retention_days && !await confirm('Keep old files for a shorter time?', `Older versions and deleted files of more than ${count(changed.retention_days, 'day')} ago are destroyed within a minute. This cannot be undone.`, 'Shorten')) return;
       if (changed.event_retention_days && !await confirm('Delete old activity?', `Everything in the log older than ${count(changed.event_retention_days, 'day')} is deleted, and so on every day from now on.`, 'Delete old activity')) return;
-      if (changed.chip_check === 'required' && !await confirm('Refuse computers without a security chip?', 'Computers that are connected and have none, or whose Trove is older than 0.7.0, stop syncing until you change this back. Under “Keys and computers” you see which ones are verified by their chip.', 'Refuse them')) return;
+      if (changed.chip_check === 'required' && !await confirm('Refuse computers without a security chip?', 'Computers that are connected and have none, or whose Trove is older than 0.7.0, stop syncing until you change this back. Under “Computers” you see which ones are verified by their chip.', 'Refuse them')) return;
       const now = await attempt(() => api('PATCH', 'config', changed), 'Saved.');
       if (now) c = now;
     },
@@ -399,11 +306,12 @@ function serverSettings(c, may) {
   h('details', h('summary', 'More'), h('div', { class: 'more' },
     field('Warn when a computer has not connected for (days)', n('silent_after_days', c.silent_after_days, 1, 3650, { required: true })),
     field('Read every file to find disk damage every (days)', n('scrub_interval_days', c.scrub_interval_days, 1, 3650, { required: true })),
-    field('Keep activity for (days)', n('event_retention_days', c.event_retention_days, 30, 36500, { placeholder: 'For ever' })),
-    field('More names and addresses of this server', h('input', { name: 'tls_names', value: c.tls_names.join(', '), disabled: !may }), 'The certificate covers these too.'),
-    field('Addresses of your reverse proxy', h('input', { name: 'trusted_proxies', value: c.trusted_proxies.join(', '), disabled: !may }), 'Only if you use one. Its word is taken for where a request comes from.'),
-    field('Check the security chip (TPM) of computers', h('select', { name: 'chip_check', disabled: !may }, [['on', 'Yes, if they have one'], ['required', 'Yes, and refuse computers without one'], ['off', 'No']].map(([a, b]) => h('option', { value: a, selected: a === c.chip_check }, b))), 'With it, a stolen copy of a computer’s sign-in is useless on any other computer.'),
-    h('label.row', h('input', { type: 'checkbox', name: 'mdns', checked: c.mdns, disabled: !may }), 'Let computers on this network find the server by themselves'))),
+    h('label.row', h('input', { type: 'checkbox', name: 'mdns', checked: c.mdns, disabled: !may }), 'Let computers on this network find the server by themselves'),
+    h('h2.spaced', 'Security'), may && !safe && h('p.small.soft', TOP),
+    field('Keep activity for (days)', n('event_retention_days', c.event_retention_days, 30, 36500, { placeholder: 'For ever', disabled: !safe })),
+    field('More names and addresses of this server', h('input', { name: 'tls_names', value: c.tls_names.join(', '), disabled: !safe }), 'The certificate covers these too.'),
+    field('Addresses of your reverse proxy', h('input', { name: 'trusted_proxies', value: c.trusted_proxies.join(', '), disabled: !safe }), 'Only if you use one. Its word is taken for where a request comes from.'),
+    field('Check the security chip (TPM) of computers', h('select', { name: 'chip_check', disabled: !safe }, [['on', 'Yes, if they have one'], ['required', 'Yes, and refuse computers without one'], ['off', 'No']].map(([a, b]) => h('option', { value: a, selected: a === c.chip_check }, b))), 'With it, a stolen copy of a computer’s sign-in is useless on any other computer.'))),
   may && h('div.row.end', h('button.button.main', { type: 'submit' }, 'Save')));
   return f;
 }

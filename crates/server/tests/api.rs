@@ -1176,8 +1176,11 @@ async fn backup_and_restore() {
 async fn the_command_line() {
     let w = World::new().await;
     let s = settings(&w.dir.0);
-    let key = server::new_admin_key(&s, "Rescue").unwrap();
-    assert_eq!(w.admin.with(&key).get("/api/v1/self").await["scopes"], json!(["admin"]));
+    // On a server without a super admin this makes one. Its key opens nothing without a code.
+    let key = server::recover_super_admin(&s).unwrap();
+    let a = w.admin.with(&key).call("GET", "/api/v1/self", Value::Null).await;
+    assert_eq!(a.code(), "code_required");
+    assert_eq!(w.admin.get("/api/v1/self").await["super_admin"], true);
     assert!(server::add_library(&s, "/".as_ref()).is_err());
     assert!(server::add_library(&s, &w.dir.0).is_err(), "it holds Trove's own data");
     let more = w.dir.0.join("more");

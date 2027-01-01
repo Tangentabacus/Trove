@@ -19,6 +19,8 @@ FIXED = {
     'musl (in the programs for Linux)': 'musl.txt',
     'Microsoft WebView2 loader (in the Windows app)': 'webview2-loader.txt',
 }
+# Published with the licence at the top of the code instead of in a file. Copied from there to deploy/licences.
+COPIED = {'qrcodegen': 'qrcodegen.txt'}
 # Published without a licence file or a copyright notice, which nobody here should make up.
 BARE = {'webview2-com', 'webview2-com-sys'}
 MIT = (ROOT / 'deploy/licences/rust-std.txt').read_text().split('\n-- ')[0]
@@ -50,6 +52,8 @@ def crates():
         if p['source'] is None:
             continue
         found = texts(Path(p['manifest_path']).parent, p['license'])
+        if not found and key[0] in COPIED:
+            found = [(ROOT / 'deploy/licences' / COPIED[key[0]]).read_text().rstrip()]
         if not found:
             if key[0] not in BARE or p['license'] != 'MIT':
                 sys.exit(f'{key[0]} has no licence text. Look for it at {p["repository"]}, and add it by hand.')
