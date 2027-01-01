@@ -1,5 +1,5 @@
 // Starts the page: setup, signing in, and moving between views.
-import { api, h, icon, sign, button, session, onSignedOut, onCodeRequired, linkPeople, toast, words, all } from '/lib.js';
+import { api, h, icon, sign, button, session, onSignedOut, onCodeRequired, linkPeople, toast, words, all, loading } from '/lib.js';
 import { filesView, addFolder } from '/files.js';
 import { health, overview, connect, activity, settings } from '/admin.js';
 import { users, user, computers } from '/users.js';
@@ -22,7 +22,7 @@ function name() {
 }
 // Trades a key or a one-time code for a token that ends with this tab. Says whether it went through.
 async function register(secret) {
-  const send = code => api('POST', 'devices', { kind: 'browser', name: name(), known_browser: knownBrowser(secret), ...(code && { code }) }, { token: secret });
+  const send = code => loading(api('POST', 'devices', { kind: 'browser', name: name(), known_browser: knownBrowser(secret), ...(code && { code }) }, { token: secret }));
   let d;
   try {
     d = await send();
@@ -44,6 +44,9 @@ async function start() {
     session.token = null;
     await register(code).catch(e => toast(e.code === 'unauthorized' ? 'That link has been used or is too old.' : words(e), true));
   }
+  await loading(begin());
+}
+async function begin() {
   try {
     if (!session.token) {
       const { status } = await api('GET', 'health', undefined, { token: '' });
@@ -63,7 +66,7 @@ async function start() {
     // Each works like a small folder, with an ID that the server knows.
     shares = (await all('shared')).map(s => ({ ...s, share: true, retention: days }));
   } catch (e) {
-    if (!session.token && e.status === 401) return start();
+    if (!session.token && e.status === 401) return begin();
     root.replaceChildren(h('div.center', h('div.panel', h('h1', 'Trove'), h('p', words(e)), button('Try again', start, 'main'))));
     return;
   }
@@ -164,13 +167,13 @@ async function show() {
       if (!folder) main.append(h('h1', 'Deleted files'), h('p', 'Of which folder?'), h('div.list', some.map(f => h('div.item', icon('folder', 'folder'), h('a.name', { href: `#/trash/${f.folder_id}` }, f.name), f.share && h('span.small.soft', `shared by ${f.shared_by}`)))));
       else await filesView(main, open.find(f => f.folder_id === folder), undefined, { trash: true, live });
     } else if (view === 'shared') { sharedView(main, shares);
-    } else if (view === 'server') await overview(main, me);
-    else if (view === 'backup') await backup(main, me);
-    else if (view === 'connect') await connect(main, me, folder && decodeURIComponent(folder).slice(0, 60));
-    else if (view === 'users' && sees('audit.read')) await (folder ? user(main, me, decodeURIComponent(folder), folders) : users(main, me, folders));
-    else if (view === 'keys' || view === 'computers') await computers(main, me);
+    } else if (view === 'server') await loading(overview(main, me), main);
+    else if (view === 'backup') await loading(backup(main, me), main);
+    else if (view === 'connect') await loading(connect(main, me, folder && decodeURIComponent(folder).slice(0, 60)), main);
+    else if (view === 'users' && sees('audit.read')) await loading(folder ? user(main, me, decodeURIComponent(folder), folders) : users(main, me, folders), main);
+    else if (view === 'keys' || view === 'computers') await loading(computers(main, me), main);
     else if (view === 'activity') await activity(main, me, folders, params);
-    else if (view === 'settings') await settings(main, me);
+    else if (view === 'settings') await loading(settings(main, me), main);
     else if (me.role === 'super') location.replace('#/server');
     else if (usable.length) location.replace(`#/files/${usable[0].folder_id}`);
     else if (shares.length) location.replace('#/shared');
