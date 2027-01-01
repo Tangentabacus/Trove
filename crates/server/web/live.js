@@ -166,7 +166,7 @@ export async function liveView(main, me) {
       : h('p.soft', 'Nothing was moved in this time.'), late ? h('p.small.soft', `Counted since ${hours > 48 ? weekday.format(new Date(v.counted_since)) : clock.format(new Date(v.counted_since))}.`) : '');
   };
   const list = h('div');
-  usage.append(h('div.row.between', h('h2', 'Who uses it the most'), choice('Time', [[24, '24 hours'], [168, '7 days'], [720, '30 days']], hours, v => { hours = v; lib.attempt(used); })), list);
+  usage.append(h('div.row.between', h('h2', 'Who uses it the most'), choice('Time', [[24, '24 hours'], [168, '7 days'], [720, '30 days']], hours, v => { hours = v; lib.attempt(() => lib.loading(used(), list)); })), list);
 
   // What needs somebody, in the same words as on the Overview.
   const issues = async () => {
@@ -187,7 +187,7 @@ export async function liveView(main, me) {
   add(main, h('div.head', h('h1.grow', 'Live'), h('span.small.soft', 'Renewed every few seconds')), verdict, tiles, trouble,
     h('div.row.end.ranges', choice('Time of the charts', [['now', '10 minutes'], ['hour', '1 hour'], ['day', '24 hours']], range, async v => {
       range = v;
-      if (v === 'day') await lib.attempt(async () => { day = (await api('GET', 'load?history=day')).history; });
+      if (v === 'day') await lib.attempt(async () => { day = (await lib.loading(api('GET', 'load?history=day'))).history; });
       draw();
     })), h('div.pair', traffic.e, work.e), people, usage, news);
   show(first);

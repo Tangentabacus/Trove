@@ -1,5 +1,5 @@
 // Who may use a file, a directory or a folder, and what others share with you.
-import { api, all, h, add, icon, button, attempt, confirm, dialog, query, size, ago } from '/lib.js';
+import { api, all, h, add, icon, button, attempt, confirm, dialog, query, size, ago, loading } from '/lib.js';
 
 export const ROLES = [['viewer', 'Read only'], ['editor', 'Can edit'], ['owner', 'Full control']];
 const pick = (now, props) => h('select', { 'aria-label': 'What they may do', ...props }, ROLES.map(([v, t]) => h('option', { value: v, selected: v === now }, t)));
@@ -39,7 +39,7 @@ function rights({ list, one, own, whole, download, file }) {
       left.length > 0 && about,
     ].filter(Boolean));
   };
-  attempt(draw);
+  attempt(() => loading(draw(), box));
   return box;
 }
 

@@ -267,3 +267,12 @@ h1 .who > i { width: 1.1rem; height: 1.1rem; }
 form.row select { width: auto; flex: 0 1 14rem; }
 @media (max-width: 760px) { .user { grid-template-columns: minmax(0, 1fr) 2.6rem; } .user > span.small { display: none; } }
 .qr + details { margin-bottom: 1rem; }
+
+.loading { display: flex; align-items: center; justify-content: center; gap: .7rem; padding: 2.5rem 1rem; color: var(--soft); animation: appear .25s; }
+.loading.over { position: fixed; z-index: 50; top: 50%; left: 50%; translate: -50% -50%; padding: .8rem 1.3rem; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 28px #0003; pointer-events: none; }
+.spin { width: 1.35rem; height: 1.35rem; flex: none; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: turn .9s linear infinite; }
+.stage { position: relative; }
+.stage > .loading { position: absolute; color: #e7edeb; }
+dialog .loading { padding: 1rem; }
+@keyframes appear { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .loading { animation: none; } .spin { animation-duration: 5s; } }

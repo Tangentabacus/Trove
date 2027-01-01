@@ -328,15 +328,6 @@ Builds D22 for Windows ([client.md §3](client.md#3-shared-computers)).
 **For administrators of the computer too.** In many companies people administer their own laptop. They can still break Trove as they can break Windows, but not by a click in Trove. *Simple.*
 
 **The user's own folders are the user's own.** Somebody who installs the ordinary app and connects with a key of their own decides about those. Whether people may install programs is for Windows' own policies. *Simple.*
-### D53. The server says when it is the bottleneck
-
-When syncing is slow, the question is whether the server, the network or a computer is the cause. Trove measures itself and the machine every five seconds, and gives the answer in a sentence ([live.md](live.md)).
-
-- **No agent and no monitoring program.** Everything comes from files that Linux keeps anyway. One look takes well under a thousandth of a second of processor time per second, so a very old machine does not notice.
-- **A minute counts, not a peak.** A full processor for some seconds is good use of it.
-- **A cause is only named if it can be seen.** In a container the network port is not visible, so nothing is said about it.
-- **Only two hours at the limit is a problem that people are told about.** A first upload of everything keeps any server busy, and that is no fault.
-
 ### D49. Computers are tied to their security chip
 **Adds**, asked for by the owner, 2026-12-31: once a key was given, the computer proves by itself that it is the right one, and if it cannot, Trove asks for the key again ([keys.md §10](keys.md#10-security-chips)).
 
@@ -371,6 +362,24 @@ When syncing is slow, the question is whether the server, the network or a compu
 **The super admin gives one code for each thing it does.** It does few, and each of them matters. A page left open is then worth little. *Secure.*
 
 **Authenticator apps, not passkeys, texts or emails.** Browsers refuse passkeys for a server with a certificate of its own making, which most have here. Texts and emails need a service in between. *Simple.*
+
+### D53. The server says when it is the bottleneck
+
+When syncing is slow, the question is whether the server, the network or a computer is the cause. Trove measures itself and the machine every five seconds, and gives the answer in a sentence ([live.md](live.md)).
+
+- **No agent and no monitoring program.** Everything comes from files that Linux keeps anyway. One look takes well under a thousandth of a second of processor time per second, so a very old machine does not notice.
+- **A minute counts, not a peak.** A full processor for some seconds is good use of it.
+- **A cause is only named if it can be seen.** In a container the network port is not visible, so nothing is said about it.
+- **Only two hours at the limit is a problem that people are told about.** A first upload of everything keeps any server busy, and that is no fault.
+
+### D54. The first window suggests a backup
+**Adds**, asked for by the owner, 2026-12-31: whoever sets up a computer is asked whether Trove should back up their important folders, and is led through it ([client.md §5](client.md#5-desktop-documents-and-other-personal-folders)).
+
+**Syncing, and no second mechanism.** The copy is an ordinary folder on the server, with older versions and deleted files for 30 days. A separate kind of backup would need its own rules, screens and restore. *Simple.*
+
+**Others go first.** A folder that another service looks after is not offered, not even with advice to turn that service off. If Trove cannot tell, it ticks nothing. *Durable.*
+
+**Asked once.** A suggestion that comes back is a nuisance. *Simple.*
 
 ## What v1 does not sync
 

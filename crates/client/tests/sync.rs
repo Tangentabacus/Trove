@@ -1273,7 +1273,8 @@ async fn managed() {
     let s = c.status();
     assert_eq!((&s["paused"], &s["settings"]["storage_sense"]), (&json!(false), &json!(true)));
 
-    // Removed and installed again, it goes on with the same directories.
+    // Removed and installed again, it goes on with the same directories. It can only tell the server while connected.
+    c.settled().await;
     c.ask(json!({"do": "disconnect"})).await;
     assert!(!files.join(".trove/root").exists() && c.status()["managed"] == false);
     assert_eq!(live().await, 0);

@@ -1,5 +1,5 @@
 // The file manager.
-import { api, all, h, add, icon, button, toast, attempt, dialog, confirm, form, field, menu, query, words, size, count, moment, ago, date, save, moreShares } from '/lib.js';
+import { api, all, h, add, icon, button, toast, attempt, dialog, confirm, form, field, menu, query, words, size, count, moment, ago, date, save, moreShares, loading } from '/lib.js';
 import { upload, gather, chosen } from '/upload.js';
 import { share, folderRights } from '/share.js';
 import { rewind, holds, question } from '/rewind.js';
@@ -80,13 +80,17 @@ async function show(e, siblings, save) {
       stage.replaceChildren();
       const cannot = why => stage.replaceChildren(h('div.cannot', h('p', why), save && button('Download', () => download(f), 'main')));
       if (TEXTS.test(f.name) && f.size > 2e7) return cannot('This file is too large to show here.');
-      const l = await attempt(() => link(f, true));
+      const here = () => now === f && stage;
+      const l = await attempt(() => loading(link(f, true), here));
       if (!l || now !== f) return;
       const src = l.path, onerror = () => now === f && cannot('This browser cannot show this file.');
       stage.replaceChildren(PICTURES.test(f.name) ? h('img', { src, alt: f.name, onerror })
         : FILMS.test(f.name) ? h('video', { src, controls: true, autoplay: true, playsinline: true, onerror })
           : SOUNDS.test(f.name) ? h('audio', { src, controls: true, autoplay: true, onerror })
             : h('iframe', { src, title: f.name }));
+      // Films and sounds have a sign of their own in the browser's player.
+      const pic = stage.querySelector('img');
+      if (pic) loading(new Promise(done => ['load', 'error'].forEach(k => pic.addEventListener(k, done))), here);
     };
     const go = n => {
       const i = siblings.indexOf(now) + n;
@@ -111,7 +115,11 @@ function pick(folder, some, from) {
       // Moving things to where they are does nothing.
       go.disabled = some.every(e => (e.parent_id ?? null) === (d?.entry_id ?? null));
       where.textContent = d ? d.path : `${folder.name}, at the top`;
-      const items = (await attempt(() => all(`folders/${folder.folder_id}/entries${query({ limit: 1000, parent_id: d?.entry_id })}`))) || [];
+      const items = (await attempt(() => loading(all(`folders/${folder.folder_id}/entries${query({ limit: 1000, parent_id: d?.entry_id })}`), () => {
+        if (here !== d) return;
+        list.replaceChildren();
+        return list;
+      }))) || [];
       if (here !== d) return;
       list.replaceChildren(...[
         d && h('div.item', h('span'), h('button.name', { type: 'button', onclick: async () => open(d.parent_id ? await api('GET', `folders/${folder.folder_id}/entries/${d.parent_id}`) : null) }, '‹ Back')),
@@ -134,7 +142,7 @@ const makeDir = (folder, parent) => form('New folder', field('Name', h('input', 
 function versions(e, reload, may, save) {
   const base = `folders/${e.folder_id}/entries/${e.entry_id}`;
   return dialog(close => {
-    const list = h('div', h('p.soft', 'Loading…'));
+    const list = h('div');
     const load = async () => {
       const { current, items } = await api('GET', `${base}/versions`);
       const all = [current, ...items].filter(Boolean).map(v => ({ ...e, ...v, about: `Version ${v.number}, ${moment(v.saved_at)}` }));
@@ -152,7 +160,7 @@ function versions(e, reload, may, save) {
           may && v.version_id && (v.content_hash === current?.content_hash ? h('span.small.soft', 'Same as now') : button('Restore', async x => { const b = x.currentTarget; b.disabled = true; await back(v); b.disabled = false; }, 'main'))))));
       if (!items.length) list.append(h('p.soft.spaced', 'There are no older versions yet. Trove keeps one whenever the file is saved with changes.'));
     };
-    attempt(load);
+    attempt(() => loading(load(), list));
     return [h('h2', `Versions of ${e.name}`), list,
       h('details.spaced.small', h('summary', 'Which versions are kept?'),
         h('p', 'Every save for a day, then the last one of every hour for a week, and of every day after that. Fewer if the server’s disk is nearly full. Numbers skip where versions were left out.'),
@@ -163,9 +171,9 @@ function versions(e, reload, may, save) {
 
 function history(e) {
   return dialog(close => {
-    const list = h('div', h('p.soft', 'Loading…'));
+    const list = h('div');
     attempt(async () => {
-      const { items } = await api('GET', `events${query({ folder_id: e.folder_id, entry_id: e.entry_id })}`);
+      const { items } = await loading(api('GET', `events${query({ folder_id: e.folder_id, entry_id: e.entry_id })}`), list);
       list.replaceChildren(...items.map(v => h('div.event', h('time.small.soft', moment(v.at)), h('p', v.message))), ...(items.length ? [] : [h('p.soft', 'Nothing is recorded.')]));
     });
     return [h('h2', `What happened to ${e.name}`), list, h('div.actions', button('Close', () => close()))];
@@ -180,7 +188,7 @@ export async function filesView(main, folder, id, { trash = false, live }) {
   const href = d => `#/files/${folder.folder_id}${d ? '/' + d : ''}`;
   // In the trash, only those who can bring things back have a use for choosing them.
   const ticks = may || !trash;
-  let items = [], here = null, find = '', sort = 'name', back = false, turn = 0, busy = false;
+  let items = [], here = null, find = '', sort = 'name', back = false, turn = 0, busy = false, drawn = false;
   const picked = new Set(), rows = new Map();
   let last = null, shared = new Set();
   const list = h('div.list', { role: 'table', 'aria-label': 'Files' });
@@ -327,6 +335,7 @@ export async function filesView(main, folder, id, { trash = false, live }) {
     });
   };
   const draw = () => {
+    drawn = true;
     rows.clear();
     const by = (what, text, cls) => h(`button.${cls || 'grow'}`, { type: 'button', onclick: () => { back = sort === what && !back; sort = what; draw(); }, 'aria-label': `Sort by ${text}` }, text, sort === what ? (back ? ' ↑' : ' ↓') : '');
     const lines = shown().map(line);
@@ -338,7 +347,13 @@ export async function filesView(main, folder, id, { trash = false, live }) {
     mark();
   };
 
-  async function load() {
+  // Quietly, if what is on screen is only brought up to date.
+  const load = () => drawn ? read() : loading(read(), () => {
+    if (drawn) return;
+    list.replaceChildren();
+    return list;
+  });
+  async function read() {
     const mine = ++turn;
     const q = { limit: 1000, parent_id: id, deleted: trash, q: find, recursive: !!find };
     let page, fresh = [];
@@ -404,7 +419,7 @@ export async function filesView(main, folder, id, { trash = false, live }) {
     !trash && hands && !single && (here || !folder.share || folder.entry_id) && button([icon('people'), 'Share'], () => here ? share(folder, here, load) : folder.share ? share(folder, folder, load) : details(folder, live.reload), 'plain'),
     !trash && !folder.share && may && button('Restore to a date', () => rewind(folder, here, load), 'plain'),
     !trash && !folder.share && button('Folder details', () => details(folder, live.reload), 'plain'));
-  const search = h('input', { type: 'search', placeholder: 'Search names', 'aria-label': 'Search names', oninput: () => { clearTimeout(timer); timer = setTimeout(() => { find = search.value.trim(); items = []; load(); }, 250); } });
+  const search = h('input', { type: 'search', placeholder: 'Search names', 'aria-label': 'Search names', oninput: () => { clearTimeout(timer); timer = setTimeout(() => { find = search.value.trim(); items = []; drawn = false; load(); }, 250); } });
   const held = h('div', { role: 'status' });
   const reading = h('div.note', { hidden: true }, h('p', 'Trove is still reading this folder. Files appear as they are read.'));
   add(main, h('div.head', crumbs, h('div.search', icon('search'), search)),
@@ -417,6 +432,8 @@ export async function filesView(main, folder, id, { trash = false, live }) {
   live.held = some => held.replaceChildren(...some.filter(q => q.folder_id === folder.folder_id).map(q => question(q, () => { load(); live.check(); })));
   if (!folder.share) holds().then(some => { live.held?.(some); if (some.length) live.check(); });
   live.head = f => { if (f === folder.folder_id && !busy) { clearTimeout(timer); timer = setTimeout(load, 300); } };
+  // The top of a folder has its name at once.
+  if (!id) drawCrumbs();
   await load();
   while (main.isConnected && !folder.share) {
     const now = await api('GET', base).catch(() => null);
@@ -428,7 +445,7 @@ export async function filesView(main, folder, id, { trash = false, live }) {
 
 async function details(folder, reload) {
   const base = `folders/${folder.folder_id}`;
-  const f = await attempt(() => api('GET', base));
+  const f = await attempt(() => loading(api('GET', base)));
   if (!f) return;
   const owner = f.role === 'owner' || folder.admin;
   await dialog(close => {
@@ -452,7 +469,7 @@ async function details(folder, reload) {
 // Several at once: directories that the server has already, and new empty ones. One that fails does not hold up the others.
 export async function addFolder(me, done) {
   const admin = me.scopes.includes('admin');
-  const library = admin ? await attempt(() => api('GET', 'library')) : null, dirs = library?.items ?? [], more = moreShares(library?.host);
+  const library = admin ? await attempt(() => loading(api('GET', 'library'))) : null, dirs = library?.items ?? [], more = moreShares(library?.host);
   const made = [], top = me.role === 'super';
   // An admin can give a new folder to somebody else. The super admin has none of its own.
   const others = admin ? (await all('people')).filter(p => p.key_id !== me.key_id) : [];
