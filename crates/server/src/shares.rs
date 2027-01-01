@@ -164,7 +164,8 @@ pub fn list_people(call: &Call, c: &Connection) -> Result<Value> {
     let may_share: bool = w.admin()
         || c.query_row(
             "SELECT EXISTS (SELECT 1 FROM access JOIN folder USING (folder_id) WHERE key_id=?1 AND role='owner' AND removed_at IS NULL)
-             OR EXISTS (SELECT 1 FROM share JOIN folder USING (folder_id) WHERE key_id=?1 AND role='owner' AND removed_at IS NULL)",
+             OR EXISTS (SELECT 1 FROM share s JOIN folder USING (folder_id) WHERE key_id=?1 AND role='owner' AND removed_at IS NULL
+               AND (s.entry_id='' OR EXISTS (SELECT 1 FROM entry e WHERE e.entry_id=s.entry_id AND e.deleted_at IS NULL)))",
             [&w.key_id],
             |r| r.get(0),
         )?;

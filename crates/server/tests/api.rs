@@ -1414,6 +1414,11 @@ async fn sharing_one_directory() {
     let share = |e: &str, k: &str| w.at(&format!("/entries/{e}/shares/{k}"));
 
     // Names are for those who can share something.
+    a.raw("PUT", &w.at("/files?path=/Private/gone.txt"), &[], "x".to_string()).await;
+    let gone = id("/Private", "gone").await;
+    a.put(&share(&gone, &vid), json!({"role": "owner"})).await;
+    vera.get("/api/v1/people").await;
+    a.delete(&w.at(&format!("/entries/{gone}"))).await;
     assert_eq!(vera.call("GET", "/api/v1/people", Value::Null).await.code(), "forbidden");
     a.put(&share(&trip, &vid), json!({"role": "owner"})).await;
     let people = vera.get("/api/v1/people").await;
