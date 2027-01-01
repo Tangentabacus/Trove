@@ -5,6 +5,7 @@ import { health, overview, connect, activity, settings } from '/admin.js';
 import { users, user, computers } from '/users.js';
 import { askCode, second, known as knownBrowser, remember } from '/code.js';
 import { backup } from '/backup.js';
+import { explorer } from '/explore.js';
 import { sharedView } from '/share.js';
 import { uploading } from '/upload.js';
 import { setup, signIn } from '/setup.js';
@@ -88,16 +89,15 @@ function frame() {
   const open = () => { side.classList.add('open'); side.after(h('div.veil', { onclick: close })); };
   const to = (hash, pic, text, n) => h('a', { href: hash, onclick: close }, icon(pic), h('span.cut', text), n > 0 && h('span.tag.warn', { title: 'Asked for a new key' }, n));
   const brand = () => h('a.brand', { href: '#/' }, h('img', { src: '/icon.svg', alt: '' }), h('span.cut', me.server_name));
-  const list = some => some.map(f => to(`#/files/${f.folder_id}`, 'folder', f.name)), others = readable().filter(f => !f.role);
+  const list = some => some.map(f => to(`#/files/${f.folder_id}`, 'folder', f.name));
   const wide = sees('audit.read'), own = folders.filter(f => f.role), top = me.role === 'super';
   side.append(...[
     brand(), !top && h('h3', wide ? 'My folders' : 'Folders'), ...list(own),
     sees('folders.create') && !top && button([icon('plus'), 'Add folders'], () => addFolder(me, start), 'plain'),
     shares.length > 0 && to('#/shared', 'people', 'Shared with me'),
     binned().length > 0 && !top && to('#/trash', 'trash', 'Deleted files'),
-    h('h3', wide ? 'This server' : 'Trove'), wide && to('#/server', 'heart', 'Overview'), wide && to('#/users', 'people', 'Users', requests), to('#/computers', 'laptop', 'Computers'),
+    h('h3', wide ? 'This server' : 'Trove'), wide && to('#/server', 'heart', 'Overview'), wide && to('#/users', 'people', 'Users', requests), me.scopes.includes('admin') && to('#/explore', 'folder', 'All files'), to('#/computers', 'laptop', 'Computers'),
     to('#/activity', 'list', 'Activity'), wide && to('#/backup', 'copies', 'Backup'), to('#/settings', 'gear', 'Settings'),
-    others.length > 0 && h('h3', top ? 'Everybody’s folders' : 'Other people’s folders'), ...list(others),
     top && button([icon('plus'), 'Add folders'], () => addFolder(me, start), 'plain'), top && binned().length > 0 && to('#/trash', 'trash', 'Deleted files'),
   ].filter(Boolean));
   const foot = h('div.health', { role: 'status' }), small = h('span.health');
@@ -156,6 +156,9 @@ async function show() {
   live.head = live.held = null;
   scrollTo(0, 0);
   const usable = readable(), open = [...usable, ...shares];
+  // Other people's folders have a page of their own, for those who run the server.
+  const theirs = (view === 'files' || view === 'trash') && folders.find(f => f.folder_id === folder && !f.role && f.admin);
+  if (theirs) return void location.replace(`#/explore/${folder}${view === 'trash' ? '/trash' : entry ? `/${entry}` : ''}`);
   try {
     if (view === 'files') {
       const f = open.find(f => f.folder_id === folder);
@@ -166,6 +169,7 @@ async function show() {
       if (!folder && some.length === 1) return void location.replace(`#/trash/${some[0].folder_id}`);
       if (!folder) main.append(h('h1', 'Deleted files'), h('p', 'Of which folder?'), h('div.list', some.map(f => h('div.item', icon('folder', 'folder'), h('a.name', { href: `#/trash/${f.folder_id}` }, f.name), f.share && h('span.small.soft', `shared by ${f.shared_by}`)))));
       else await filesView(main, open.find(f => f.folder_id === folder), undefined, { trash: true, live });
+    } else if (view === 'explore' && me.scopes.includes('admin')) { await explorer(main, me, folders, [folder, entry], params, live);
     } else if (view === 'shared') { sharedView(main, shares);
     } else if (view === 'server') await loading(overview(main, me), main);
     else if (view === 'backup') await loading(backup(main, me), main);

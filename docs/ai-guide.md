@@ -49,7 +49,7 @@ Trove is a file sync server. You manage it over HTTP.
 
 - A **key** is a person, program or agent. It has a label, server-wide scopes, and a role in some folders. There are no user accounts.
 - A **device** is one computer using a key. It can be cut off alone.
-- A **folder** is a tree of ordinary files on the server that devices keep in sync. Other programs on the server may change them too. Roles: viewer reads, editor also changes files, owner also controls access.
+- A **folder** is a tree of ordinary files on the server that devices keep in sync. Other programs on the server may change them too. Roles: viewer reads, editor also changes files, owner also controls access. An `admin` key can read and change files in every folder. They are other people's files, so change them only when a person asks for it.
 - An **event** is a log record. Nearly every question about what happened is answered by the event log.
 
 Send `Authorization: Bearer <your key>` with each request. Start with get_self to see what you may do.
@@ -114,7 +114,7 @@ Send `Authorization: Bearer <your key>` with each request. Start with get_self t
 - `name` is the operation name, and `inputSchema` merges path, query and body parameters. No operation uses one name in two places.
 - Danger maps to annotations: `read` sets `readOnlyHint: true`; `low` sets both hints to false; `high` sets `destructiveHint: true`.
 - The level also opens the description, because many frameworks show the model nothing else.
-- A tool that needs a role is listed if the key has that role on any folder. Tools that need `viewer` are also listed for `admin`.
+- A tool that needs a role is listed if the key has that role on any folder. Those tools are also listed for `admin`, which needs no role.
 
 [The MCP project says](https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/) annotations are hints that clients must not trust from unknown servers. They are not a security control. The key's permissions are.
 

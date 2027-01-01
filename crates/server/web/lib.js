@@ -30,8 +30,8 @@ let touched = Date.now();
 for (const e of ['pointerdown', 'pointermove', 'keydown', 'wheel']) addEventListener(e, () => { touched = Date.now(); }, { capture: true, passive: true });
 
 // Calls the API. A change that gets no answer is sent again under the same number, which the server knows.
-export async function api(method, path, body, { token = session.token, raw = false, signal, tries = 3 } = {}) {
-  const headers = {};
+export async function api(method, path, body, { token = session.token, raw = false, signal, tries = 3, headers: more } = {}) {
+  const headers = { ...more };
   if (token) headers.authorization = `Bearer ${token}`;
   if (method !== 'GET' && token) headers['idempotency-key'] = ulid();
   if (Date.now() - touched < 60000) headers['x-trove-used'] = '1';

@@ -71,8 +71,7 @@ fn usable(o: &Operation, w: &Caller, roles: &[String], may: bool) -> bool {
     let need = o.who.0.split(',').next().unwrap_or("");
     need.split(" or ").any(|p| match auth::role_rank(p) {
         0 => p == "any" || w.has(p) || (p == crate::superadmin::SCOPE && may),
-        rank if rank == auth::role_rank("viewer") && w.admin() => true,
-        rank => roles.iter().any(|r| auth::role_rank(r) >= rank),
+        rank => w.admin() || roles.iter().any(|r| auth::role_rank(r) >= rank),
     })
 }
 

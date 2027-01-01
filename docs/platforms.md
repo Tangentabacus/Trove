@@ -85,6 +85,7 @@ What takes longer than 0.4 seconds to appear shows a turning ring and “Loading
 | Can do | Through |
 |---|---|
 | Browse, search names, sort | `list_entries` |
+| Admins only: everybody's files by owner, search across all folders, preview of Office, zip and other files, text editor | `find_files`, `upload_file` |
 | Open pictures, video, audio, PDFs and text in the browser's own viewer | `create_content_link` |
 | Download a file, or a directory or several things as one zip | `create_content_link` |
 | Upload files or whole directories by dragging them in | `begin_uploads`, `upload_blocks`, `submit_ops` |

@@ -18,7 +18,7 @@ const sorts = {
 };
 
 // Of an old version if that is what `e` is.
-const link = (e, inline) => api('POST', `folders/${e.folder_id}/entries/${e.entry_id}/link`, { inline, version_id: e.version_id });
+export const link = (e, inline) => api('POST', `folders/${e.folder_id}/entries/${e.entry_id}/link`, { inline, version_id: e.version_id });
 export async function download(e) {
   const l = await attempt(() => link(e, false));
   if (l) h('a', { href: l.path, download: '' }).click();
@@ -139,7 +139,7 @@ const makeDir = (folder, parent) => form('New folder', field('Name', h('input', 
   v => api('POST', `folders/${folder.folder_id}/entries`, { path: `${parent ? parent.path : ''}/${v.name.trim()}` }));
 
 // Every version of a file that is still there, to look at, download or bring back.
-function versions(e, reload, may, save) {
+export function versions(e, reload, may, save, view = show) {
   const base = `folders/${e.folder_id}/entries/${e.entry_id}`;
   return dialog(close => {
     const list = h('div');
@@ -156,7 +156,7 @@ function versions(e, reload, may, save) {
         h('div.grow', h('div.row', h('b', `Version ${v.number}`), !v.version_id && h('span.tag.good', 'Current'), h('span', moment(v.saved_at))),
           h('div.small.soft', [size(v.size), `${v.key_label}, ${v.device_name}`, v.restored_from && `brought back from version ${v.restored_from}`,
             v.recoverable_until && `kept until ${date(v.recoverable_until)}`].filter(Boolean).join(' · '))),
-        h('div.row', canShow(e) && button('Open', () => show(v, [...all].reverse(), save)), save && button('Download', () => download(v)),
+        h('div.row', (view !== show || canShow(e)) && button('Open', () => view(v, [...all].reverse(), save)), save && button('Download', () => download(v)),
           may && v.version_id && (v.content_hash === current?.content_hash ? h('span.small.soft', 'Same as now') : button('Restore', async x => { const b = x.currentTarget; b.disabled = true; await back(v); b.disabled = false; }, 'main'))))));
       if (!items.length) list.append(h('p.soft.spaced', 'There are no older versions yet. Trove keeps one whenever the file is saved with changes.'));
     };
@@ -169,7 +169,7 @@ function versions(e, reload, may, save) {
   }, 'box.broad');
 }
 
-function history(e) {
+export function history(e) {
   return dialog(close => {
     const list = h('div');
     attempt(async () => {
@@ -180,12 +180,15 @@ function history(e) {
   });
 }
 
-export async function filesView(main, folder, id, { trash = false, live }) {
+// `desk` is what an admin's explorer adds: another address, one more column, a preview of its own and a panel at the side.
+export async function filesView(main, folder, id, { trash = false, live, desk }) {
   const base = `folders/${folder.folder_id}`;
   const may = folder.role === 'editor' || folder.role === 'owner', all = folder.role === 'owner';
   // A single file that somebody shared has nothing beside it. Without `save` there is only the browser's own viewer.
   const single = folder.share && folder.type === 'file', save = folder.download !== false, hands = all || folder.admin;
-  const href = d => `#/files/${folder.folder_id}${d ? '/' + d : ''}`;
+  const href = d => `#/${desk ? 'explore' : 'files'}/${folder.folder_id}${d ? '/' + d : ''}`;
+  const view = desk ? e => desk.open(e, shown().filter(x => x.type === 'file'), load) : (e, some) => show(e, some ?? shown().filter(canShow), save);
+  const opens = e => desk || canShow(e);
   // In the trash, only those who can bring things back have a use for choosing them.
   const ticks = may || !trash;
   let items = [], here = null, find = '', sort = 'name', back = false, turn = 0, busy = false, drawn = false;
@@ -205,7 +208,7 @@ export async function filesView(main, folder, id, { trash = false, live }) {
     load();
   };
   const act = {
-    open: e => e.type === 'dir' ? location.assign(href(e.entry_id)) : canShow(e) ? show(e, shown().filter(canShow), save) : save ? download(e) : toast('The browser cannot show this kind of file, and downloading is turned off for it.', true),
+    open: e => e.type === 'dir' ? location.assign(href(e.entry_id)) : opens(e) ? view(e) : save ? download(e) : toast('The browser cannot show this kind of file, and downloading is turned off for it.', true),
     rename: e => form('Rename', field('New name', h('input', { name: 'name', value: e.name, required: true, autocomplete: 'off', onfocus: x => x.target.setSelectionRange(0, e.type === 'file' && e.name.lastIndexOf('.') > 0 ? e.name.lastIndexOf('.') : e.name.length) })), 'Rename',
       v => api('PATCH', `${base}/entries/${e.entry_id}`, { name: v.name.trim() })).then(ok => ok && load()),
     async move(some, to) {
@@ -233,13 +236,14 @@ export async function filesView(main, folder, id, { trash = false, live }) {
     may && ['Restore', () => act.restore([e])],
     folder.role === 'owner' && ['Delete for good', () => act.purge([e]), 'bad'],
   ] : [
-    (save || e.type === 'dir' || canShow(e)) && [e.type === 'dir' || canShow(e) ? 'Open' : 'Download', () => act.open(e)],
-    save && (e.type === 'dir' ? ['Download as zip', () => download(e)] : canShow(e) && ['Download', () => download(e)]),
+    (save || e.type === 'dir' || opens(e)) && [e.type === 'dir' || opens(e) ? 'Open' : 'Download', () => act.open(e)],
+    save && (e.type === 'dir' ? ['Download as zip', () => download(e)] : opens(e) && ['Download', () => download(e)]),
+    ...(desk?.actions(e, load) ?? []),
     hands && ['Share', () => share(folder, e, load)],
     may && ['Rename', () => act.rename(e)],
     may && !single && ['Move', () => act.move([e])],
     may && !folder.share && e.type === 'dir' && ['Restore to a date', () => rewind(folder, e, load)],
-    e.type === 'file' && ['Versions', () => versions(e, load, may, save)],
+    e.type === 'file' && ['Versions', () => versions(e, load, may, save, desk && ((v, some) => desk.open(v, some, load)))],
     !folder.share && ['What happened', () => history(e)],
     may && (!single || all) && ['Delete', () => act.remove([e]), 'bad'],
   ];
@@ -269,6 +273,7 @@ export async function filesView(main, folder, id, { trash = false, live }) {
     ] : trash || !may ? [] : single ? [button([icon('up'), 'Replace with a newer version'], () => replace(), 'main')] : [
       button([icon('up'), 'Upload'], e => menu(e.currentTarget, [['Files', () => browse(false)], ['A whole folder', () => browse(true)]]), 'main'),
       button([icon('plus'), 'New folder'], () => makeDir(folder, here).then(ok => ok && load())),
+      ...(desk?.tools(here, items, load) ?? []),
     ]));
   };
   // Shows which rows are chosen, without drawing them again.
@@ -314,8 +319,9 @@ export async function filesView(main, folder, id, { trash = false, live }) {
       role: 'row', draggable: may && !trash,
       oncontextmenu: x => { if (getSelection().isCollapsed) { x.preventDefault(); menu(more, picked.size > 1 && picked.has(e.entry_id) ? actionsFor(chosenOnes()) : actions(e)); } },
       ondragstart: x => { x.dataTransfer.setData('trove/entries', JSON.stringify([...(picked.has(e.entry_id) ? picked : [e.entry_id])])); x.dataTransfer.effectAllowed = 'move'; },
-    }, ticks ? tick : icon(looks(e), looks(e)), h('span.row.grow', ticks && icon(looks(e), looks(e)), h('span.grow', name), sign), h('span.size', e.type === 'file' ? size(e.size) : ''),
+    }, ticks ? tick : icon(looks(e), looks(e)), h('span.row.grow', ticks && icon(looks(e), looks(e)), h('span.grow', name), sign), desk && !trash && h('span.by', desk.by(e)), h('span.size', e.type === 'file' ? size(e.size) : ''),
     h('span.when', trash ? `until ${date(e.recoverable_until)}` : e.mtime ? ago(e.mtime) : ''), more);
+    if (desk && !trash) row.addEventListener('click', x => { if (!x.target.closest('a, button, input')) desk.pick(e, load); });
     if (ticks) rows.set(e.entry_id, { row, tick });
     if (e.type === 'dir' && !trash && may) target(row, { id: e.entry_id });
     return row;
@@ -341,7 +347,7 @@ export async function filesView(main, folder, id, { trash = false, live }) {
     const lines = shown().map(line);
     list.replaceChildren(...(lines.length ? [
       trash ? ticks && h('div.item.titles', { role: 'row' }, every, h('span', 'Name'), h('span'), h('span.when', 'Kept'), h('span'))
-        : h('div.item.titles', { role: 'row' }, every, by('name', 'Name'), by('size', 'Size', 'size'), by('time', 'Changed', 'when'), h('span')), ...lines,
+        : h('div.item.titles', { role: 'row' }, every, by('name', 'Name'), desk && h('span.by', 'Changed by'), by('size', 'Size', 'size'), by('time', 'Changed', 'when'), h('span')), ...lines,
     ].filter(Boolean) : [h('div.empty', icon(trash ? 'trash' : 'folder'), h('div', find ? 'Nothing has that in its name.' : trash ? 'Nothing was deleted lately.' : may ? 'Drop files here, or press Upload.' : 'Nothing is here yet.'))]));
     status.textContent = items.length ? `${count(items.length, 'item')}${find ? ' found' : ''}` : '';
     mark();
@@ -355,7 +361,7 @@ export async function filesView(main, folder, id, { trash = false, live }) {
   });
   async function read() {
     const mine = ++turn;
-    const q = { limit: 1000, parent_id: id, deleted: trash, q: find, recursive: !!find };
+    const q = { limit: 1000, parent_id: id, deleted: trash, q: find, recursive: !!find, changes: !!desk };
     let page, fresh = [];
     do {
       const v = await attempt(() => api('GET', `${base}/entries${query({ ...q, page })}`));
@@ -373,16 +379,17 @@ export async function filesView(main, folder, id, { trash = false, live }) {
     for (const p of [...picked]) if (!items.some(e => e.entry_id === p)) picked.delete(p);
     await drawCrumbs();
     draw();
+    if (!trash) desk?.loaded(here, items, load);
   }
   async function drawCrumbs() {
-    if (trash) { crumbs.replaceChildren(h('h1', 'Deleted files')); return; }
+    if (trash) { crumbs.replaceChildren(...[desk && h('a', { href: href() }, folder.name), desk && h('span.soft', '/'), h('h1', 'Deleted files')].filter(Boolean)); return; }
     const up = [];
     for (let e = here; e?.parent_id;) {
       e = await api('GET', `${base}/entries/${e.parent_id}`).catch(() => null);
       if (e) up.unshift(e);
     }
     const step = (text, to) => { const a = h('a', { href: href(to) }, text); if (may) target(a, { id: to ?? null }); return a; };
-    crumbs.replaceChildren(...(here ? [step(folder.name), h('span.soft', '/'), ...up.flatMap(e => [step(e.name, e.entry_id), h('span.soft', '/')]), h('h1.cut', here.name)] : [h('h1.cut', folder.name)]));
+    crumbs.replaceChildren(...(desk ? [h('a', { href: '#/explore' }, 'All files'), h('span.soft', '/')] : []), ...(here ? [step(folder.name), h('span.soft', '/'), ...up.flatMap(e => [step(e.name, e.entry_id), h('span.soft', '/')]), h('h1.cut', here.name)] : [h('h1.cut', folder.name)]));
     document.title = `${here?.name ?? folder.name} – Trove`;
   }
 
@@ -418,17 +425,17 @@ export async function filesView(main, folder, id, { trash = false, live }) {
   const head = h('div.head', bar,
     !trash && hands && !single && (here || !folder.share || folder.entry_id) && button([icon('people'), 'Share'], () => here ? share(folder, here, load) : folder.share ? share(folder, folder, load) : details(folder, live.reload), 'plain'),
     !trash && !folder.share && may && button('Restore to a date', () => rewind(folder, here, load), 'plain'),
+    desk && !trash && h('a.button.plain', { href: href('trash') }, icon('trash'), 'Deleted files'),
     !trash && !folder.share && button('Folder details', () => details(folder, live.reload), 'plain'));
   const search = h('input', { type: 'search', placeholder: 'Search names', 'aria-label': 'Search names', oninput: () => { clearTimeout(timer); timer = setTimeout(() => { find = search.value.trim(); items = []; drawn = false; load(); }, 250); } });
   const held = h('div', { role: 'status' });
   const reading = h('div.note', { hidden: true }, h('p', 'Trove is still reading this folder. Files appear as they are read.'));
   add(main, h('div.head', crumbs, h('div.search', icon('search'), search)),
+    desk?.banner,
     folder.missing && h('div.note.bad', h('p', `The disk of this folder is not there at the moment (${folder.directory}). Nothing is lost: it goes on by itself when the disk is back.`)),
     reading,
     folder.share && !trash && h('p.small.soft', `${folder.shared_by} shared this with you.${save ? '' : ' Downloading is turned off.'}`),
-    !folder.role && h('div.note.row.between', h('p', 'You can look here because you run this server. The activity log shows what you open.'),
-      button('Let me change files', () => attempt(() => api('PUT', `${base}/access/${folder.me}`, { role: 'editor' }), 'You can change files here now.').then(ok => ok && live.reload()))),
-    held, head, box);
+    held, head, desk && !trash ? h('div.desk', box, desk.side) : box);
   live.held = some => held.replaceChildren(...some.filter(q => q.folder_id === folder.folder_id).map(q => question(q, () => { load(); live.check(); })));
   if (!folder.share) holds().then(some => { live.held?.(some); if (some.length) live.check(); });
   live.head = f => { if (f === folder.folder_id && !busy) { clearTimeout(timer); timer = setTimeout(load, 300); } };

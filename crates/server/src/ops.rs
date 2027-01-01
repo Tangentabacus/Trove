@@ -625,9 +625,19 @@ ops! {
         "List a directory, search by name, or list the trash.", "items, and next when there are more.",
         [FOLDER, q("parent_id", Text, "The directory; default is the top level"), q("path", Text, "The directory by path, such as /Taxes"),
          q("recursive", Flag, "Include everything below"), q("deleted", Flag, "List the trash instead"),
-         q("q", Text, "Only names containing this"), LIMIT, PAGE], R(files::list_entries);
+         q("q", Text, "Only names containing this"),
+         q("changes", Flag, "Also say who changed each one last"), LIMIT, PAGE], R(files::list_entries);
+    find_files GET "/api/v1/files", "admin", Read, yes, API,
+        "Find files and directories in the folders of all users.", "items, each with folder_name, changed_at and changed_by, and next when there are more.",
+        [q("q", Text, "Only names containing this"), q("folder_id", Text, "Only this folder"),
+         q("owner", Texts, "Only folders that belong to these keys; nobody for those without an owner"), q("changed_by", Text, "Only what this key changed last"),
+         q("kind", OneOf(&["picture", "film", "sound", "document", "archive"]), "Only files of this kind"),
+         q("min_size", Whole(0, i64::MAX), "Only files of at least so many bytes"),
+         q("since", Time, "Only what was changed since then"),
+         q("sort", OneOf(&["changed", "name", "size"]), "Default changed, the latest first"), LIMIT, PAGE], R(files::find_files);
     get_entry GET "/api/v1/folders/{folder_id}/entries/{entry_id}", "viewer", Read, yes, API,
-        "One file or directory.", "The entry with its path.", [FOLDER, ENTRY], R(files::get_entry);
+        "One file or directory.", "The entry with its path.",
+        [FOLDER, ENTRY, q("totals", Flag, "For a directory: also how many files are in it, and their size")], R(files::get_entry);
     list_versions GET "/api/v1/folders/{folder_id}/entries/{entry_id}/versions", "viewer", Read, yes, API,
         "The versions of a file, with their numbers: the current one, and the old ones that can be restored.", "current, and items, newest first.", [FOLDER, ENTRY], R(files::list_versions);
     create_content_link POST "/api/v1/folders/{folder_id}/entries/{entry_id}/link", "viewer", Read, yes, API,
