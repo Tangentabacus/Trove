@@ -463,19 +463,21 @@ const REQUEST_LIFE: i64 = 7 * crate::config::DAY;
 /// How long a key can be collected again, in case the answer was lost on the way.
 const CLAIM_AGAIN: i64 = 600_000;
 /// Open requests in all, and from one address. Anybody can ask, so there has to be an end to it.
-const REQUESTS: (i64, i64) = (50, 5);
+const REQUESTS: (usize, usize) = (50, 5);
 
 /// Somebody who lost their key asks for a new one. This proves nothing about who they are: the code on their
 /// screen does, once an admin has heard it from the owner of the key.
 pub fn request_key(call: &Call, tx: &mut Tx) -> Result<Value> {
     let name = clean_label("name", call.need("name"))?;
     tx.c.execute("DELETE FROM key_request WHERE expires_at<=?1", [tx.now])?;
-    let (all, here): (i64, i64) = tx.c.query_row(
-        "SELECT count(*), count(*) FILTER (WHERE ip IS ?1) FROM key_request",
-        [&tx.who.ip],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    if all >= REQUESTS.0 || here >= REQUESTS.1 {
+    let group = |ip: &Option<String>| ip.as_ref()?.parse().ok().map(crate::net::group);
+    let from: Vec<Option<String>> =
+        tx.c.prepare("SELECT ip FROM key_request")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+    let mine = group(&tx.who.ip);
+    let here = from.iter().filter(|ip| group(ip) == mine).count();
+    if from.len() >= REQUESTS.0 || here >= REQUESTS.1 {
         return Err(ApiError::new(Code::RateLimited, "Too many people are asking for a new key already")
             .hint("Talk to the person who runs this server."));
     }

@@ -177,7 +177,7 @@ The dashboard, the client and official tools must always send it. Scripts may le
 - `answer_hold` takes `answer`: `undo` puts the files back, and `allow` lets the change through.
 - `rewind_folder` puts a folder back to how it was `at` a time, or with `entry_id` one directory in it ([storage.md §5](storage.md#5-old-versions-and-trash)). Files added since stay, unless `remove_added=true` moves them to the trash. `preview_rewind` takes the same `at` and `entry_id` and changes nothing. Both return the numbers of files `changed`, `deleted`, `moved` and `added` since then, of `directories` that come back or go to their old place and `added_directories`, of those that come back `older` than asked, and of those that are `not_recoverable`, with up to 20 paths of these. `rewind_folder` also returns `undo_at`: going back to that time with `remove_added=true` undoes it.
 - `set_access` takes `role`, and `download` (default true). With `download: false` the folder is not among the key's folders any more, so no computer syncs it. It appears in `list_shared` instead.
-- `list_people` returns the ID and name of every other key in use, and nothing else about them.
+- `list_people` returns the ID and name of every other key in use, and nothing else about them. It is for admins and for whoever owns a folder or has full control of something shared. Others get `forbidden`.
 - `list_shared` returns what is shared with the caller one by one. The `folder_id` of each item starts with `shr_` ([keys.md §2](keys.md#sharing-one-file-or-directory)).
 - `list_shares` returns the shares in a folder. With `entry_id`, only those that reach this entry: its own and those of the directories it is in.
 - `set_share` takes `role` and `download` (default true).

@@ -764,7 +764,12 @@ fn run(seed: u64, trace: bool, part: bool) -> Result<(), Failure> {
         // With nothing stuck, a device has exactly what it did not leave out. What people made under the
         // name of something left out stays where it is, and does not sync.
         let poison = std::mem::take(&mut s.w.poison);
-        if !s.calm(40)? {
+        let quiet = s.calm(40)?;
+        // A change that was stuck until now can have deleted that directory. The app then only listens.
+        if (0..s.clients.len()).any(|i| s.top_path(i).is_err()) {
+            return Ok(());
+        }
+        if !quiet {
             let mut why = "does not come to rest with directories left out".to_string();
             for (i, c) in s.clients.iter().enumerate() {
                 for id in c.saved.pending.iter() {

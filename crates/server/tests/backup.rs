@@ -779,3 +779,55 @@ async fn encryption_turned_on_later() {
     let r = back_up(&w).await;
     assert_eq!((r.copied, r.error), (0, None));
 }
+
+/// Somebody who can write to the backup makes two files change places, or damages one.
+#[tokio::test(flavor = "multi_thread")]
+async fn swapped_files_are_noticed() {
+    use trove_server::backup::{read::read_backup, seal::Held};
+    let w = with_files().await;
+    set_up(&w, encrypted(&w, PASSWORD)).await;
+    put(&w, "/Taxes/2026.pdf", "taxes, corrected").await;
+    put(&w, "/a.txt", "one").await;
+    put(&w, "/b.txt", "two").await;
+    back_up(&w).await;
+    put(&w, "/a.txt", "one, later").await;
+    back_up(&w).await;
+    let data = w.dir.0.join("data");
+    let held: Held = serde_json::from_slice(&fs::read(data.join("backup-key")).unwrap()).unwrap();
+    let seal = held.seal().unwrap();
+    // Where a file is, by what its name becomes when it is read.
+    let at = |top: &str, end: &str| {
+        let top = sealed(&w).join(top);
+        let all = tree(&top);
+        let found = all.iter().filter(|t| seal.path(&t.0).is_some_and(|p| p.ends_with(end)));
+        found.map(|t| top.join(&t.0)).collect::<Vec<_>>()
+    };
+    let out = |n: &str| w.dir.0.join(n);
+    read_backup(&data, None, Some(&out("good")), "").unwrap();
+    assert!(tree(&out("good")).iter().all(|t| !t.0.starts_with("Doubtful") && !t.0.contains(".trove-")));
+
+    let (b, a) = (at("Files", "/b.txt").remove(0), at("Files", "/a.txt").remove(0));
+    let old = sealed(&w).join("Older");
+    let old: Vec<_> = fs::read_dir(old).unwrap().map(|d| d.unwrap().file_name()).collect();
+    let was: Vec<_> =
+        old.iter().flat_map(|d| at(&format!("Older/{}", d.to_str().unwrap()), "/a.txt")).collect();
+    let [was] = &was[..] else { panic!("{was:?}") };
+    // Three in a circle, one of them an earlier version.
+    let tmp = w.dir.0.join("tmp");
+    for (from, to) in [(&a, &tmp), (&b, &a), (was, &b), (&tmp, was)] {
+        fs::rename(from, to).unwrap();
+    }
+    let e = read_backup(&data, None, Some(&out("bad")), ".txt").unwrap_err();
+    assert!(e.message.starts_with("3 of "), "{}", e.message);
+    let got = tree(&out("bad"));
+    let doubtful: Vec<_> = got.iter().filter(|t| t.0.starts_with("Doubtful/")).map(|t| &t.1[..]).collect();
+    assert_eq!(doubtful, [&b"two"[..], b"one", b"one, later"], "nothing is lost");
+    assert!(!got.iter().any(|t| t.0.contains(".trove-")), "{got:?}");
+
+    // Without the list nothing can be compared, and everything can still be had.
+    let list = sealed(&w).join("Server/places.db");
+    assert!(list.exists());
+    fs::write(list, "damaged").unwrap();
+    read_backup(&data, None, Some(&out("blind")), ".txt").unwrap();
+    assert!(!out("blind/Doubtful").exists());
+}

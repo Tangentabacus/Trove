@@ -145,6 +145,8 @@ At most two secrets are valid at once. Rolling again during a grace period ends 
 3. `approve_key_request` takes that code and the key that was lost.
 4. The page collects the new secret with `claim_key`, which rolls the key at that moment. Devices stay connected. The secret is never stored, and the admin never sees it. If the answer is lost on the way, the page can collect again for 10 minutes.
 
+Anybody who reaches the server can ask, so at most 50 requests are open at a time, and 5 from one address. All addresses of one IPv6 network (`/64`) count as one. Somebody with many addresses can still fill the list. Then nobody else can ask there until an admin presses **Dismiss all**, and an admin can roll the key as always. Making room by itself would be worse: it would let a flood push out the one real request, and fill the log without end.
+
 | Somebody tries to | What stops it |
 |---|---|
 | Ask in another person's name | The name proves nothing. The admin asks the real person for the code, and that person has none. What remains is an admin who takes the code from whoever calls, so the page tells them to use a number they already had |

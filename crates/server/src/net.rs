@@ -42,13 +42,17 @@ pub struct Newcomer {
     known: AtomicBool,
 }
 
+/// What counts as one address. Whoever has one IPv6 address has all those beside it, too.
+pub fn group(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(a) => IpAddr::V6(Ipv6Addr::from_bits(a.to_bits() >> 64 << 64)),
+        a => a,
+    }
+}
+
 impl Lobby {
     fn enter(self: &Arc<Lobby>, from: IpAddr, most: usize) -> Option<Arc<Newcomer>> {
-        // Whoever has one IPv6 address has all those beside it, too.
-        let from = match from.to_canonical() {
-            IpAddr::V6(a) => IpAddr::V6(Ipv6Addr::from_bits(a.to_bits() >> 64 << 64)),
-            a => a,
-        };
+        let from = group(from);
         let mut all = lock(&self.0);
         let n = all.entry(from).or_default();
         if *n >= most {
@@ -201,6 +205,13 @@ async fn stay(who: &Newcomer, time: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_counts_as_one_address() {
+        let same = |a: &str, b: &str| group(a.parse().unwrap()) == group(b.parse().unwrap());
+        assert!(same("2001:db8:1:2::3", "2001:db8:1:2:ffff::9") && same("::ffff:10.0.0.1", "10.0.0.1"));
+        assert!(!same("2001:db8:1:2::3", "2001:db8:1:3::3") && !same("10.0.0.1", "10.0.0.2"));
+    }
 
     #[test]
     fn places_for_strangers() {

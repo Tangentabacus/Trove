@@ -160,6 +160,22 @@ pub fn held(c: &Connection, key: &str) -> Result<Held> {
 }
 
 pub fn list_people(call: &Call, c: &Connection) -> Result<Value> {
+    let w = call.who();
+    let may_share: bool = w.admin()
+        || c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM access JOIN folder USING (folder_id) WHERE key_id=?1 AND role='owner' AND removed_at IS NULL)
+             OR EXISTS (SELECT 1 FROM share s JOIN folder USING (folder_id) WHERE key_id=?1 AND role='owner' AND removed_at IS NULL
+               AND (s.entry_id='' OR EXISTS (SELECT 1 FROM entry e WHERE e.entry_id=s.entry_id AND e.deleted_at IS NULL)))",
+            [&w.key_id],
+            |r| r.get(0),
+        )?;
+    if !may_share {
+        return Err(denied(
+            "role",
+            "owner",
+            "Only people who can share something see who else is here.".into(),
+        ));
+    }
     let mut q = c.prepare(
         "SELECT key_id, label FROM key WHERE revoked_at IS NULL AND key_id<>?1 AND key_id<>?2
          AND scopes NOT LIKE '%\"super\"%' ORDER BY label COLLATE NOCASE",
