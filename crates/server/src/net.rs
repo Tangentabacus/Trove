@@ -57,7 +57,10 @@ pub async fn run(app: Arc<App>, listener: TcpListener, door: TcpListener, stop: 
                 continue;
             }
         };
-        let Ok(place) = room.clone().try_acquire_owned() else { continue };
+        let Ok(place) = room.clone().try_acquire_owned() else {
+            app.db.meter.refused();
+            continue;
+        };
         let _ = tcp.set_nodelay(true);
         let (app, builder, watcher) = (app.clone(), builder.clone(), graceful.watcher());
         tokio::spawn(async move {

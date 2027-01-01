@@ -21,6 +21,7 @@ A problem is something that is wrong now. The server looks for them once a minut
 | `device_silent` | A computer has not been heard from for `silent_after_days` | no | 1 hour |
 | `away_sign_in` | Access away from home is on, and the server is not signed in to Tailscale | no | 1 hour |
 | `away_ends` | The server's sign-in to Tailscale ends within two weeks | no | at once |
+| `server_full` | The server has been [at its limit](live.md#2-at-its-limit) for 2 hours without a pause of 10 minutes | no | at once |
 | `alerts_lost` | Alerts by email or phone do not arrive | no | at once, by the other way |
 
 **News** is told once and is not a problem: the super admin signed in, somebody gave a wrong code for it, or the command on the server gave it a new key ([keys.md §2](keys.md#the-super-admin)). It says from which address. It does not show on the overview page, because the log has it.

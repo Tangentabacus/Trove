@@ -271,6 +271,16 @@ CREATE TABLE request_done (                       -- api.md §1, safe retries; p
 ) WITHOUT ROWID;
 CREATE INDEX request_done_at ON request_done (at);
 
+-- Also added later: what each key sent and received; live.md. Kept for 31 days.
+CREATE TABLE IF NOT EXISTS usage (
+  hour     INTEGER NOT NULL,                      -- hours since 1970
+  key_id   TEXT NOT NULL,
+  upload   INTEGER NOT NULL,                      -- bytes of files sent to the server
+  download INTEGER NOT NULL,
+  changes  INTEGER NOT NULL,                      -- files and directories changed
+  PRIMARY KEY (hour, key_id)
+) WITHOUT ROWID;
+
 -- Audit (events.md) --------------------------------------------------------------
 
 CREATE TABLE event (                              -- never updated

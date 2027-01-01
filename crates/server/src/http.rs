@@ -166,6 +166,7 @@ fn client_ip(app: &App, h: &HeaderMap, peer: IpAddr) -> IpAddr {
 }
 
 pub async fn serve(app: Arc<App>, req: Request<Incoming>, peer: IpAddr) -> Response {
+    app.db.meter.asked();
     let request_id = id::new("req_", now_ms());
     let ip = client_ip(&app, req.headers(), peer);
     let head = req.method() == hyper::Method::HEAD;
@@ -420,6 +421,7 @@ async fn answer(
     }
     let args = op.check(args)?;
     let mut call = Call { app: app.clone(), op, who, actor, args, now, scope: None, coded: false };
+    let started = std::time::Instant::now();
     let v = blocking(move || {
         permit(&mut call)?;
         let done = run(&call, idem);
@@ -428,8 +430,9 @@ async fn answer(
         }
         done
     })
-    .await?;
-    Ok(json_reply(200, &v))
+    .await;
+    app.db.meter.answered(started.elapsed());
+    Ok(json_reply(200, &v?))
 }
 
 /// Checks scope and role on current data. A share is replaced by the folder it is from and its limits.

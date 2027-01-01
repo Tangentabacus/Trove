@@ -178,7 +178,7 @@ export async function users(main, me, folders) {
 }
 
 export async function user(main, me, id, folders) {
-  const [k, keys, events] = await Promise.all([api('GET', `keys/${id}`), all('keys'), api('GET', `events?key_id=${encodeURIComponent(id)}&limit=12&${ALL}`)]);
+  const [k, keys, events, use] = await Promise.all([api('GET', `keys/${id}`), all('keys'), api('GET', `events?key_id=${encodeURIComponent(id)}&limit=12&${ALL}`), api('GET', `usage?hours=720&key_id=${encodeURIComponent(id)}`)]);
   const again = () => dispatchEvent(new Event('hashchange')), groups = [...new Set(keys.map(k => k.group).filter(Boolean))].sort();
   const mine = k.key_id === me.key_id, top = k.role === 'super', todo = actions(me, k, groups, again, () => { location.hash = '#/users'; });
   const look = new Map(keys.map(x => [x.key_id, x])), who = p => person(look.get(p.key_id) ?? p);
@@ -195,6 +195,7 @@ export async function user(main, me, id, folders) {
     card('Last used', k.last_used_at ? ago(k.last_used_at) : 'Never', `User since ${date(k.created_at)}`),
     !top && card('Files in their folders', held.reduce((n, a) => n + (a.folder?.files ?? 0), 0).toLocaleString(), size(sum)),
     !top && card('Computers', computers.length, stuck ? `${stuck} with a problem` : computers.length ? 'No problems' : ''),
+    !top && card('Moved in 30 days', size(use.total.upload_bytes + use.total.download_bytes), `${size(use.total.upload_bytes)} up, ${size(use.total.download_bytes)} down`),
     card('Signs in with', k.code_since ? 'Key and phone' : 'Key', `Key from ${date(k.secret_since)}${k.code_since ? `, phone from ${date(k.code_since)}` : ''}`)));
 
   if (!top) {

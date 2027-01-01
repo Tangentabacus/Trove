@@ -11,6 +11,7 @@ use crate::{
     http::{Body, Out, Response, blocking, full, json_reply, percent_encode},
     index::{self, Commit, Entry, available, live_at},
     library::Msg,
+    meter::Moving,
     ops::{Call, Later},
     shares,
     shelf::{self, Place, locate, part},
@@ -262,6 +263,7 @@ pub fn upload_blocks(call: Call, mut body: Body) -> Later<Response> {
     Box::pin(async move {
         let app = call.app.clone();
         let _busy = app.busy();
+        let moving = app.db.meter.moving(&call.actor);
         let folder = call.need("folder_id").to_string();
         let disk = {
             let (app, folder) = (app.clone(), folder.clone());
@@ -302,13 +304,16 @@ pub fn upload_blocks(call: Call, mut body: Body) -> Later<Response> {
             } else {
                 if held.is_none() {
                     let n = (BLOCK_SIZE + (1 << 20)) as u32;
+                    let waiting = app.db.meter.waiting();
                     let p = app.transfer.clone().acquire_many_owned(n).await;
+                    drop(waiting);
                     held = Some(p.map_err(|_| ApiError::new(Code::Internal, "The server is stopping"))?);
                 }
                 let next = tokio::time::timeout(Duration::from_secs(120), inner.frame()).await;
                 match next {
                     Ok(Some(Ok(f))) => {
                         if let Ok(d) = f.into_data() {
+                            moving.received(d.len());
                             buf.reserve(want.saturating_sub(buf.len()));
                             buf.extend_from_slice(&d);
                         }
@@ -500,6 +505,7 @@ pub fn upload_file(call: Call, mut body: Body) -> Later<Response> {
     Box::pin(async move {
         let app = call.app.clone();
         let _busy = app.busy();
+        let moving = app.db.meter.moving(&call.actor);
         let folder = call.need("folder_id").to_string();
         let parts = split_path(call.need("path"))?;
         if parts.is_empty() {
@@ -540,7 +546,9 @@ pub fn upload_file(call: Call, mut body: Body) -> Later<Response> {
             };
             let last = next.is_none();
             if let Some(d) = next.and_then(|f| f.into_data().ok()) {
+                moving.received(d.len());
                 if permit.is_none() {
+                    let _waiting = app.db.meter.waiting();
                     permit =
                         app.transfer.clone().acquire_many_owned((BLOCK_SIZE + (1 << 20)) as u32).await.ok();
                 }
@@ -699,6 +707,7 @@ fn body_of(s: impl Stream<Item = io::Result<Bytes>> + Send + 'static) -> Out {
 fn bytes_of(
     app: &Arc<App>,
     folder: &str,
+    moving: Moving,
     r: Ready,
     start: u64,
     end: u64,
@@ -731,8 +740,9 @@ fn bytes_of(
             }
         })
         .buffered(ahead)
-        .inspect(move |_| {
+        .inspect(move |d| {
             let _ = &busy;
+            moving.sent(d.as_ref().map_or(0, Bytes::len));
         })
 }
 
@@ -755,6 +765,7 @@ fn range(h: Option<&str>, size: u64) -> std::result::Result<Option<(u64, u64)>, 
 /// Answers with a content, or the part of it that was asked for. Also returns how many bytes that is.
 fn send(
     app: &Arc<App>,
+    who: &crate::event::Actor,
     folder: &str,
     hash: &Hash,
     ready: Ready,
@@ -782,7 +793,7 @@ fn send(
             return Ok((r, 0, 0));
         }
     };
-    *r.body_mut() = body_of(bytes_of(app, folder, ready, start, end));
+    *r.body_mut() = body_of(bytes_of(app, folder, app.db.meter.moving(who), ready, start, end));
     put(&mut r, "content-length", &(end - start).to_string());
     put(&mut r, "etag", &tag);
     put(&mut r, "accept-ranges", "bytes");
@@ -805,7 +816,7 @@ pub fn get_content(call: Call, body: Body) -> Later<Response> {
         let folder = call.need("folder_id").to_string();
         let app = call.app.clone();
         let ready = blocking(move || open(&app, &folder, &hash)).await?;
-        let (r, start, bytes) = send(&call.app, call.need("folder_id"), &hash, ready, &body)?;
+        let (r, start, bytes) = send(&call.app, &call.actor, call.need("folder_id"), &hash, ready, &body)?;
         call.app.log(Log::Pulled {
             actor: call.actor.clone(),
             folder: call.need("folder_id").into(),
@@ -834,6 +845,7 @@ pub fn fetch_contents(call: Call, mut body: Body) -> Later<Response> {
             blocking(move || app.disk(&folder).map(drop)).await?;
         }
         let busy = app.busy();
+        let moving = app.db.meter.moving(&call.actor);
         let count = ask.contents.len() as u64;
         let actor = call.actor.clone();
         let at_once = app.machine.read_ahead() * 2;
@@ -859,8 +871,9 @@ pub fn fetch_contents(call: Call, mut body: Body) -> Later<Response> {
                 }
             })
             .buffered(at_once)
-            .inspect(move |_| {
+            .inspect(move |d| {
                 let _ = &busy;
+                moving.sent(d.as_ref().map_or(0, Bytes::len));
             })
             .chain(stream::once(async move {
                 let bytes = sum.load(Ordering::Relaxed);
@@ -925,7 +938,7 @@ pub fn download_file(call: Call, body: Body) -> Later<Response> {
             Ok((call, e, hash, path, ready))
         })
         .await?;
-        let (mut r, start, bytes) = send(&call.app, &e.folder, &hash, ready, &body)?;
+        let (mut r, start, bytes) = send(&call.app, &call.actor, &e.folder, &hash, ready, &body)?;
         put(&mut r, "content-disposition", &disposition("attachment", &e.name));
         // A player asks for a file in many parts, which is one download.
         if start == 0 && (bytes > 0 || e.size == 0) {
@@ -1072,13 +1085,18 @@ pub fn open_link(call: Call, body: Body) -> Later<Response> {
                 log_download(&call.app, &who, &f, path, e, None);
             }
             let tops = tops.into_iter().map(|(e, _)| e).collect();
-            let mut r = Response::new(body_of(crate::zip::stream(&call.app, &f.id, tops)));
+            let mut r = Response::new(body_of(crate::zip::stream(
+                &call.app,
+                call.app.db.meter.moving(&who),
+                &f.id,
+                tops,
+            )));
             put(&mut r, "content-type", "application/zip");
             put(&mut r, "content-disposition", &disposition("attachment", &format!("{name}.zip")));
             return Ok(r);
         }
         let (h, ready) = content.ok_or_else(gone)?;
-        let (mut r, start, _) = send(&call.app, &f.id, &h, ready, &body)?;
+        let (mut r, start, _) = send(&call.app, &who, &f.id, &h, ready, &body)?;
         match inline_type(&e.name).filter(|_| link.inline) {
             Some(t) => {
                 put(&mut r, "content-type", t);

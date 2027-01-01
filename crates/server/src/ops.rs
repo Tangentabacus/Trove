@@ -14,7 +14,7 @@ use crate::{
     event::Actor,
     events, files, folders, guard, guide,
     http::{Body, Response},
-    keys, mcp, rewind, setup, shares, status, stream, superadmin, transfer,
+    keys, mcp, meter, rewind, setup, shares, status, stream, superadmin, transfer,
 };
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -391,6 +391,13 @@ ops! {
     get_status GET "/api/v1/status", "audit.read", Read, yes, API,
         "Health of the whole server: disk space, devices, folders, damaged files, snapshots and recent failures.",
         "One object with all of it.", [], R(status::get_status);
+    get_load GET "/api/v1/load", "audit.read", Read, yes, "none",
+        "What goes on right now: who is connected and what they send and receive, how hard the server works, and what holds it back if it is at its limit.",
+        "level, summary, strains with their causes, figures of the last seconds and minute, and devices.",
+        [q("history", OneOf(&["hour", "day"]), "Also the figures over this time")], R(meter::get_load);
+    get_usage GET "/api/v1/usage", "audit.read", Read, yes, API,
+        "Who uses the server the most: what each key sent, received and changed.", "items, the largest first, total and timeline.",
+        [q("hours", Whole(1, meter::KEPT_DAYS * 24), "How far back; default 24"), q("key_id", Text, "Only this key")], R(meter::get_usage);
     get_config GET "/api/v1/config", "audit.read", Read, yes, API,
         "All settings.", "Each setting by name.", [], R(status::get_config);
     update_config PATCH "/api/v1/config", "config.write", High, yes, "config.updated",

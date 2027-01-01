@@ -5,6 +5,7 @@ import { health, overview, connect, activity, settings } from '/admin.js';
 import { users, user, computers } from '/users.js';
 import { askCode, second, known as knownBrowser, remember } from '/code.js';
 import { backup } from '/backup.js';
+import { liveView } from '/live.js';
 import { explorer } from '/explore.js';
 import { sharedView } from '/share.js';
 import { uploading } from '/upload.js';
@@ -96,7 +97,7 @@ function frame() {
     sees('folders.create') && !top && button([icon('plus'), 'Add folders'], () => addFolder(me, start), 'plain'),
     shares.length > 0 && to('#/shared', 'people', 'Shared with me'),
     binned().length > 0 && !top && to('#/trash', 'trash', 'Deleted files'),
-    h('h3', wide ? 'This server' : 'Trove'), wide && to('#/server', 'heart', 'Overview'), wide && to('#/users', 'people', 'Users', requests), me.scopes.includes('admin') && to('#/explore', 'folder', 'All files'), to('#/computers', 'laptop', 'Computers'),
+    h('h3', wide ? 'This server' : 'Trove'), wide && to('#/server', 'heart', 'Overview'), wide && to('#/live', 'pulse', 'Live'), wide && to('#/users', 'people', 'Users', requests), me.scopes.includes('admin') && to('#/explore', 'folder', 'All files'), to('#/computers', 'laptop', 'Computers'),
     to('#/activity', 'list', 'Activity'), wide && to('#/backup', 'copies', 'Backup'), to('#/settings', 'gear', 'Settings'),
     top && button([icon('plus'), 'Add folders'], () => addFolder(me, start), 'plain'), top && binned().length > 0 && to('#/trash', 'trash', 'Deleted files'),
   ].filter(Boolean));
@@ -172,6 +173,7 @@ async function show() {
     } else if (view === 'explore' && me.scopes.includes('admin')) { await explorer(main, me, folders, [folder, entry], params, live);
     } else if (view === 'shared') { sharedView(main, shares);
     } else if (view === 'server') await loading(overview(main, me), main);
+    else if (view === 'live') await loading(liveView(main, me), main);
     else if (view === 'backup') await loading(backup(main, me), main);
     else if (view === 'connect') await loading(connect(main, me, folder && decodeURIComponent(folder).slice(0, 60)), main);
     else if (view === 'users' && sees('audit.read')) await loading(folder ? user(main, me, decodeURIComponent(folder), folders) : users(main, me, folders), main);
