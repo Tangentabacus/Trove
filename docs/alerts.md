@@ -42,7 +42,7 @@ A server that is off, or has no internet connection, cannot send anything. The a
 
 ## 3. Ways
 
-`update_alerts` takes `email`, `push` or both. Null turns one off. What is left out stays as it is.
+Only the super admin can change them. `update_alerts` takes `email`, `push` or both. Null turns one off. What is left out stays as it is.
 
 **Email**: `{"to", "host", "port", "user", "password", "from"}`. Only `to` and `host` are required. `port` is 465 if left out, `user` is `to`, and `from` is `user`. Port 465 is encrypted from the start, and any other port must offer STARTTLS. There is no way to send without encryption, and the mail server needs a publicly trusted certificate. The password is stored in the server's database, because it is needed each time. No response and no event contains it; `password_set` says whether there is one. If the server, port or user changes, it has to be entered again.
 

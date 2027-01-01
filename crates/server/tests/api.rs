@@ -410,6 +410,76 @@ async fn guessing_is_slowed_down() {
         last = bad.call("GET", "/api/v1/self", Value::Null).await.code();
     }
     assert_eq!(last, "rate_limited");
+    // Whoever has a good key gets in all the same, and what takes short codes stays closed.
+    w.admin.get("/api/v1/self").await;
+    let ask = |v: Value| bad.call("POST", "/api/v1/key-requests", v);
+    assert_eq!(ask(json!({"name": "Sam"})).await.code(), "rate_limited");
+}
+
+/// What somebody can send who has not signed in.
+#[tokio::test(flavor = "multi_thread")]
+async fn strangers_send_little() {
+    let w = World::new().await;
+    let nobody = w.admin.with("");
+    let long = "a".repeat(70_000);
+    let a = nobody.call("POST", "/api/v1/key-requests", json!({"name": long})).await;
+    assert_eq!(a.code(), "too_large");
+    // The same is no trouble from somebody with a key.
+    let a = w.admin.call("POST", "/api/v1/folders", json!({"name": long})).await;
+    assert_eq!(a.code(), "invalid_request");
+}
+
+/// What a page may do that the app on a computer opened: no more than the computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_from_a_computer() {
+    let w = World::new().await;
+    let sam = w.key("Sam", "editor").await;
+    let computer = async |name: &str| {
+        let v = sam.post("/api/v1/devices", json!({"kind": "sync", "name": name})).await;
+        (sam.with(v["token"].as_str().unwrap()), v["device_id"].as_str().unwrap().to_string())
+    };
+    let (one, _) = computer("one").await;
+    let (two, two_id) = computer("two").await;
+    let link = one.post("/api/v1/handoff", json!({"kind": "browser"})).await["link"].clone();
+    let code = link.as_str().unwrap().split_once("code=").unwrap().1.to_string();
+    let v = sam.with(&code).post("/api/v1/devices", json!({"kind": "browser", "name": "page"})).await;
+    let page = sam.with(v["token"].as_str().unwrap());
+    page.get(&w.at("/entries")).await;
+    let cut = |id: &str| format!("/api/v1/devices/{id}");
+    assert_eq!(page.call("DELETE", &cut(&two_id), Value::Null).await.code(), "forbidden");
+    assert_eq!(page.call("POST", "/api/v1/self/code", json!({})).await.code(), "invalid_request");
+    two.get("/api/v1/self").await;
+    page.delete(&cut(v["device_id"].as_str().unwrap())).await;
+    // With the key itself, all of this works.
+    sam.delete(&cut(&two_id)).await;
+    sam.post("/api/v1/self/code", json!({})).await;
+}
+
+/// What was removed for good does not come back while the disk is still busy removing it.
+#[tokio::test(flavor = "multi_thread")]
+async fn for_good_means_at_once() {
+    let w = World::new().await;
+    let a = &w.admin;
+    let put = a.raw("PUT", &w.at("/files?path=/x.txt"), &[], "secret").await.json();
+    let id = put["entry"]["entry_id"].as_str().unwrap().to_string();
+    until("it is on the disk", || w.files().join("x.txt").exists()).await;
+    let c = w.db();
+    c.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    let count = |c: &rusqlite::Connection, t: &str| -> i64 {
+        c.query_row(&format!("SELECT count(*) FROM {t} WHERE entry_id=?1"), [&id], |r| r.get(0)).unwrap()
+    };
+    until("the database knows", || count(&c, "library") == 1).await;
+    c.execute("CREATE TEMP TABLE was AS SELECT * FROM main.library WHERE entry_id=?1", [&id]).unwrap();
+    let at = w.at(&format!("/entries/{id}"));
+    a.delete(&at).await;
+    a.post(&format!("{at}/restore"), json!({})).await;
+    until("it is back", || w.files().join("x.txt").exists() && count(&c, "library") == 1).await;
+    a.delete(&at).await;
+    until("it went", || !w.files().join("x.txt").exists() && count(&c, "library") == 0).await;
+    a.delete(&format!("{at}/trash")).await;
+    // As it is on a slow disk.
+    c.execute("INSERT INTO main.library SELECT * FROM was", []).unwrap();
+    assert_eq!(a.call("POST", &format!("{at}/restore"), json!({})).await.code(), "gone");
 }
 
 #[tokio::test(flavor = "multi_thread")]

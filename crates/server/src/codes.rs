@@ -184,6 +184,12 @@ pub fn begin_code(call: &Call, c: &Connection) -> Result<Value> {
     if w.kind == "sync" {
         return Err(ApiError::invalid("Codes are set up on the web page"));
     }
+    // Or whoever has a stolen computer could lock its owner out with a phone of their own.
+    if w.added {
+        return Err(ApiError::invalid(
+            "This page was opened from a computer. Sign out and in again with your key to set up codes.",
+        ));
+    }
     let mut s = [0; 20];
     getrandom::fill(&mut s).expect("the operating system has a random source");
     let mut fresh = lock(&call.app.codes.fresh);

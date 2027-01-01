@@ -17,8 +17,8 @@
     </Property>
     <Condition Message="The link is missing. Add LINK=&quot;trove://...&quot; to the command, as the page &quot;Set up many computers&quot; on your server shows it."><![CDATA[Installed OR LINK]]></Condition>
 
-    <!-- Kept out of the logs. -->
-    <Property Id="LINK" Secure="yes" Hidden="yes" />
+    <!-- Kept out of the logs. It is not marked as Secure, so Windows takes it from administrators and the system only. -->
+    <Property Id="LINK" Hidden="yes" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPNOREPAIR" Value="1" />
     <!-- Intune and msiexec /x still remove it. Windows' list of apps has no button for that. -->

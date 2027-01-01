@@ -1039,13 +1039,19 @@ const phone = secret => {
       if (o > 1200) throw Error('too wide');
       await c5.close();
     });
+    // Alerts, the backup and Tailscale are left to the super admin.
+    const everyday = p;
+    p = top;
     await step('alerts', async () => {
       const got = [];
       const ntfy = require('http').createServer((q, r) => { let b = ''; q.on('data', d => { b += d; }); q.on('end', () => { got.push(JSON.parse(b)); r.end('{}'); }); });
       await new Promise(r => ntfy.listen(8497, '127.0.0.1', r));
-      await p.click('.side a:has(span:text-is("Settings"))');
+      for (const who of [everyday, top]) await who.click('.side a:has(span:text-is("Settings"))');
       const row = t => p.locator('.card:has(h2:text-is("Alerts")) .row.between', { has: p.locator(`b:text-is("${t}")`) });
       if (/null|undefined/.test(await p.locator('main').innerText())) throw Error('something is missing');
+      await everyday.waitForSelector('.card:has(h2:text-is("Alerts")):has-text("Only the super admin can change this.")');
+      if (await everyday.locator('.card:has(h2:text-is("Alerts")) button').count()) throw Error('an admin is offered to change the alerts');
+      if (!await everyday.locator('[name=address]').isDisabled()) throw Error('an admin is offered to change the address');
       await row('Phone').getByRole('button', { name: 'Set up' }).click();
       const topic = await p.textContent('dialog b.mono');
       if (!/^trove-[a-z2-90]{14}$/.test(topic)) throw Error(topic);
@@ -1075,9 +1081,6 @@ const phone = secret => {
       }
       ntfy.close();
     });
-    // The backup and Tailscale are left to the super admin.
-    const everyday = p;
-    p = top;
     await step('backup', async () => {
       await p.reload();
       await p.click('.side a:has(span:text-is("Overview"))');

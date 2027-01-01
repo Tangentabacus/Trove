@@ -9,7 +9,7 @@ use crate::{
     error::{ApiError, Code, Result},
     event::Event,
     files::{entry_of, folder_of},
-    index::{self, Commit, Entry, available, hash_col, live_at},
+    index::{self, Commit, Entry, available_to, hash_col, live_at},
     ops::Call,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -153,7 +153,7 @@ fn content_then(c: &Connection, e: &Entry, t: &Then, hash: Hash, seq: i64) -> Re
         )?
         .query_row(params![e.id, hash.as_bytes(), seq], |r| r.get(0))
         .optional()?;
-    if kept.is_some() || available(c, &e.folder, &hash)? {
+    if kept.is_some() || available_to(c, e, &hash)? {
         let mtime = kept.unwrap_or(if e.content == Some(hash) { e.mtime } else { t.at });
         return Ok(data(hash, mtime)?.map(|d| (d, true)));
     }

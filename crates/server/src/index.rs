@@ -157,6 +157,20 @@ pub fn available(c: &Connection, folder: &str, hash: &Hash) -> Result<bool> {
     Ok(q.query_row(params![folder, hash.as_bytes()], |r| r.get(0))?)
 }
 
+/// The same for an entry that may be deleted. Its own file does not count then: once its versions were removed for
+/// good, the file is only waiting for the disk.
+pub fn available_to(c: &Connection, e: &Entry, hash: &Hash) -> Result<bool> {
+    if e.deleted_at.is_none() {
+        return available(c, &e.folder, hash);
+    }
+    let mut q = c.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM library WHERE content_hash=?2 AND folder_id=?1 AND damaged=0 AND entry_id<>?3)
+             OR EXISTS (SELECT 1 FROM version v JOIN entry e USING (entry_id)
+                        WHERE v.content_hash=?2 AND (v.placed=1 OR v.entry_id=?3) AND e.folder_id=?1)",
+    )?;
+    Ok(q.query_row(params![e.folder, hash.as_bytes(), e.id], |r| r.get(0))?)
+}
+
 /// Whether an old version with these bytes is still on its way to where it is kept. Until it is there, no other
 /// place may be on record for them.
 pub fn on_its_way(c: &Connection, folder: &str, hash: &Hash) -> Result<bool> {
