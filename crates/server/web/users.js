@@ -52,15 +52,15 @@ function actions(me, k, groups, done, gone = done) {
   if (!may(me, k)) return [];
   const mine = k.key_id === me.key_id, at = `keys/${k.key_id}`;
   const role = async on => {
-    const [title, text] = on ? [`Make ${k.label} an admin?`, ['An admin sees and manages all users, computers and files on this server. Their own folders and computers stay as they are.', 'They cannot change other admins or you, nor what protects the server. That stays with the super admin.']]
+    const [title, text] = on ? [`Make ${k.label} an admin?`, ['An admin sees and manages all users, computers and files on this server. Their own folders and computers stay as they are.', me.super_admin ? 'They cannot change other admins or you, nor what protects the server. That stays with the super admin.' : 'Until this server has a super admin, they can also change other admins, you included.']]
       : [`Take the admin role from ${k.label}?`, ['They keep their own folders and computers, and no longer see those of others.']];
     const scopes = on ? [...k.scopes, 'admin'] : k.scopes.filter(s => s !== 'admin');
     if (await confirm(title, text, on ? 'Make admin' : 'Take it away', !on) && await attempt(() => api('PATCH', at, { scopes }), on ? `${k.label} is an admin now.` : `${k.label} is no longer an admin.`)) done();
   };
   return [
     ['Change', () => edit(k, groups, done)],
-    me.top && me.super_admin && k.role === 'user' && ['Make an admin', () => role(true)],
-    me.top && me.super_admin && k.role === 'admin' && ['Take away the admin role', () => role(false)],
+    me.top && k.role === 'user' && ['Make an admin', () => role(true)],
+    me.top && k.role === 'admin' && ['Take away the admin role', () => role(false)],
     ['Replace the key', () => roll(me, k, done)],
     k.code_since && !mine && ['Turn off phone codes', async () => {
       if (await confirm(`Turn off the codes of ${k.label}?`, ['For somebody who lost their phone. Their key alone is then enough to sign in, until they turn codes on again.', 'Make sure that it is really them who asks.'], 'Turn off') && await attempt(() => api('DELETE', `${at}/code`), 'The codes are off.')) done();
