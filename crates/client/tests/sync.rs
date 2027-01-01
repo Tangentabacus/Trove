@@ -1421,6 +1421,7 @@ async fn a_check_finds_damage() {
     let mend = |p: &str, theirs| json!({"do": "mend", "folder_id": w.folder, "path": p, "theirs": theirs});
     a.ask(mend("theirs.bin", true)).await;
     a.has("theirs.bin", &body(200_000, 1)).await;
+    a.settled().await;
     // The odd one is kept for a while.
     let kept: Vec<_> = fs::read_dir(a.at(".trove/kept")).unwrap().map(|e| e.unwrap().path()).collect();
     let mut kept: Vec<_> = kept.iter().map(|p| fs::read(p).unwrap()).collect();
@@ -1550,6 +1551,7 @@ async fn older_versions() {
     let secret = w.key("Guest", "viewer").await.token;
     let b = Computer::new(&w, &secret).await;
     b.has("Work/plan.docx", &first).await;
+    b.settled().await;
     let v = b.ask(json!({"do": "versions", "path": b.at("Work/plan.docx")})).await;
     assert_eq!(v["may_restore"], false);
     let no =
