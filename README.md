@@ -6,6 +6,7 @@ Self-hosted file sync, written in Rust. The server is a Docker image, or a stati
 - **One sync engine.** The code that syncs a laptop also keeps the server's own disk in step with its index.
 - **Content-addressed transfer.** Files travel in 4 MiB blocks, are verified with BLAKE3 at both ends, and resume after an interruption.
 - **On-demand files** in File Explorer through the Windows Cloud Files API.
+- **Access control.** Roles per folder, one super admin, optional codes from an authenticator app, and Windows computers tied to their TPM.
 - **Recovery.** Version history, point-in-time restore, a hold on mass changes, periodic verification, and a nightly backup to a second place with optional encryption.
 - **One API.** The web app, the client, scripts and AI agents use the same operations over REST or MCP.
 
@@ -26,7 +27,7 @@ docker logs trove
 
 1. The log shows a **setup code**.
 2. Open `https://` followed by the address of the machine that runs Docker and `:8443`, for example `https://192.168.1.20:8443`. The browser warns about the certificate the first time, because the server made it itself. Accept it.
-3. Enter the setup code and follow the steps. At the end you get a **key**. Save it somewhere safe, because it is shown only once.
+3. Enter the setup code and follow the steps. At the end you get two keys, each shown only once. **Your key** is you: you sign in with it, and you are an admin. The **key of the super admin** is only for running the server. Save it apart from your own, or print it and lock it away.
 
 Your files are in `files` inside the folder you chose.
 
@@ -36,6 +37,8 @@ Your files are in `files` inside the folder you chose.
 docker pull ghcr.io/tangentabacus/trove:latest
 docker rm -f trove
 ```
+
+A server from before 0.7.0 has no super admin yet. Open **Users** on its page and set one up. Until then, its admins can do everything.
 
 ### 2. Install the Windows app
 
@@ -67,7 +70,7 @@ The computers then appear on the server's page. Folders that you add or remove t
 
 Your computers can keep syncing from any other network, without changes to your router. Trove uses [Tailscale](https://tailscale.com) for this, which is free for personal use, and brings everything it needs.
 
-1. On the server's page, open **Settings**, press **Turn on** under **Away from home**, and sign in to Tailscale.
+1. Sign in to the server's page as the super admin, open **Settings**, press **Turn on** under **Away from home**, and sign in to Tailscale.
 2. In Trove on each computer, press **Set up** when it offers this, and sign in with the same account.
 
 Trove switches between home and away by itself. Your files stay encrypted between your computer and your server, and nothing is opened to the internet. [How it works](docs/away.md)
@@ -141,7 +144,7 @@ Full specification: [protocol](docs/protocol.md), [storage](docs/storage.md), [c
 - Subfolders can be left out per computer, at any depth. They are remembered by ID, so renaming one does not bring it back.
 - Folders added on the server appear by themselves, online only.
 - Trove refuses folders that it recognises as managed by another sync program, such as OneDrive, iCloud, Dropbox, Google Drive, Nextcloud, Syncthing or Synology Drive.
-- On a new computer, Trove suggests once to back up Desktop, Documents and Pictures. Folders that another service looks after are left out of the suggestion.
+- On a new computer, Trove suggests once to back up Desktop, Documents and Pictures. It leaves out network drives and folders that another service looks after. If a program such as Google Drive or Backblaze may back up any folder, nothing is ticked in advance.
 
 **File Explorer**
 
@@ -150,7 +153,7 @@ Full specification: [protocol](docs/protocol.md), [storage](docs/storage.md), [c
 
 **Operation**
 
-- The engine starts at sign-in through Task Scheduler and is restarted within 5 minutes if it stops. The device token does not expire.
+- The engine starts at sign-in through Task Scheduler and is restarted within 5 minutes if it stops. The device token does not expire, and the engine renews its [TPM proof](#security) every hour without a prompt.
 - The tray icon and window show one state (in step, syncing, needs attention, paused), and each problem comes with buttons that settle it.
 - A weekly check-up compares the whole folder with the server and hashes every local file. It finds files that changed on disk without a write, and asks which copy to keep. It waits for 3 idle minutes and mains power, for at most another week.
 - While files transfer on mains power, the computer is kept awake. Pause lasts an hour, until tomorrow, or until resumed.
@@ -165,13 +168,14 @@ Full specification: [protocol](docs/protocol.md), [storage](docs/storage.md), [c
 - **Freeing by age.** For computers that take in large files, such as camera footage, an administrator can have files become online only after a number of unused days, or shortly after the server has them.
 - **Unattended installation.** `msiexec /i Trove-Managed-<version>.msi /qn LINK="trove://…"` installs the service and connects the computer. The link can register computers for one key and do nothing else. `root` and `free_after` in it set the location and the age.
 - **Managed centrally.** Folders follow the key's access on the server, and the service updates itself.
+- **Locked on the computer.** The service refuses every change to the setup of a managed computer, also from a local administrator: pausing, stopping or moving folders, another server or key, and the age for freeing. Syncing now, settling conflicts, restoring versions and freeing space stay possible. An administrator of Windows can still stop the service or delete its files.
 
 ## Server storage
 
 - **Adopt existing directories.** Any directory mounted into the container can become a synced folder. It is indexed in place, without copying or moving.
 - **Direct edits.** Changes made on the server's disk, for example through a network share or a media server, are committed under the same rules as any device's. They are found by file events and an hourly comparison, or a comparison every 10 minutes where no events arrive.
 - **Durability.** SQLite in WAL mode with `synchronous=FULL`. A file is flushed before the change that refers to it commits, and a success response is sent only after that.
-- **Versions.** Each time a device, the browser or the API replaces or deletes a file, the old content is kept in `.trove/versions` on the same disk. Every version is kept for a day, then one per hour up to 7 days, then one per day up to 30 days. The limit can be set from 1 to 3,650 days.
+- **Versions.** Each time a device, the browser or the API replaces or deletes a file, the old content is kept in `.trove/versions` on the same disk. Every version is kept for a day, then one per hour up to 7 days, then one per day up to 30 days. The limit can be set from 1 to 3,650 days. The last version before an admin changed somebody else's file is not thinned out.
 - **Point-in-time restore.** A folder or a directory can go back to an earlier date after a preview. The result is an ordinary change that reaches all devices and can be undone.
 - **Mass-change hold.** The server counts what each computer does in each folder over an hour, and holds changes back until somebody answers:
 
@@ -192,7 +196,7 @@ Full specification: [protocol](docs/protocol.md), [storage](docs/storage.md), [c
 - **Incremental.** Only changed content is copied. Renames are applied inside the backup.
 - **Checked.** After a backup, Trove verifies the copied database and reads files back to compare their hashes. On a directory the whole backup is covered every 30 days. From S3 it reads up to 500 MB a week.
 - **Encryption (optional).** File contents and names are encrypted with ChaCha20-Poly1305 in 64 KiB pieces. A random key is wrapped with Argon2id (64 MiB, 3 passes), so changing the password copies nothing again. File sizes, times and approximate path lengths stay visible. Without both the password and the server, nobody can open the backup.
-- **Restore.** A new server can be built from the backup on its first page. Keys and connected computers keep working. `trove-server read-backup` lists and extracts files without a running server.
+- **Restore.** A new server can be built from the backup on its first page. Keys and connected computers keep working. `trove-server read-backup` lists and extracts files without a running server. It compares each file with the backup's own list, and puts any that do not match into `Doubtful/`.
 - **Your own tools.** A consistent database snapshot is written every night with `VACUUM INTO`, and `backup/paths.txt` lists every directory that a full copy needs.
 
 ## Keys, permissions and sharing
@@ -207,7 +211,7 @@ There are no accounts and no passwords. A key identifies a person and carries th
 
 | Server scope | Allows |
 |---|---|
-| `super` | The one super admin: decides who is an admin, and changes the backup, remote access and what protects the server |
+| `super` | The super admin alone, see below |
 | `admin` | Manage users, computers, folders and settings, and read and change files in every folder |
 | `audit.read` | Read-only view of all metadata and events, without file contents |
 | `config.write` | Change settings |
@@ -216,23 +220,31 @@ There are no accounts and no passwords. A key identifies a person and carries th
 - **Sharing.** A folder, a directory or a single file can be shared with another key on the server, with a role and with or without downloading. Shares of single items live in the web app, and whole folders sync to computers. Sharing without downloading limits the browser to viewing and does not stop screenshots.
 - **Rolling.** A key's secret can be replaced without disconnecting its computers. The old one can stay valid for up to 7 days.
 - **Lost keys.** A person asks for a new key on the sign-in page, and an admin approves it with a six-digit code that the person reads out. If the super admin's key or phone is lost, run `docker exec trove /trove-server recover-super-admin`.
-- **Super admin.** Every server has one. It has no files and no computers, signs in with its key and a code from an authenticator app, and gives a new code for each thing that only it can do. It is signed out after 15 minutes without use, and each sign-in sends an alert.
-- **Admins.** Any user can also be an admin. They keep their own folders and computers, and manage everybody else. They cannot change another admin.
-- **Codes from a phone.** Optional for everybody else. Trove then asks in a new browser and before risky steps, never in everyday use, and never on computers that sync.
-- **Users.** Each has a name, a color, a group and a page with their folders, computers, shares and activity.
 
-An admin can open and change every file. Downloads and changes are logged, and a change made this way says that it was an admin's. Lock the key of the super admin away, apart from your own.
+**Super admin.** A server has exactly one. It has no files and no computers, and cannot be deleted. Only it can
 
-Admins have a file explorer of their own in the web page. It lists all folders by the person they belong to, searches everybody's files by name, owner, kind, size and time, shows who changed each file last and who can open it, previews Word, Excel, PowerPoint and zip files as well as pictures, films, sound, PDF and text, and edits text files. The text from before an edit stays as an older version.
+- give or take the `admin` scope, and change or cut off another admin,
+- choose the backup target, turn the backup off, or restore the server from it,
+- turn remote access on or off, and decide who gets alerts,
+- change the server's address, certificate names, trusted proxies, TPM policy and how long events are kept.
+
+It signs in with its key and a code from an authenticator app, and gives a new code for each of these actions. Its session ends after 15 minutes without use, and after 12 hours in any case. Every sign-in sends an alert, if alerts are set up.
+
+**Admins** are ordinary users with the `admin` scope. They keep their own folders and computers, and manage everything else. They can open and change every file without a role. Downloads and changes are logged, and a change made this way is marked as an admin's. A computer connected with an admin's key syncs only the folders on which that key has a role.
+
+**Codes from a phone** (TOTP, RFC 6238) are required for the super admin and optional for everybody else. Trove then asks in a new browser and before risky steps, such as connecting a computer, changing keys or purging files. One code covers 10 minutes, and a browser is remembered for 90 days after the last sign-in. Syncing computers are never asked. There are 8 recovery codes. After 5 wrong codes the key has to wait 15 minutes, and longer each time after that.
+
+**Users** have a name, a color, a group and a page with their folders, computers, shares and activity. Only people who can share something see the names of the others.
 
 ## Security
 
 - **TLS 1.3 only.** The server creates an ECDSA P-256 key and a self-signed certificate, and renews the certificate under the same key. Your own certificate can replace it.
 - **Pinning.** Clients pin the SHA-256 of the server's public key at pairing, or use normal validation for a publicly trusted certificate. If the identity changes, the client sends nothing.
 - **Secrets.** Keys and tokens carry 160 random bits. The server stores only their BLAKE3 hash.
+- **Security chip.** On Windows, the app creates an ECDSA P-256 key in the TPM 2.0 that cannot be exported. It signs a challenge from the server to get a session for an hour. Once the server knows the chip, a copied token is of no use on another computer. The setting `chip_check` is `on` (computers without a chip go on working), `required` or `off`. After a repair, the person connects again with their key, or an admin resets the chip. There is no attestation, and a stolen, unlocked computer works until it is cut off.
 - **Pairing.** Computers connect through a one-time code that lasts 10 minutes. For an address that was typed by hand, the app opens the browser to sign in and sends no secret itself.
-- **Browser sessions** end after 12 idle hours. The token is in `sessionStorage`. There are no cookies, and a strict Content Security Policy applies.
-- **Rate limit.** 10 failed attempts in a minute block an address for a minute.
+- **Browser sessions** end after 12 idle hours, and after 15 idle minutes for the super admin. The token is in `sessionStorage`. There are no cookies, and a strict Content Security Policy applies.
+- **Rate limit.** After 10 failed attempts in a minute, further wrong credentials from that address have to wait a minute. An IPv6 `/64` counts as one address.
 - **Files opened in the browser** are limited to types that are safe to show, with scripts blocked.
 - **No telemetry.** The app contacts GitHub to look for updates. Remote access, alerts and S3 backup contact the services you choose.
 
@@ -256,13 +268,20 @@ Details: [docs/away.md](docs/away.md).
 - Drag-and-drop upload of files and directories. Choosing the same file again resumes an interrupted upload.
 - Opens pictures, video, audio, PDF and text. A directory, or up to 10,000 selected items, downloads as one streamed zip.
 - Version history, deleted files, restore to a date, and answers to held changes.
-- Administration of folders, access, keys, computers, backup, alerts, remote access, settings and the event log.
+- Administration of users, groups, folders, access, computers, backup, alerts, remote access, settings and the event log.
+
+**For admins**, the page **All files** adds:
+
+- All folders by owner, and a search across them by name, owner, kind, size and time.
+- Who changed a file last, and who can open it.
+- A preview of `docx`, `xlsx`, `pptx` and `zip` files, besides the types above. Office files are read in the browser and shown as text and tables. The preview runs no scripts, makes no links and loads nothing that a file refers to.
+- A text editor for files up to 2 MB, which keeps their encoding and line endings. The text from before an edit stays as an older version.
 
 ## API and AI agents
 
-- 85 operations, all declared in one registry that generates the OpenAPI document and the MCP tools. The web app uses the same operations.
+- 96 operations, all declared in one registry that generates the OpenAPI document and the MCP tools. The web app uses the same operations.
 - `GET /api/v1/openapi.json` returns the OpenAPI description, and `GET /ai-guide` a guide written for language models.
-- `POST /mcp` is a Model Context Protocol endpoint (Streamable HTTP, stateless). It offers 54 of the operations as tools, limited to what the caller's key may do.
+- `POST /mcp` is a Model Context Protocol endpoint (Streamable HTTP, stateless). It offers 59 of the operations as tools, limited to what the caller's key may do.
 - Each operation is marked `read`, `low` or `high` danger, which becomes MCP annotations. These are hints for the agent. The key's permissions are the enforcement.
 - `Idempotency-Key` makes changes safe to retry for 7 days.
 
@@ -270,14 +289,14 @@ Details: [docs/away.md](docs/away.md).
 curl --cacert cert.pem -H "Authorization: Bearer trv_…" https://nas.local:8443/api/v1/folders
 ```
 
-`cert.pem` is in `tls/` in the data directory, and the name in the address must be one the certificate covers. Reference: [docs/api.md](docs/api.md), [docs/ai-guide.md](docs/ai-guide.md).
+`cert.pem` is in `tls/` in the data directory, and the name in the address must be one the certificate covers. A key whose owner turned on codes from a phone can only sign in to the web app, so give a program a key of its own. Reference: [docs/api.md](docs/api.md), [docs/ai-guide.md](docs/ai-guide.md).
 
 ## Monitoring
 
 - **Event log.** An append-only record of who did what, from which device and address, and with what result. A change and its event commit in the same transaction. Events are kept forever by default and can be exported. [Event types](docs/events.md)
 - **Problems.** The server looks every minute for missing disks, low space, damaged files, held changes, stopped or silent computers, and old, failed or damaged backups.
-- **Live view.** Who is connected and what they move, who uses the server the most, and how hard it works. If it is at its limit, Trove says so and names the cause, for example a slow disk or another program. [Details](docs/live.md)
-- **Alerts** go out by email (SMTP over TLS) or to a phone through [ntfy](https://ntfy.sh). Serious problems are repeated every 3 days, and a message follows when one is solved. Messages never name files. [Details](docs/alerts.md)
+- **Live view.** Sampled every 5 seconds: who is connected and what they move, requests, answer times, processor, memory, disks, database and network. It keeps an hour in full and a day by the minute, and shows the traffic of each user for up to 31 days. If the server is at its limit, Trove names the likeliest cause, such as a slow disk, another program or too little memory. After 2 hours at the limit it becomes a problem. Figures that a container cannot see are left out. [Details](docs/live.md)
+- **Alerts** go out by email (SMTP over TLS) or to a phone through [ntfy](https://ntfy.sh). Serious problems are repeated every 3 days, and a message follows when one is solved. Sign-ins of the super admin are reported too. Messages never name files. [Details](docs/alerts.md)
 - **Client status.** Every computer reports its lag and issues per folder. One that has been silent for 3 days is listed as a problem.
 
 ## Configuration
@@ -329,7 +348,7 @@ Measured on 2026-12-29 on a virtual machine with a fast disk and the client on t
 
 Hard disks, 10 Gbit/s networks and libraries of a million files have not been measured.
 
-**Compatibility.** Server and app work together whichever is newer, from 0.3.0 on. Every change is tested against the oldest and the latest release, updating either side first.
+**Compatibility.** Server and app work together whichever is newer, from 0.3.0 on. Every change is tested against the oldest and the latest release, updating either side first. Going back to an app older than 0.7.0 is the exception: once a computer is tied to its TPM, the server refuses the older app until an admin resets the chip or turns `chip_check` off.
 
 ## Limits and what is missing
 
@@ -341,7 +360,9 @@ Hard disks, 10 Gbit/s networks and libraries of a million files have not been me
 
 - **No desktop app for macOS or Linux** yet, and no mobile app. Use the web app there.
 - **No bandwidth caps.**
-- **No end-to-end encryption**, public links, WebDAV, document editing or server replication.
+- **No end-to-end encryption**, public links, WebDAV or server replication.
+- **Editing in the browser** is for text files and admins only. Office files are shown and not changed, and the older `doc`, `xls` and `ppt` formats are not shown.
+- **No passkeys** and no single sign-on. Browsers refuse passkeys on a server with a self-signed certificate.
 - **Block reuse is per folder on the server**, and only from a file's previous version on the client. Inserting bytes near the start of a file shifts every later block, so most of the file is sent again.
 - **Symbolic links are not synced**, and permissions and extended attributes stay on the computer where they were set.
 - **Direct edits on the server's disk** leave no old version there, because the previous content is gone before Trove sees the change.
@@ -373,7 +394,7 @@ deploy\windows\build.ps1                  # on Windows: the app and its installe
 
 `crates/server/tests/convergence.rs` simulates several devices and the server's disk making random changes, with lost messages, stuck files and crashes. Each run must end with all disks equal and no content lost. `TROVE_SEEDS=5000` runs more seeds, and `TROVE_SEED=17` replays one.
 
-CI also runs the server tests on 1 core with 512 MB, runs the server on emulated old processors, installs the app on Windows, drives the web app in a browser, and checks dependencies and their licences.
+CI also runs the server tests on 1 core with 512 MB, runs the server on emulated old processors, installs the app on Windows, drives the web app and its file previews in a browser, and checks dependencies and their licences.
 
 The specification is in [docs/](docs/README.md). Where it and the code disagree, one of them is a bug.
 
